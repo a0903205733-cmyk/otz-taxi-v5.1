@@ -2348,7 +2348,7 @@ async function dispatchTestOrder(event, incomingText = "") {
   ].join("\n"));
 
   try {
-    const results = await pushDispatchLineMessages(groupIds, text);
+    const results = await pushDispatchLineMessages(groupIds, text, { order });
     if (!results.length) throw new Error("No dispatch message was delivered");
     console.log(`Test order pushed to ${results.length} groups`);
   } catch (error) {
@@ -2368,7 +2368,8 @@ async function pushDispatchLineMessages(groupIds, text, options = {}) {
     try {
       const groupText = options.order ? formatDispatchGroupOrderText(options.order, groupId, text) : text;
       const mentionUserId = options.mentionGroupId === groupId ? options.mentionUserId : null;
-      const result = await pushDispatchLineMessage(groupId, mentionUserId ? groupText : withDispatchMentionAll(groupText), { ...options, mentionUserId });
+      const mentionAll = groupId !== "C72bb1066c19a12f1655218370fb7f30a";
+      const result = await pushDispatchLineMessage(groupId, mentionUserId || !mentionAll ? groupText : withDispatchMentionAll(groupText), { ...options, mentionUserId });
       results.push({ groupId, account: result.name });
     } catch (error) {
       const details = getLinePushErrorDetails(error);
@@ -2387,6 +2388,7 @@ async function pushDispatchLineMessages(groupIds, text, options = {}) {
 }
 
 async function pushDispatchLineMessage(groupId, text, options = {}) {
+  const mentionAll = groupId !== "C72bb1066c19a12f1655218370fb7f30a";
   const accounts = getDispatchLineAccounts();
   const errors = [];
   const forcedIndex = Number.isInteger(options.accountIndex) ? options.accountIndex : null;
@@ -2408,13 +2410,13 @@ async function pushDispatchLineMessage(groupId, text, options = {}) {
         to: groupId,
         messages: [options.mentionUserId
           ? createUserMentionMessage(options.mentionUserId, "接單司機", text)
-          : createDispatchTextMessage(text)]
+          : createDispatchTextMessage(text, mentionAll)]
       });
       if (forcedIndex === null) dispatchTokenCursor = (index + 1) % accounts.length;
       return { name: account.name, index };
     } catch (error) {
       const details = getLinePushErrorDetails(error);
-      if (details.status === 400 && !options.mentionUserId) {
+      if (details.status === 400 && !options.mentionUserId && mentionAll) {
         try {
           await account.client.pushMessage({
             to: groupId,
@@ -2445,7 +2447,8 @@ function withDispatchMentionAll(text) {
   return `@All\n${normalized}`;
 }
 
-function createDispatchTextMessage(text) {
+function createDispatchTextMessage(text, mentionAll = true) {
+  if (!mentionAll) return { type: "text", text: normalizeLineText(text).replace(/^@All(?:\s|\n|$)/iu, "").trimStart() };
   const normalized = withDispatchMentionAll(text);
   const body = normalized.replace(/^@All(?:\s|\n|$)/u, "").trimStart();
   return {
