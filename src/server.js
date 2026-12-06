@@ -2334,6 +2334,8 @@ function isDispatchTestCommand(text) {
 async function dispatchTestOrder(event, incomingText = "") {
   const groupIds = getDispatchGroupIds();
   if (!groupIds.length) return reply(event.replyToken, "測試單尚未建立：未設定派單群組。");
+  const customerLineId = event.source?.userId;
+  if (!customerLineId) return reply(event.replyToken, "無法取得測試發起人的 LINE 帳號，請使用個人帳號重新發起測試。");
   const routeText = String(incomingText || "")
     .replace(/^測試派單[，,、:：\s]*/u, "")
     .trim();
@@ -2344,7 +2346,7 @@ async function dispatchTestOrder(event, incomingText = "") {
   const destination = parsed.destination || "尚未提供";
   const fare = calculateFare(0, 0, 0, settings);
   const order = await createOrder({
-    customer_line_id: null,
+    customer_line_id: customerLineId,
     pickup,
     destination,
     ride_time: parsed.rideTime || null,

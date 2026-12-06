@@ -271,7 +271,7 @@ test("second completion accepts only standalone arrival and not the ETA label", 
 function quotedReportHarness(options = {}) {
   const groupId = "C72bb1066c19a12f1655218370fb7f30a";
   const pushes = [], replies = [], audits = [];
-  let order = { id: 123, status: "pending", customer_line_id: options.noCustomer ? null : "customer",
+  let order = options.order || { id: 123, status: "pending", customer_line_id: options.noCustomer ? null : "customer",
     ride_details: options.intake ? "百回+30" : null };
   let arrivalClaimed = false;
   const context = vm.createContext({ console: { error() {}, warn() {} },
@@ -366,6 +366,43 @@ test("new group still accepts a copied order number for old dispatch messages", 
   await context.handleDispatchBotTagged(report, report.message.text);
   assert.equal(pushes.length, 1);
   assert.equal(replies[0].text, "已通知");
+});
+
+for (const sourceType of ["user", "group"]) {
+  test(`test order notifies its initiator on driver report and arrival (${sourceType})`, async t => {
+    const { context, calls, event } = harness(t);
+    const request = event(`測試派單 ${ADDRESS}到${TEMPLE}`);
+    request.source = { type: sourceType, userId: "test-initiator", ...(sourceType === "group" ?
+      { groupId: "C72bb1066c19a12f1655218370fb7f30a" } : {}) };
+    await context.dispatchTestOrder(request, request.message.text);
+    assert.equal(calls.orders.length, 1);
+    assert.equal(calls.orders[0].customer_line_id, "test-initiator");
+    assert.equal(calls.dispatches.length, 1);
+    const reports = quotedReportHarness({ order: { ...calls.orders[0], id: 123 } });
+    const driverReport = reports.event("9820/白/5");
+    await reports.context.handleDispatchBotTagged(driverReport, driverReport.message.text);
+    assert.equal(reports.pushes[0].to, "test-initiator");
+    assert.match(reports.pushes[0].messages[0].text, /9820\/白\/5/u);
+    assert.equal(reports.replies.at(-1).userId, "driver-id");
+    assert.equal(reports.replies.at(-1).text, "已通知");
+    const arrival = reports.event("抵達");
+    await reports.context.handleDispatchBotTagged(arrival, arrival.message.text);
+    assert.equal(reports.pushes.length, 2);
+    assert.equal(reports.pushes[1].to, "test-initiator");
+    assert.match(reports.pushes[1].messages[0].text, /司機已抵達/u);
+    assert.equal(reports.replies.at(-1).text, "已通知");
+  });
+}
+
+test("test order without an identifiable initiator cannot create an unnotifiable order", async t => {
+  const { context, calls, event } = harness(t);
+  const request = event(`測試派單 ${ADDRESS}`);
+  delete request.source.userId;
+  await context.dispatchTestOrder(request, request.message.text);
+  assert.equal(calls.orders.length, 0);
+  assert.equal(calls.dispatches.length, 0);
+  assert.equal(calls.google.length, 0);
+  assert.match(calls.replies[0], /無法取得測試發起人/u);
 });
 
 test("cancel after driver report closes immediately and tags the original driver in their group", async () => {
