@@ -247,6 +247,15 @@ export async function findIntakeCancellation(groupId, orderId, quotedMessageId) 
   return { orderId: Number(data[0].entity_id), groupIds: data[0].details.dispatchGroupIds || [] };
 }
 
+export async function findDispatchQuotedOrder(groupId, messageId) {
+  if (!groupId || !messageId) return null;
+  const { data, error } = await db.from("audit_logs").select("entity_id")
+    .eq("entity_type", "order").in("action", ["order.dispatch_sent", "order.dispatch_failed"])
+    .contains("details", { deliveries: [{ groupId, messageIds: [String(messageId)] }] }).limit(2);
+  if (error) throw error;
+  return data?.length === 1 ? Number(data[0].entity_id) : null;
+}
+
 export async function cancelIntakeBeforeArrival(orderId) {
   const { data, error } = await db.rpc("cancel_intake_before_arrival", { p_order_id: orderId });
   if (error) throw error;

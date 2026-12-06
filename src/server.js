@@ -21,7 +21,7 @@ import {
   listCustomers, updateCustomer, upsertCustomerByLineId,
   createPayment, createReceipt, getReceiptByOrderId,
   listAuditLogs, createAuditLog, saveIntakeSource, getIntakeSource,
-  claimDispatchArrival, finishDispatchArrival, findIntakeCancellation, cancelIntakeBeforeArrival, completeDispatchOrder
+  claimDispatchArrival, finishDispatchArrival, findIntakeCancellation, findDispatchQuotedOrder, cancelIntakeBeforeArrival, completeDispatchOrder
 } from "./db.js";
 
 dotenv.config();
@@ -919,7 +919,8 @@ async function cancelIntakeRide(event, command) {
 
 async function handleDispatchBotTagged(event, incomingText) {
   incomingText = normalizeMainBotMention(event, incomingText);
-  if (isOnlyDispatchBotMention(incomingText)) {
+  const quotedGroup = event.source?.groupId === "C72bb1066c19a12f1655218370fb7f30a";
+  if (isOnlyDispatchBotMention(incomingText) && !(quotedGroup && event.message?.quotedMessageId)) {
     const nickname = await getLineNickname(event);
     return replyMentionUser(
       event.replyToken,
@@ -930,6 +931,18 @@ async function handleDispatchBotTagged(event, incomingText) {
   }
 
   const completion = parseDispatchCompletionText(incomingText);
+  if (quotedGroup && event.message?.quotedMessageId) {
+    try {
+      const quotedOrderId = await findDispatchQuotedOrder(event.source.groupId, event.message.quotedMessageId);
+      if (quotedOrderId && completion.orderId && quotedOrderId !== completion.orderId) {
+        return reply(event.replyToken, "引用訊息與輸入的單號不同，請確認後重新標記。");
+      }
+      if (quotedOrderId) completion.orderId = quotedOrderId;
+    } catch (error) {
+      console.error("Quoted dispatch lookup failed:", error.message);
+      return reply(event.replyToken, "目前無法確認引用的派單，請稍後再試。");
+    }
+  }
   if (!completion.orderId) {
     return reply(event.replyToken, "請在標記訊息中包含訂單編號，例如 OTZ-000123。");
   }
@@ -967,12 +980,20 @@ async function handleDispatchBotTagged(event, incomingText) {
         eta_minutes: completion.twoDigits
       }
     });
+    let notificationFailed = false;
     await notifyCustomer(updated, "complete", {
-      dispatchCompletion: completion
+      dispatchCompletion: completion, requireDelivery: quotedGroup
     }).catch(error => {
+      notificationFailed = true;
       logLinePushError("Dispatch tag complete customer notification failed", error);
     });
     const nickname = await getLineNickname(event);
+    if (quotedGroup) {
+      await createAuditLog({ actor_type: "line", action: "order.dispatch_customer_notification", entity_type: "order",
+        entity_id: String(order.id), details: { source: event.source, notification_status: notificationFailed ? "failed_or_unknown" : "sent" } });
+      return replyMentionUser(event.replyToken, event.source?.userId || "", nickname || "回覆者",
+        notificationFailed ? "車訊已記錄，客人通知未確認送達，請後台確認。" : "已通知");
+    }
     return replyMentionUser(
       event.replyToken,
       event.source?.userId || "",
@@ -1016,7 +1037,7 @@ async function handleDispatchArrival(event, order, displayOrderNo) {
   }
   const nickname = await getLineNickname(event);
   return replyMentionUser(event.replyToken, event.source?.userId || "", nickname || "回覆者",
-    `抵達已紀錄完成 ${displayOrderNo}`);
+    event.source?.groupId === "C72bb1066c19a12f1655218370fb7f30a" ? "已通知" : `抵達已紀錄完成 ${displayOrderNo}`);
 }
 
 function isDispatchBotTagged(event, text) {
@@ -1052,7 +1073,7 @@ function parseDispatchCompletionText(text) {
   const orderMatch = source.match(/(?:OTZ[-\s]?|01-)0*(\d{1,6})(?!\d)/iu) || source.match(/訂單[：: \t#]*0*(\d{1,6})(?![\d-])/u);
   const colorPattern = "(黑色|白色|灰色|銀色|紅色|藍色|綠色|黃色|金色|橘色|紫色|棕色|咖啡色|粉紅色|黑|白|灰|銀|紅|藍|綠|黃|金|橘|紫|棕|咖啡|粉紅)";
   const sanitized = source
-    .replace(/60\s*\/\s*20\s*\/\s*2/gu, " ")
+    .replace(/(?:50|60)\s*\/\s*20\s*\/\s*2/gu, " ")
     .replace(/OTZ[-\s]?0*\d{1,6}/giu, " ")
     .replace(/01-0*\d{1,6}(?!\d)/gu, " ")
     .replace(/訂單[：: \t#]*0*\d{1,6}/gu, " ");
@@ -1993,7 +2014,10 @@ async function notifyCustomer(order, action, options = {}) {
         "感謝使用 OTZ 車隊。" }]
     });
   }
-  if (!order.customer_line_id) return;
+  if (!order.customer_line_id) {
+    if (options.requireDelivery) throw new Error("Customer notification recipient missing");
+    return;
+  }
 
   let text = "";
 
@@ -2039,6 +2063,7 @@ async function notifyCustomer(order, action, options = {}) {
     } catch (error) {
       const details = getLinePushErrorDetails(error);
       if (details.status === 429) {
+        if (options.requireDelivery) throw error;
         console.warn("Customer LINE push skipped because OTZ monthly quota is full.", {
           order: orderNo(order.id),
           customer_line_id: order.customer_line_id,
@@ -2350,9 +2375,11 @@ async function dispatchTestOrder(event, incomingText = "") {
   try {
     const results = await pushDispatchLineMessages(groupIds, text, { order });
     if (!results.length) throw new Error("No dispatch message was delivered");
+    await recordOrderDispatch(order, groupIds, results);
     console.log(`Test order pushed to ${results.length} groups`);
   } catch (error) {
     logLinePushError("Test order dispatch failed", error);
+    await recordOrderDispatch(order, groupIds, error.results || [], error);
     return reply(event.replyToken, `測試單已建立，但派送未完成\n訂單：${orderNo(order.id)}\n請確認 OTZ 主帳號已加入派單群組及訊息額度。`);
   }
   return reply(event.replyToken, `測試單已派出\n訂單：${orderNo(order.id)}`);
@@ -2370,7 +2397,7 @@ async function pushDispatchLineMessages(groupIds, text, options = {}) {
       const mentionUserId = options.mentionGroupId === groupId ? options.mentionUserId : null;
       const mentionAll = groupId !== "C72bb1066c19a12f1655218370fb7f30a";
       const result = await pushDispatchLineMessage(groupId, mentionUserId || !mentionAll ? groupText : withDispatchMentionAll(groupText), { ...options, mentionUserId });
-      results.push({ groupId, account: result.name });
+      results.push({ groupId, account: result.name, messageIds: result.messageIds || [] });
     } catch (error) {
       const details = getLinePushErrorDetails(error);
       errors.push({ groupId, ...details });
@@ -2406,25 +2433,25 @@ async function pushDispatchLineMessage(groupId, text, options = {}) {
     }
 
     try {
-      await account.client.pushMessage({
+      const response = await account.client.pushMessage({
         to: groupId,
         messages: [options.mentionUserId
           ? createUserMentionMessage(options.mentionUserId, "接單司機", text)
           : createDispatchTextMessage(text, mentionAll)]
       });
       if (forcedIndex === null) dispatchTokenCursor = (index + 1) % accounts.length;
-      return { name: account.name, index };
+      return { name: account.name, index, messageIds: (response?.sentMessages || []).filter(message => message.id).map(message => String(message.id)) };
     } catch (error) {
       const details = getLinePushErrorDetails(error);
       if (details.status === 400 && !options.mentionUserId && mentionAll) {
         try {
-          await account.client.pushMessage({
+          const response = await account.client.pushMessage({
             to: groupId,
             messages: [createDispatchPlainTextMessage(text)]
           });
           console.warn(`Dispatch mention-all failed by ${account.name}; sent plain fallback to ${groupId}`);
           if (forcedIndex === null) dispatchTokenCursor = (index + 1) % accounts.length;
-          return { name: `${account.name}:plain`, index };
+          return { name: `${account.name}:plain`, index, messageIds: (response?.sentMessages || []).filter(message => message.id).map(message => String(message.id)) };
         } catch (fallbackError) {
           const fallbackDetails = getLinePushErrorDetails(fallbackError);
           errors.push({ account: `${account.name}:plain`, ...fallbackDetails });

@@ -268,6 +268,106 @@ test("second completion accepts only standalone arrival and not the ETA label", 
   assert.equal(pushes.length, 2);
 });
 
+function quotedReportHarness(options = {}) {
+  const groupId = "C72bb1066c19a12f1655218370fb7f30a";
+  const pushes = [], replies = [], audits = [];
+  let order = { id: 123, status: "pending", customer_line_id: options.noCustomer ? null : "customer",
+    ride_details: options.intake ? "百回+30" : null };
+  let arrivalClaimed = false;
+  const context = vm.createContext({ console: { error() {}, warn() {} },
+    formatIntakeDispatch, isIntakeGroup, getIntakeSource: async () => intakeEvent().source,
+    findDispatchQuotedOrder: async (group, messageId) => group === groupId && messageId === "dispatch-message" ? 123 : null,
+    getOrder: async () => order,
+    completeDispatchOrder: async () => {
+      if (order.status !== "pending") return null;
+      order = { ...order, status: "completed", completed_at: "now" };
+      return order;
+    },
+    clearDispatchSearchPromptForOrder() {}, createAuditLog: async entry => audits.push(entry),
+    claimDispatchArrival: async () => { if (arrivalClaimed) return null; arrivalClaimed = true; return 1; },
+    finishDispatchArrival: async (_, __, status) => audits.push({ arrivalStatus: status }),
+    line: { pushMessage: async message => {
+      if (options.failNotification) throw Object.assign(new Error("LINE rejected"), { status: 429 });
+      pushes.push(message);
+    } },
+    reply: async (_, text) => replies.push({ text }),
+    replyMentionUser: async (_, userId, __, text) => replies.push({ userId, text }),
+    getLineNickname: async () => "driver", logLinePushError() {}, normalizeLineText: text => text,
+    orderNo: id => `OTZ-${String(id).padStart(6, "0")}`
+  });
+  loadFunctions(context, ["handleDispatchBotTagged", "handleDispatchArrival", "normalizeMainBotMention",
+    "isOnlyDispatchBotMention", "parseDispatchCompletionText", "parseDispatchCompletionSegment", "isDispatchArrivalText",
+    "notifyCustomer", "getLinePushErrorDetails"]);
+  const event = (body, quote = "dispatch-message") => {
+    const text = `${body}\n@OTZ車隊`;
+    return { replyToken: "reply", destination: "main-bot", source: { type: "group", groupId, userId: "driver-id" },
+      message: { type: "text", text, quotedMessageId: quote, mention: { mentionees: [
+        { type: "user", userId: "main-bot", isSelf: true, index: text.indexOf("@OTZ車隊"), length: 6 }
+      ] } } };
+  };
+  return { context, event, pushes, replies, audits };
+}
+
+for (const intake of [false, true]) {
+  test(`quoted report and arrival notify the correct recipient and mention the driver (intake ${intake})`, async () => {
+    const { context, event, pushes, replies, audits } = quotedReportHarness({ intake });
+    const report = event("白/5/9820");
+    await context.handleDispatchBotTagged(report, report.message.text);
+    assert.equal(pushes.length, 1);
+    assert.equal(pushes[0].to, intake ? intakeEvent().source.groupId : "customer");
+    assert.match(pushes[0].messages[0].text, /9820\/白\/5/u);
+    assert.equal(replies[0].userId, "driver-id");
+    assert.equal(replies[0].text, "已通知");
+    assert.ok(audits.some(entry => entry.action === "order.dispatch_tag_complete"));
+    await context.handleDispatchBotTagged(report, report.message.text);
+    assert.equal(pushes.length, 1);
+    assert.match(replies.at(-1).text, /不接受第二位/u);
+    const arrival = event("抵達");
+    await context.handleDispatchBotTagged(arrival, arrival.message.text);
+    assert.equal(pushes.length, 2);
+    assert.equal(pushes[1].to, pushes[0].to);
+    assert.match(pushes[1].messages[0].text, /司機已抵達/u);
+    assert.equal(replies.at(-1).userId, "driver-id");
+    assert.equal(replies.at(-1).text, "已通知");
+    await context.handleDispatchBotTagged(arrival, arrival.message.text);
+    assert.equal(pushes.length, 2);
+    assert.match(replies.at(-1).text, /不重複發送/u);
+  });
+}
+
+test("quoted report refuses conflicting order numbers and unknown quotes", async () => {
+  const { context, event, pushes, replies, audits } = quotedReportHarness();
+  for (const request of [event("OTZ-000124\n9820/白/5"), event("9820/白/5", "unknown-message")]) {
+    await context.handleDispatchBotTagged(request, request.message.text);
+  }
+  assert.equal(pushes.length, 0);
+  assert.equal(audits.length, 0);
+  assert.match(replies[0].text, /單號不同/u);
+  assert.match(replies[1].text, /包含訂單編號/u);
+});
+
+for (const options of [{ failNotification: true }, { noCustomer: true }]) {
+  test(`quoted report never acknowledges delivery when customer notification fails (${JSON.stringify(options)})`, async () => {
+    const { context, event, pushes, replies, audits } = quotedReportHarness(options);
+    const report = event("9820/白/準時");
+    await context.handleDispatchBotTagged(report, report.message.text);
+    assert.equal(pushes.length, 0);
+    assert.equal(replies[0].userId, "driver-id");
+    assert.match(replies[0].text, /通知未確認送達/u);
+    assert.notEqual(replies[0].text, "已通知");
+    assert.ok(audits.some(entry => entry.details?.notification_status === "failed_or_unknown"));
+  });
+}
+
+test("new group still accepts a copied order number for old dispatch messages", async () => {
+  const { context, event, pushes, replies } = quotedReportHarness();
+  const report = event("OTZ-000123\n9820/白/15", undefined);
+  delete report.message.quotedMessageId;
+  await context.handleDispatchBotTagged(report, report.message.text);
+  assert.equal(pushes.length, 1);
+  assert.equal(replies[0].text, "已通知");
+});
+
 test("cancel after driver report closes immediately and tags the original driver in their group", async () => {
   const pushes = [], replies = [];
   const context = vm.createContext({
@@ -505,7 +605,7 @@ test("exactly two unlabeled location lines mean pickup then destination", () => 
 // Run the actual handlers with isolated LINE/DB dependencies, without starting
 // Express, loading production secrets, or sending customer messages.
 function harness(t, options = {}) {
-  const calls = { google: [], replies: [], orders: [], confirmations: [], dispatches: [], customerWrites: 0, formCleared: 0 };
+  const calls = { google: [], replies: [], orders: [], confirmations: [], dispatches: [], dispatchAudits: [], customerWrites: 0, formCleared: 0 };
   let fareIntent = Boolean(options.fareIntent);
   let pendingForm = options.form ? { allowLocationNotice: false } : null;
   t.mock.method(globalThis, "fetch", mapsFetch(calls.google, options));
@@ -544,6 +644,7 @@ function harness(t, options = {}) {
     getRideSearchNotice: () => "searching",
     getDispatchGroupIds: () => options.dispatchGroups || ["test-group"],
     logLinePushError() {},
+    recordOrderDispatch: async (order, groups, results, error) => calls.dispatchAudits.push({ orderId: order.id, groups, results, error }),
     pushDispatchLineMessages: async (groups, text, dispatchOptions = {}) => {
       calls.dispatches.push({ groups, text, options: dispatchOptions });
       if (options.dispatchError) throw new Error("LINE push rejected");
@@ -1046,7 +1147,7 @@ test("test orders reach LINE in the fixed new-group format without any all menti
   const requests = [];
   context.getDispatchGroupIds = () => [original, added];
   context.getDispatchLineAccounts = () => [{ name: "OTZ", client: {
-    pushMessage: async request => { requests.push(request); }
+    pushMessage: async request => { requests.push(request); return { sentMessages: [{ id: `sent-${request.to}` }] }; }
   } }];
   context.dispatchTokenCursor = 0;
   loadFunctions(context, ["pushDispatchLineMessages", "pushDispatchLineMessage", "formatDispatchGroupOrderText",
@@ -1064,10 +1165,38 @@ test("test orders reach LINE in the fixed new-group format without any all menti
   assert.equal(newMessage.text, `OTZ-123\n50/20/2\n上車地點 : ${ADDRESS}\n下車地點 : ${TEMPLE}\n+20回`);
   assert.equal(newMessage.substitution, undefined);
   assert.doesNotMatch(newMessage.text, /@all|\{all\}/iu);
+  assert.equal(calls.dispatchAudits.length, 1);
+  assert.equal(calls.dispatchAudits[0].results[1].groupId, added);
+  assert.equal(calls.dispatchAudits[0].results[1].messageIds[0], `sent-${added}`);
   requests.length = 0;
   await context.pushDispatchLineMessage(added, "@All\n正式派單內容");
   assert.equal(requests[0].messages[0].text, "正式派單內容");
   assert.equal(requests[0].messages[0].type, "text");
+});
+
+test("quoted order lookup binds the saved LINE message ID to its group and refuses ambiguity", async () => {
+  const filters = [];
+  let data = [{ entity_id: "123" }], error = null;
+  const builder = {
+    select() { return this; }, eq() { return this; }, in() { return this; },
+    contains(column, value) { filters.push({ column, value }); return this; },
+    limit: async () => ({ data, error })
+  };
+  const context = vm.createContext({ db: { from: () => builder } });
+  const dbSource = readFileSync(new URL("../src/db.js", import.meta.url), "utf8");
+  const start = dbSource.indexOf("async function findDispatchQuotedOrder(");
+  const end = dbSource.indexOf("export async function cancelIntakeBeforeArrival", start);
+  vm.runInContext(dbSource.slice(start, end), context);
+  assert.equal(await context.findDispatchQuotedOrder("target-group", "message-id"), 123);
+  assert.equal(filters[0].column, "details");
+  assert.equal(JSON.stringify(filters[0].value), JSON.stringify({ deliveries: [{ groupId: "target-group", messageIds: ["message-id"] }] }));
+  for (const rows of [[], [{ entity_id: "123" }, { entity_id: "456" }]]) {
+    data = rows;
+    assert.equal(await context.findDispatchQuotedOrder("target-group", "message-id"), null);
+  }
+  error = new Error("Database unavailable");
+  await assert.rejects(context.findDispatchQuotedOrder("target-group", "message-id"), /Database unavailable/u);
+  assert.equal(await context.findDispatchQuotedOrder("target-group", null), null);
 });
 
 test("dispatch diagnostics read membership and quota without sending messages or returning credentials", async () => {
