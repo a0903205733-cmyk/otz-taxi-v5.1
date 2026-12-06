@@ -2478,13 +2478,14 @@ function getLinePushErrorDetails(error) {
 }
 
 function getDispatchGroupIds() {
-  return String(
+  const configured = String(
     process.env.LINE_DISPATCH_GROUP_ID ||
       "Cebe9050e93e50d49a29f58cdc28a2fe2"
   )
     .split(/[,\n\r]+/u)
     .map(groupId => groupId.trim())
     .filter(Boolean);
+  return [...new Set([...configured, "C72bb1066c19a12f1655218370fb7f30a"])];
 }
 
 function getRideDetectionDisabledSourceIds() {

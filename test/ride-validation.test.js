@@ -971,10 +971,17 @@ test("dispatch helper rejects an empty destination list before any LINE call", a
   await assert.rejects(context.pushDispatchLineMessages([], "test"), /No LINE dispatch groups configured/u);
 });
 
-test("default dispatch destination is the single configured fleet group", () => {
-  const context = vm.createContext({ process: { env: {} } });
+test("dispatch destinations retain the original group and include the added group once", () => {
+  const original = "Cebe9050e93e50d49a29f58cdc28a2fe2";
+  const added = "C72bb1066c19a12f1655218370fb7f30a";
+  const env = {};
+  const context = vm.createContext({ process: { env } });
   loadFunctions(context, ["getDispatchGroupIds"]);
-  assert.equal(context.getDispatchGroupIds().join(","), "Cebe9050e93e50d49a29f58cdc28a2fe2");
+  assert.equal(context.getDispatchGroupIds().join(","), `${original},${added}`);
+  env.LINE_DISPATCH_GROUP_ID = original;
+  assert.equal(context.getDispatchGroupIds().join(","), `${original},${added}`);
+  env.LINE_DISPATCH_GROUP_ID = `${original}, ${added},${added}`;
+  assert.equal(context.getDispatchGroupIds().join(","), `${original},${added}`);
 });
 
 test("formal dispatch records success and failures without retrying the order", async () => {
