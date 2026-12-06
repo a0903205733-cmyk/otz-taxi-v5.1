@@ -111,7 +111,7 @@ test("completion parser resolves both intake and regular order numbers", () => {
   }
   for (const number of ["01-00123", "OTZ-000123"]) {
     for (const text of [`訂單：${number}\n60/20/2\n9820/白/15`,
-      `OTZ車隊 - ${number}\n50/20/2\n上車地點 : 東港碼頭\n下車地點 : 左營高鐵\n+20回\n9820/白/15`]) {
+      `${number}\n50/20/2\n上車地點 : 東港碼頭\n下車地點 : 左營高鐵\n+20回\n9820/白/15`]) {
       const result = context.parseDispatchCompletionText(text);
       assert.equal(result.orderId, 123);
       assert.equal(result.fourDigits, "9820");
@@ -1030,7 +1030,7 @@ test("formal orders use the dedicated new-group format while keeping the origina
     assert.equal(result.length, 2);
     assert.equal(sent[0].text, "@All\n原群組單訊");
     const code = rideDetails ? "01-00343" : "OTZ-000343";
-    assert.equal(sent[1].text, `OTZ車隊 - ${code}\n50/20/2\n上車地點 : 東港碼頭\n下車地點 : 左營高鐵\n+20回`);
+    assert.equal(sent[1].text, `${code}\n50/20/2\n上車地點 : 東港碼頭\n下車地點 : 左營高鐵\n+20回`);
     assert.equal(order.ride_details, rideDetails);
   }
   assert.match(context.formatDispatchGroupOrderText({ id: 343, pickup: "東港碼頭" }, added, "unused"), /下車地點 : 尚未提供\n\+20回$/u);
@@ -1061,7 +1061,7 @@ test("test orders reach LINE in the fixed new-group format without any all menti
   const newMessage = requests[1].messages[0];
   assert.equal(requests[1].to, added);
   assert.equal(newMessage.type, "text");
-  assert.equal(newMessage.text, `OTZ車隊 - OTZ-123\n50/20/2\n上車地點 : ${ADDRESS}\n下車地點 : ${TEMPLE}\n+20回`);
+  assert.equal(newMessage.text, `OTZ-123\n50/20/2\n上車地點 : ${ADDRESS}\n下車地點 : ${TEMPLE}\n+20回`);
   assert.equal(newMessage.substitution, undefined);
   assert.doesNotMatch(newMessage.text, /@all|\{all\}/iu);
   requests.length = 0;

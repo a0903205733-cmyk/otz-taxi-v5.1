@@ -2294,7 +2294,7 @@ function formatDispatchGroupOrderText(order, groupId, defaultText) {
   if (groupId !== "C72bb1066c19a12f1655218370fb7f30a") return defaultText;
   const number = order.ride_details === "百回+30" ? `01-${String(order.id).padStart(5, "0")}` : orderNo(order.id);
   return normalizeLineText([
-    `OTZ車隊 - ${number}`,
+    number,
     "50/20/2",
     `上車地點 : ${order.pickup || "尚未提供"}`,
     `下車地點 : ${order.destination || "尚未提供"}`,
