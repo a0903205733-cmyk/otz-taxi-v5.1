@@ -110,10 +110,13 @@ test("completion parser resolves both intake and regular order numbers", () => {
     vm.runInContext(source.slice(start, start + 1 + next), context);
   }
   for (const number of ["01-00123", "OTZ-000123"]) {
-    const result = context.parseDispatchCompletionText(`訂單：${number}\n60/20/2\n9820/白/15`);
-    assert.equal(result.orderId, 123);
-    assert.equal(result.fourDigits, "9820");
-    assert.equal(result.twoDigits, "15");
+    for (const text of [`訂單：${number}\n60/20/2\n9820/白/15`,
+      `OTZ車隊 - ${number}\n50/20/2\n上車地點 : 東港碼頭\n下車地點 : 左營高鐵\n+20回\n9820/白/15`]) {
+      const result = context.parseDispatchCompletionText(text);
+      assert.equal(result.orderId, 123);
+      assert.equal(result.fourDigits, "9820");
+      assert.equal(result.twoDigits, "15");
+    }
   }
 });
 
@@ -1009,6 +1012,31 @@ test("formal dispatch records success and failures without retrying the order", 
   assert.equal(audits[1].details.error.status, 429);
   assert.equal(sends, 2);
   assert.equal(notices.length, 1);
+});
+
+test("formal orders use the dedicated new-group format while keeping the original message", async () => {
+  const original = "Cebe9050e93e50d49a29f58cdc28a2fe2";
+  const added = "C72bb1066c19a12f1655218370fb7f30a";
+  const sent = [];
+  const context = vm.createContext({ normalizeLineText: text => text,
+    orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
+    pushDispatchLineMessage: async (groupId, text) => { sent.push({ groupId, text }); return { name: "OTZ" }; }
+  });
+  loadFunctions(context, ["pushDispatchLineMessages", "formatDispatchGroupOrderText", "withDispatchMentionAll"]);
+  for (const rideDetails of [null, "百回+30"]) {
+    const order = { id: 343, pickup: "東港碼頭", destination: "左營高鐵", ride_details: rideDetails };
+    sent.length = 0;
+    const result = await context.pushDispatchLineMessages([original, added], "原群組單訊", { order });
+    assert.equal(result.length, 2);
+    assert.equal(sent[0].text, "@All\n原群組單訊");
+    const code = rideDetails ? "01-00343" : "OTZ-000343";
+    assert.equal(sent[1].text, `@All\nOTZ車隊 - ${code}\n50/20/2\n上車地點 : 東港碼頭\n下車地點 : 左營高鐵\n+20回`);
+    assert.equal(order.ride_details, rideDetails);
+  }
+  assert.match(context.formatDispatchGroupOrderText({ id: 343, pickup: "東港碼頭" }, added, "unused"), /下車地點 : 尚未提供\n\+20回$/u);
+  sent.length = 0;
+  await context.pushDispatchLineMessages([added], "訂單已取消");
+  assert.equal(sent[0].text, "@All\n訂單已取消");
 });
 
 test("dispatch diagnostics read membership and quota without sending messages or returning credentials", async () => {

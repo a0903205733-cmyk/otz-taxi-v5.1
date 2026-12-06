@@ -2254,7 +2254,7 @@ async function pushOrderToDispatchGroup(order) {
   const text = formatDispatchOrderText(order);
   let results;
   try {
-    results = await pushDispatchLineMessages(groupIds, text);
+    results = await pushDispatchLineMessages(groupIds, text, { order });
   } catch (error) {
     await recordOrderDispatch(order, groupIds, error.results || [], error);
     throw error;
@@ -2287,6 +2287,18 @@ function formatDispatchOrderText(order) {
       specialNeeds: "",
       rideDetails: order.ride_details
     })
+  ].join("\n"));
+}
+
+function formatDispatchGroupOrderText(order, groupId, defaultText) {
+  if (groupId !== "C72bb1066c19a12f1655218370fb7f30a") return defaultText;
+  const number = order.ride_details === "百回+30" ? `01-${String(order.id).padStart(5, "0")}` : orderNo(order.id);
+  return normalizeLineText([
+    `OTZ車隊 - ${number}`,
+    "50/20/2",
+    `上車地點 : ${order.pickup || "尚未提供"}`,
+    `下車地點 : ${order.destination || "尚未提供"}`,
+    "+20回"
   ].join("\n"));
 }
 
@@ -2349,14 +2361,14 @@ async function dispatchTestOrder(event, incomingText = "") {
 async function pushDispatchLineMessages(groupIds, text, options = {}) {
   const ids = [...new Set(groupIds.map(groupId => String(groupId || "").trim()).filter(Boolean))];
   if (!ids.length) throw new Error("No LINE dispatch groups configured");
-  const dispatchText = withDispatchMentionAll(text);
   const results = [];
   const errors = [];
 
   for (const groupId of ids) {
     try {
+      const groupText = options.order ? formatDispatchGroupOrderText(options.order, groupId, text) : text;
       const mentionUserId = options.mentionGroupId === groupId ? options.mentionUserId : null;
-      const result = await pushDispatchLineMessage(groupId, mentionUserId ? text : dispatchText, { ...options, mentionUserId });
+      const result = await pushDispatchLineMessage(groupId, mentionUserId ? groupText : withDispatchMentionAll(groupText), { ...options, mentionUserId });
       results.push({ groupId, account: result.name });
     } catch (error) {
       const details = getLinePushErrorDetails(error);
