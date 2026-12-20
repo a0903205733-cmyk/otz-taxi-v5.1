@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import crypto from "crypto";
 
 const db = createClient(
   process.env.SUPABASE_URL,
@@ -291,25 +292,73 @@ export async function finishDispatchArrival(id, source, status) {
   }).eq("id", id);
   if (error) throw error;
 }
+
+// 對話紀錄：失敗只記 log，絕不影響回覆流程（messages 表未建時也只是記不進去）。
 export async function logMessage(values) {
   try {
-    const { error } = await db.from("messages").insert(values);
+    const { error } = await db.from("messages").insert({
+      source_type: values.source_type || "user",
+      source_id: values.source_id || null,
+      line_user_id: values.line_user_id || null,
+      direction: values.direction,
+      sender_type: values.sender_type,
+      message_type: values.message_type || "text",
+      content: values.content ?? null,
+      order_id: values.order_id ?? null,
+      meta: values.meta || {}
+    });
     if (error) throw error;
   } catch (error) {
-    console.error("Message record failed:", error?.message || error);
+    console.error("logMessage failed:", error?.message || error);
   }
 }
 
+// AI 客服上下文：取同一來源最近的對話（舊到新）。失敗回空陣列，不影響回覆。
 export async function listRecentMessages(sourceId, limit = 10) {
   if (!sourceId) return [];
   try {
     const { data, error } = await db.from("messages")
       .select("direction, sender_type, content, created_at")
-      .eq("source_id", sourceId).order("created_at", { ascending: false }).limit(limit);
+      .eq("source_id", sourceId)
+      .order("created_at", { ascending: false })
+      .limit(limit);
     if (error) throw error;
     return (data || []).reverse();
   } catch (error) {
-    console.error("Message history unavailable:", error?.message || error);
+    console.error("listRecentMessages failed:", error?.message || error);
     return [];
   }
+}
+
+// 每日檢討用唯讀查詢：去識別化，不回傳 line_user_id / source_id 原始值。
+// conversation_key 是 source_id 的 SHA-256 前 8 碼，只能區分不同對話，無法反推是誰。
+export function toReviewMessage(row) {
+  return {
+    id: row.id,
+    created_at: row.created_at,
+    source_type: row.source_type,
+    conversation_key: row.source_id
+      ? crypto.createHash("sha256").update(String(row.source_id)).digest("hex").slice(0, 8)
+      : null,
+    direction: row.direction,
+    sender_type: row.sender_type,
+    message_type: row.message_type,
+    content: row.content,
+    order_id: row.order_id
+  };
+}
+
+export async function listMessagesSince({ since, limit } = {}) {
+  const sinceIso = since || new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const parsedLimit = Number(limit);
+  const cappedLimit = Number.isFinite(parsedLimit) && parsedLimit > 0
+    ? Math.min(Math.floor(parsedLimit), 2000)
+    : 500;
+  const { data, error } = await db.from("messages")
+    .select("id, created_at, source_type, source_id, direction, sender_type, message_type, content, order_id")
+    .gte("created_at", sinceIso)
+    .order("created_at", { ascending: true })
+    .limit(cappedLimit);
+  if (error) throw error;
+  return (data || []).map(toReviewMessage);
 }

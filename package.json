@@ -1,11 +1,11 @@
 {
   "name": "otz-taxi-v5",
-  "version": "5.4.0",
+  "version": "5.4.1",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test test/locations.test.js test/ride-validation.test.js test/ai.test.js"
+    "test": "node --test test/locations.test.js test/ride-validation.test.js test/ai.test.js test/review.test.js"
   },
   "dependencies": {
     "@line/bot-sdk": "^9.5.0",
