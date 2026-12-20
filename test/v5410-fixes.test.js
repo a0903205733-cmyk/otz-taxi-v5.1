@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import {
-  parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, parseReservationText,
+  parseRideRequest, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, parseRideFormSubmission, parseReservationText,
   formatTaipeiScheduleLabel, stripRouteFareQuestion
 } from "../src/parser.js";
 import {
@@ -36,8 +36,8 @@ function baseContext(extra = {}) {
   const context = vm.createContext({
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
-    parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, parseReservationText,
-    formatTaipeiScheduleLabel, stripRouteFareQuestion, shouldEscalateByRule,
+    parseRideRequest, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, parseRideFormSubmission, parseReservationText,
+    formatTaipeiScheduleLabel, stripRouteFareQuestion, shouldEscalateByRule, isKnownSinglePickupLocation: () => false,
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
     pendingRideTimes: new Map(),
@@ -54,7 +54,7 @@ function baseContext(extra = {}) {
     rememberPendingVehicleRequirement() {},
     rememberFareQuoteIntent() {},
     vehicleGuidanceText: () => "車型加價引導",
-    getPendingMapsPickup: () => null,
+    getPendingMapsPickup: () => null, clearPendingMapsPickup() {},
     handleMapsPickupDestination: async () => {},
     isDispatchTestCommand: () => false,
     getPendingRideFormReply: () => null,

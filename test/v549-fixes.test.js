@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import {
-  parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule
+  parseRideRequest, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, parseRideFormSubmission, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule
 } from "../src/parser.js";
 import { shouldEscalateByRule } from "../src/ai.js";
 import {
@@ -36,8 +36,8 @@ function baseContext(extra = {}) {
   const context = vm.createContext({
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
-    parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule,
-    shouldEscalateByRule,
+    parseRideRequest, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, parseRideFormSubmission, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule,
+    shouldEscalateByRule, isKnownSinglePickupLocation: () => false,
     isGeneralQuestionText: () => false,
     replyPendingGeneralMessage: async () => {}, replyEscalationByRule: async () => {},
     replyUnverifiedRideGuidance: async () => {},
@@ -46,7 +46,7 @@ function baseContext(extra = {}) {
     calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
     pendingRideTimes: new Map(),
     extractMapsLink: () => null,
-    getPendingMapsPickup: () => null,
+    getPendingMapsPickup: () => null, getPendingRideFormReply: () => null, clearPendingRideFormReply() {}, clearPendingMapsPickup() {},
     listSettings: async () => ({}),
     orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
     reply: async (_token, text, options) => replies.push({ text, options }),

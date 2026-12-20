@@ -7,14 +7,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { messagingApi } from "@line/bot-sdk";
 import {
   parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
-  parseReservationText, formatTaipeiScheduleLabel, extractSingleAddressPickup
+  parseReservationText, formatTaipeiScheduleLabel, extractSingleAddressPickup,
+  extractSinglePickupCandidate, isRideRequestOnlyText
 } from "./parser.js";
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
-import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback } from "./locations.js";
+import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback, isKnownSinglePickupLocation } from "./locations.js";
 import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch } from "./group-intake.js";
 import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
-import { askAiCustomerService, shouldEscalateByRule } from "./ai.js";
+import { askAiCustomerService, shouldEscalateByRule, sanitizeAiResult } from "./ai.js";
 import { quoteFlex, orderNo } from "./messages.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
@@ -88,11 +89,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.4.14 is running"));
+app.get("/", (_req, res) => res.send("OTZ V5.4.15 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.4.14",
+    version: "5.4.15",
     line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
@@ -360,12 +361,36 @@ async function handleText(event) {
     clearPendingRideConfirmation(event);
     return reply(event.replyToken, "已取消叫車。");
   }
+  const rideRequestOnly = typeof isRideRequestOnlyText === "function"
+    ? isRideRequestOnlyText(incomingText)
+    : incomingText === "我想叫車" || incomingText === "我要叫車";
+  if (rideRequestOnly) {
+    clearPendingRideConfirmation(event);
+    clearPendingMapsPickup(event);
+    rememberPendingRideFormReply(event, /^我要叫車/u.test(incomingText));
+    return reply(
+      event.replyToken,
+      "客人請提供您的上下車地點\n" +
+        "🔴➡️ 上車地點（必填）：\n" +
+        "🔴➡️ 下車地點（必填）：\n" +
+        "🔴➡️ 人數 ：\n" +
+        "🔴➡️ 行李 ：\n" +
+        "🔴➡️ 特殊需求："
+    );
+  }
+  const existingPickupPending = getPendingMapsPickup(event);
   const singleAddress = event.source?.type === "user" &&
-      (!getPendingMapsPickup(event) || /^(?:上車地點|上車地址|上車)[：:\s]/u.test(incomingText))
+      (!existingPickupPending ||
+       (!existingPickupPending.step &&
+        /^(?:上車地點|上車地址|上車)[：:\s]/u.test(incomingText)))
     ? extractSingleAddressPickup(incomingText) : null;
   if (singleAddress) return handleSingleAddressPickup(event, singleAddress);
   const pickupFormPending = getPendingMapsPickup(event);
-  if (pickupFormPending?.step) return handleMapsPickupDestination(event, incomingText);
+  if (pickupFormPending?.step &&
+      !(parseRideRequest(incomingText).pickup && parseRideRequest(incomingText).destination)) {
+    return handleMapsPickupDestination(event, incomingText);
+  }
+  if (pickupFormPending?.step) clearPendingMapsPickup(event);
   if (pickupFormPending && isFareQuoteInlineRequest(incomingText) &&
       parseRideRequest(incomingText).destination) {
     clearPendingMapsPickup(event);
@@ -378,6 +403,71 @@ async function handleText(event) {
     // 待確認叫車先保留，真人一併確認（handoff 期間回 1/2 仍由機器人處理）。
     if (rideConfirmation) rideConfirmation.createdAt = Date.now();
     return replyEscalationByRule(event, incomingText, rideConfirmation);
+  }
+  const pendingRideFormForPickup = event.source?.type === "user"
+    ? getPendingRideFormReply(event) : null;
+  const labeledPickupOnly = earlyForm.pickup && !earlyForm.destination
+    ? earlyForm.pickup : null;
+  const singlePickupCandidate = event.source?.type === "user" && !hasLabeledForm &&
+      typeof extractSinglePickupCandidate === "function"
+    ? (labeledPickupOnly
+      ? { pickup: labeledPickupOnly, explicit: true,
+          passengers: parseRideRequest(incomingText).passengers,
+          rideTime: parseRideRequest(incomingText).rideTime }
+      : extractSinglePickupCandidate(incomingText,
+          { formPending: Boolean(pendingRideFormForPickup) }))
+    : null;
+  const reservationForSingleLocation = parseReservationText(incomingText);
+  const rememberedRideTime = event.source?.type === "user" &&
+      typeof getPendingRideTime === "function" ? getPendingRideTime(event) : null;
+  const hasExplicitPickupMarker = Boolean(labeledPickupOnly) ||
+    /(?:上車地點|上車地址|上車|起點)\s*[：:,，]?\s*[^\s，,。]+/u.test(incomingText) ||
+    /[^\s，,。]+上車(?:[。!！~～\s]*)$/u.test(incomingText) ||
+    /(?:我現在在|我在|這裡上車)/u.test(incomingText);
+  const hasExplicitDestinationMarker = Boolean(earlyForm.destination && !earlyForm.pickup) ||
+    new RegExp(`(?:^|[\\s，,、])(?:下車地點|下車地址|下車|目的地|終點|到|去|前往)\\s*[：:,，]?\\s*${singlePickupCandidate?.pickup || ""}`, "u")
+      .test(incomingText);
+  const awaitingDestination = Boolean(pickupFormPending && !pickupFormPending.step);
+  if (singlePickupCandidate && (!awaitingDestination || labeledPickupOnly) &&
+      (reservationForSingleLocation?.scheduledAt || rememberedRideTime) &&
+      !hasExplicitPickupMarker &&
+      typeof handleReservationSingleLocation === "function") {
+    return handleReservationSingleLocation(event, singlePickupCandidate, {
+      originalText: incomingText,
+      reservation: reservationForSingleLocation,
+      rememberedRideTime,
+      knownSide: hasExplicitDestinationMarker ? "destination" : null,
+      clearRideForm: Boolean(pendingRideFormForPickup),
+      clearRideConfirmation: Boolean(rideConfirmation)
+    });
+  }
+  if (singlePickupCandidate && (!awaitingDestination || labeledPickupOnly) &&
+      (pendingRideFormForPickup || singlePickupCandidate.explicit ||
+       (typeof isKnownSinglePickupLocation === "function" &&
+        isKnownSinglePickupLocation(singlePickupCandidate.pickup))) &&
+      typeof handleSingleAddressPickup === "function") {
+    return handleSingleAddressPickup(event, singlePickupCandidate.pickup, {
+      label: singlePickupCandidate.pickup,
+      source: "single-pickup",
+      originalText: incomingText,
+      passengers: singlePickupCandidate.passengers,
+      rideTime: singlePickupCandidate.rideTime,
+      allowLocationNotice: Boolean(pendingRideFormForPickup?.allowLocationNotice),
+      clearRideForm: Boolean(pendingRideFormForPickup),
+      clearRideConfirmation: Boolean(rideConfirmation)
+    });
+  }
+  if (earlyForm.destination && !earlyForm.pickup &&
+      (reservationForSingleLocation?.scheduledAt || rememberedRideTime) &&
+      typeof handleReservationSingleLocation === "function") {
+    return handleReservationSingleLocation(event,
+      { pickup: earlyForm.destination, explicit: true,
+        passengers: parseRideRequest(incomingText).passengers,
+        rideTime: parseRideRequest(incomingText).rideTime },
+      { originalText: incomingText, reservation: reservationForSingleLocation,
+        rememberedRideTime, knownSide: "destination",
+        clearRideForm: Boolean(pendingRideFormForPickup),
+        clearRideConfirmation: Boolean(rideConfirmation) });
   }
   const vehicleSignal = parseVehicleRequirement(incomingText);
   if (rideConfirmation && vehicleSignal && !hasLabeledForm) {
@@ -462,19 +552,6 @@ async function handleText(event) {
   if (isFareQuoteKeyword(incomingText)) {
     rememberFareQuoteIntent(event);
     return reply(event.replyToken, "請問上下車地點");
-  }
-  if (incomingText === "我想叫車" || incomingText === "我要叫車") {
-    clearPendingRideConfirmation(event);
-    rememberPendingRideFormReply(event, incomingText === "我要叫車");
-    return reply(
-      event.replyToken,
-      "客人請提供您的上下車地點\n" +
-        "🔴➡️ 上車地點（必填）：\n" +
-        "🔴➡️ 下車地點（必填）：\n" +
-        "🔴➡️ 人數 ：\n" +
-        "🔴➡️ 行李 ：\n" +
-        "🔴➡️ 特殊需求："
-    );
   }
   const isFareQuoteRequest = isFareQuoteInlineRequest(incomingText) || hasFareQuoteIntentToday(event);
   if (isFareQuoteInlineRequest(incomingText)) rememberFareQuoteIntent(event);
@@ -777,7 +854,16 @@ function classifyMutedText(event, incomingText) {
   if (extractSingleAddressPickup(input)) return "ride";
   const form = parseRideFormSubmission(input);
   if (form.pickup || form.destination) return "ride";
-  if (input === "我想叫車" || input === "我要叫車") return "ride";
+  if (typeof isRideRequestOnlyText === "function"
+      ? isRideRequestOnlyText(input)
+      : input === "我想叫車" || input === "我要叫車") return "ride";
+  const formPending = typeof getPendingRideFormReply === "function"
+    ? Boolean(getPendingRideFormReply(event)) : false;
+  const singlePickup = typeof extractSinglePickupCandidate === "function"
+    ? extractSinglePickupCandidate(input, { formPending }) : null;
+  if (singlePickup && (formPending || singlePickup.explicit ||
+      (typeof isKnownSinglePickupLocation === "function" &&
+       isKnownSinglePickupLocation(singlePickup.pickup)))) return "ride";
   if (isFareQuoteKeyword(input) || isFareQuoteInlineRequest(input)) return "ride";
   const rideConfirmation = getPendingRideConfirmation(event);
   const vehicleSignal = parseVehicleRequirement(input);
@@ -865,7 +951,9 @@ async function replyAiCustomerService(event, incomingText, options = {}) {
   }
   const aiText = options.contextNote
     ? `${incomingText}\n（系統提示：${options.contextNote}）` : incomingText;
-  const ai = await askAiCustomerService({ text: aiText, history });
+  const rawAi = await askAiCustomerService({ text: aiText, history });
+  const ai = rawAi && typeof sanitizeAiResult === "function"
+    ? sanitizeAiResult(rawAi, incomingText) : rawAi;
   if (!ai) return false;
   if (ai.escalate) {
     try {
@@ -1148,26 +1236,327 @@ async function handleMapsLinkText(event, incomingText, link) {
   );
 }
 
-// 單一完整地址視為上車地點：驗證後進待補下車狀態（同 Maps 連結流程）。
-async function handleSingleAddressPickup(event, address) {
+// 單一上車地點（完整地址、明確地標、鄉鎮）：驗證後進待補下車狀態，
+// 接 v5.4.13 逐步表單（下車→時間→人數車型→報價），不要沉默。
+async function handleSingleAddressPickup(event, address, options = {}) {
   let verified;
   try {
     verified = await validateLocation(address, process.env.GOOGLE_MAPS_API_KEY);
   } catch (error) {
-    const diagnostics = { ...(error.diagnostics || { reason: "address_unverified" }), side: "pickup" };
+    const diagnostics = { ...(error.diagnostics || { reason: "pickup_unverified" }), side: "pickup" };
     locationDiagnosticsByEvent.set(event, diagnostics);
+    if (options.allowLocationNotice && error.confirmationMessage &&
+        typeof replyLocationClarificationOnce === "function") {
+      return replyLocationClarificationOnce(event, error.confirmationMessage);
+    }
     return reply(event.replyToken,
-      `目前無法確認上車地點「${address}」，請確認鄉鎮市區、路名與門牌是否正確，或傳 Google Maps 連結、LINE 定位給我。`,
+      `目前無法確認上車地點「${address}」，請提供鄉鎮市區＋完整名稱或地址（路名與門牌），或傳 Google Maps 連結、LINE 定位給我。`,
       { event, meta: { diagnostics } });
   }
-  const label = String(verified.formattedAddress || address)
+  const label = String(options.label || verified.formattedAddress || address)
     .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, "");
   verified = { ...verified, query: label };
+  if (options.clearRideForm) clearPendingRideFormReply(event);
+  if (options.clearRideConfirmation) clearPendingRideConfirmation(event);
+  const originalText = options.originalText || address;
+  const vehicleSignal = parseVehicleRequirement(originalText);
+  if (vehicleSignal) rememberPendingVehicleRequirement(event, vehicleSignal);
+  const reservation = parseReservationText(originalText);
+  if (reservation?.scheduledAt) {
+    const checked = checkReservationTime(reservation);
+    if (!checked.error) rememberPendingRideTime(event, checked);
+  }
   const key = getRideConfirmationKey(event);
-  if (key) pendingMapsPickups.set(key, { verified, label, createdAt: Date.now(), source: "address" });
+  if (key) pendingMapsPickups.set(key, {
+    verified, label, createdAt: Date.now(), source: options.source || "address",
+    seed: { passengers: options.passengers || null, rideTime: options.rideTime || "" }
+  });
   return reply(event.replyToken,
     `收到上車地點：${label}\n請問要到哪裡？請提供下車地點，我幫您試算車資並叫車。`,
-    { event, meta: { diagnostics: { reason: "single_address_pickup_received" } } });
+    { event, meta: { diagnostics: {
+      reason: options.source === "single-pickup"
+        ? "single_pickup_received" : "single_address_pickup_received" } } });
+}
+
+// 預約時間＋單一未標籤地點：地點可能上車也可能下車，先記下時間與地點
+// 並詢問方向與另一邊地點，不要直接誤判為上車。
+async function handleReservationSingleLocation(event, candidate, options = {}) {
+  const reservation = options.reservation?.scheduledAt
+    ? options.reservation : options.rememberedRideTime;
+  const checked = checkReservationTime(reservation);
+  if (checked.error) {
+    return reply(event.replyToken,
+      `${checked.error}\n地點「${candidate.pickup}」我先記下，請重新提供預約時間，並告訴我它是上車還是下車地點。`);
+  }
+  let verified;
+  try {
+    verified = await validateLocation(candidate.pickup, process.env.GOOGLE_MAPS_API_KEY);
+  } catch (error) {
+    const diagnostics = { ...(error.diagnostics || { reason: "reservation_location_unverified" }),
+      side: "unknown" };
+    locationDiagnosticsByEvent.set(event, diagnostics);
+    rememberPendingRideTime(event, checked);
+    return reply(event.replyToken,
+      `已記下預約時間：${checked.rideTime}。\n` +
+      `但我無法確認地點「${candidate.pickup}」，請提供鄉鎮市區＋完整名稱或地址，並告訴我是上車還是下車地點。`,
+      { event, meta: { diagnostics } });
+  }
+  const label = candidate.pickup;
+  verified = { ...verified, query: label };
+  if (options.clearRideForm) clearPendingRideFormReply(event);
+  if (options.clearRideConfirmation) clearPendingRideConfirmation(event);
+  const vehicleSignal = parseVehicleRequirement(options.originalText || "");
+  if (vehicleSignal) rememberPendingVehicleRequirement(event, vehicleSignal);
+  rememberPendingRideTime(event, checked);
+  const key = getRideConfirmationKey(event);
+  const pending = {
+    verified, label, createdAt: Date.now(), source: "reservation-single-location",
+    step: options.knownSide === "destination" ? "await-pickup" : "location-side",
+    seed: {
+      passengers: candidate.passengers || null,
+      rideTime: checked.rideTime,
+      scheduledAt: checked.scheduledAt,
+      isReservation: checked.isReservation
+    }
+  };
+  if (options.knownSide === "destination") {
+    pending.destinationVerified = verified;
+    pending.destinationLabel = label;
+  }
+  if (key) pendingMapsPickups.set(key, pending);
+  if (options.knownSide === "destination") {
+    return reply(event.replyToken,
+      `已記下預約時間：${checked.rideTime}，下車地點：${label}。\n請提供上車地點，我幫您試算車資。`,
+      { event, meta: { diagnostics: { reason: "reservation_destination_received" } } });
+  }
+  return reply(event.replyToken,
+    `已記下預約時間：${checked.rideTime}，地點：${label}。\n` +
+    `請問「${label}」是上車還是下車地點？也請補另一邊地點。\n` +
+    `例如回「下車：東港碼頭」（${label}上車）或「上車：東港碼頭」（${label}下車）。`,
+    { event, meta: { diagnostics: { reason: "reservation_single_location_clarify" } } });
+}
+
+function reservationLocationReminder(pending) {
+  const time = pending.seed?.rideTime ? `預約時間：${pending.seed.rideTime}。\n` : "";
+  return `${time}請問「${pending.label}」是上車還是下車地點？也請補另一邊地點。\n` +
+    `例如回「下車：東港碼頭」或「上車：東港碼頭」。`;
+}
+
+async function completeReservationRoute(event, pending, parsedInput, incomingText) {
+  const settings = await listSettings();
+  const customer = await upsertCustomerByLineId(event.source?.userId || null);
+  if (customer?.customer_type === "blacklist") {
+    clearPendingMapsPickup(event);
+    return reply(event.replyToken, "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。");
+  }
+  const parsed = {
+    ...parsedInput,
+    passengers: parsedInput.passengers || pending.seed?.passengers || null,
+    rideTime: parsedInput.rideTime || pending.seed?.rideTime || "",
+    scheduledAt: parsedInput.scheduledAt || pending.seed?.scheduledAt || null,
+    isReservation: parsedInput.isReservation ?? pending.seed?.isReservation,
+    rideDetails: parsedInput.rideDetails || "預約地點由客人補齊確認"
+  };
+  clearPendingMapsPickup(event);
+  const timedParsed = attachRideTime(event, parsed, incomingText);
+  const vehicleParsed = attachVehicleRequirement(event, timedParsed, incomingText);
+  const estimate = await estimateRideFare(vehicleParsed, settings);
+  const confirmedParsed = estimate ? { ...vehicleParsed, ...estimate } : vehicleParsed;
+  rememberPendingRideConfirmation(event, confirmedParsed);
+  if (confirmedParsed.rideTimeError) {
+    return reply(event.replyToken,
+      `⚠️ ${confirmedParsed.rideTimeError}\n` +
+      `${formatCustomerRideSummary(confirmedParsed)}\n` +
+      "請重新提供預約時間（例：明天早上4:30），或輸入\"1\"立即叫車、\"2\"取消。");
+  }
+  return reply(event.replyToken,
+    "偵測到叫車地址：\n" +
+      `${formatCustomerRideSummary(confirmedParsed)}\n` +
+      "提醒：預約不保證有車，我們會提早媒合，派車後通知您。\n" +
+      "是否要叫車？\n要叫車請輸入\"1\"\n不要叫車請輸入\"2\"",
+    confirmedParsed.estimateDiagnostics
+      ? { event, meta: { diagnostics: confirmedParsed.estimateDiagnostics } }
+      : { event });
+}
+
+async function handleReservationLocationSide(event, pending, incomingText) {
+  const input = String(incomingText || "").trim();
+  pending.createdAt = Date.now();
+  if (/^(?:取消|不用了|不要了|先不用)[。!！~～\s]*$/u.test(input)) {
+    clearPendingMapsPickup(event);
+    clearPendingRideTime(event);
+    return reply(event.replyToken, "已取消這筆預約詢問。");
+  }
+  const reservation = parseReservationText(input);
+  if (reservation?.scheduledAt) {
+    const checked = checkReservationTime(reservation);
+    if (checked.error) {
+      return reply(event.replyToken, `${checked.error}\n${reservationLocationReminder(pending)}`);
+    }
+    pending.seed = { ...pending.seed, rideTime: checked.rideTime,
+      scheduledAt: checked.scheduledAt, isReservation: checked.isReservation };
+    rememberPendingRideTime(event, checked);
+  }
+  const vehicleSignal = parseVehicleRequirement(input);
+  if (vehicleSignal) rememberPendingVehicleRequirement(event, vehicleSignal);
+  const passengers = parseRideRequest(input).passengers;
+  if (passengers) pending.seed = { ...pending.seed, passengers };
+
+  const faq = generalFaqReplyText(input);
+  if (faq && /[?？]|嗎/u.test(input)) {
+    return reply(event.replyToken, `${faq}\n${reservationLocationReminder(pending)}`);
+  }
+  if (isPriceQuestion(input) &&
+      !/(?:上車|下車|到|去|前往|起點|目的地|終點)/u.test(input)) {
+    return reply(event.replyToken,
+      `補齊上下車地點後我馬上試算。\n${reservationLocationReminder(pending)}`);
+  }
+
+  const form = parseRideFormSubmission(input);
+  const parsedText = parseRideRequest(input);
+  const route = form.pickup && form.destination
+    ? { pickup: form.pickup, destination: form.destination }
+    : parsedText.pickup && parsedText.destination
+      ? { pickup: parsedText.pickup, destination: parsedText.destination }
+      : null;
+  if (route) {
+    let verifiedRoute;
+    try {
+      const verifiedLocations = {};
+      if (route.pickup === pending.label) verifiedLocations.pickup = pending.verified;
+      if (route.destination === pending.label) verifiedLocations.destination = pending.verified;
+      verifiedRoute = await validateRideLocations(
+        { ...route, passengers, rideTime: pending.seed?.rideTime || "", verifiedLocations },
+        process.env.GOOGLE_MAPS_API_KEY);
+    } catch (error) {
+      const diagnostics = { ...(error.diagnostics || {}),
+        side: error.diagnostics?.side || "unknown" };
+      locationDiagnosticsByEvent.set(event, diagnostics);
+      return reply(event.replyToken,
+        `我無法確認其中一個地點，請提供鄉鎮市區＋完整名稱或地址。\n${reservationLocationReminder(pending)}`,
+        { event, meta: { diagnostics } });
+    }
+    return completeReservationRoute(event, pending, verifiedRoute, input);
+  }
+
+  let knownSide = null;
+  let other = null;
+  if (form.pickup && !form.destination) {
+    knownSide = "destination"; other = form.pickup;
+  } else if (form.destination && !form.pickup) {
+    knownSide = "pickup"; other = form.destination;
+  } else {
+    const sideOnly = input.match(/^(上車|下車)(?:地點)?(?:是|在)?[。!！~～\s]*$/u);
+    const pickupPrefix = input.match(/^(?:上車地點|上車地址|上車|起點|從)\s*[：:,，]?\s*(.+)$/u);
+    const destinationPrefix = input.match(/^(?:下車地點|下車地址|下車|目的地|終點|到|去|前往)\s*[：:,，]?\s*(.+)$/u);
+    const suffix = input.match(/^(.+?)(上車|下車)[。!！~～\s]*$/u);
+    if (sideOnly) {
+      knownSide = sideOnly[1] === "上車" ? "pickup" : "destination";
+    } else if (pickupPrefix) {
+      other = pickupPrefix[1].trim();
+      knownSide = other === pending.label ? "pickup" : "destination";
+      if (other === pending.label) other = null;
+    } else if (destinationPrefix) {
+      other = destinationPrefix[1].trim();
+      knownSide = other === pending.label ? "destination" : "pickup";
+      if (other === pending.label) other = null;
+    } else if (suffix) {
+      other = suffix[1].trim();
+      if (other === pending.label) {
+        knownSide = suffix[2] === "上車" ? "pickup" : "destination";
+        other = null;
+      } else {
+        knownSide = suffix[2] === "上車" ? "destination" : "pickup";
+      }
+    }
+  }
+
+  if (!knownSide) {
+    const candidate = typeof extractSinglePickupCandidate === "function"
+      ? extractSinglePickupCandidate(input, { formPending: true }) : null;
+    if (candidate && candidate.pickup !== pending.label) {
+      return reply(event.replyToken,
+        `收到另一邊地點「${candidate.pickup}」，但還需要確認方向。\n` +
+        `如果「${pending.label}」上車，請回「下車：${candidate.pickup}」；` +
+        `如果「${pending.label}」下車，請回「上車：${candidate.pickup}」。`);
+    }
+    return reply(event.replyToken, reservationLocationReminder(pending));
+  }
+
+  if (!other) {
+    if (knownSide === "pickup") {
+      pending.step = undefined;
+      return reply(event.replyToken,
+        `已確認「${pending.label}」是上車地點，預約時間：${pending.seed?.rideTime || ""}。\n請提供下車地點，我幫您試算車資。`);
+    }
+    pending.step = "await-pickup";
+    pending.destinationVerified = pending.verified;
+    pending.destinationLabel = pending.label;
+    return reply(event.replyToken,
+      `已確認「${pending.label}」是下車地點，預約時間：${pending.seed?.rideTime || ""}。\n請提供上車地點，我幫您試算車資。`);
+  }
+
+  other = other.replace(/[，,、\s]*(?:多少錢|多少元|幾多錢|幾錢)[呢嗎啊]?[?？。!！~～\s]*$/u, "").trim();
+  let otherVerified;
+  try {
+    otherVerified = await validateLocationWithAreaFallback(
+      other, pending.verified, process.env.GOOGLE_MAPS_API_KEY);
+  } catch (error) {
+    const otherSide = knownSide === "pickup" ? "destination" : "pickup";
+    const diagnostics = { ...(error.diagnostics || {}), side: otherSide };
+    locationDiagnosticsByEvent.set(event, diagnostics);
+    return reply(event.replyToken,
+      `我無法確認${otherSide === "pickup" ? "上車" : "下車"}地點「${other}」，請提供鄉鎮市區＋完整名稱或地址。\n${reservationLocationReminder(pending)}`,
+      { event, meta: { diagnostics } });
+  }
+  const parsed = knownSide === "pickup"
+    ? { pickup: pending.label, destination: otherVerified.query,
+        verifiedLocations: { pickup: pending.verified, destination: otherVerified } }
+    : { pickup: otherVerified.query, destination: pending.label,
+        verifiedLocations: { pickup: otherVerified, destination: pending.verified } };
+  return completeReservationRoute(event, pending,
+    { ...parsed, passengers }, input);
+}
+
+async function handleReservationAwaitPickup(event, pending, incomingText) {
+  const input = String(incomingText || "").trim();
+  pending.createdAt = Date.now();
+  if (/^(?:取消|不用了|不要了|先不用)[。!！~～\s]*$/u.test(input)) {
+    clearPendingMapsPickup(event);
+    clearPendingRideTime(event);
+    return reply(event.replyToken, "已取消這筆預約詢問。");
+  }
+  const form = parseRideFormSubmission(input);
+  const parsedText = parseRideRequest(input);
+  if ((form.pickup && form.destination) || (parsedText.pickup && parsedText.destination)) {
+    pending.step = "location-side";
+    return handleReservationLocationSide(event, pending, input);
+  }
+  const candidate = form.pickup ||
+    (typeof extractSinglePickupCandidate === "function"
+      ? extractSinglePickupCandidate(input, { formPending: true })?.pickup : null) ||
+    extractSingleAddressPickup(input);
+  if (!candidate) {
+    return reply(event.replyToken,
+      `下車地點是「${pending.destinationLabel}」，預約時間：${pending.seed?.rideTime || ""}。\n請提供上車地點，我幫您試算車資。`);
+  }
+  let pickupVerified;
+  try {
+    pickupVerified = await validateLocationWithAreaFallback(
+      candidate, pending.destinationVerified, process.env.GOOGLE_MAPS_API_KEY);
+  } catch (error) {
+    const diagnostics = { ...(error.diagnostics || {}), side: "pickup" };
+    locationDiagnosticsByEvent.set(event, diagnostics);
+    return reply(event.replyToken,
+      `我無法確認上車地點「${candidate}」，請提供鄉鎮市區＋完整名稱或地址。`,
+      { event, meta: { diagnostics } });
+  }
+  return completeReservationRoute(event, pending, {
+    pickup: pickupVerified.query,
+    destination: pending.destinationLabel,
+    passengers: parsedText.passengers || null,
+    verifiedLocations: { pickup: pickupVerified, destination: pending.destinationVerified }
+  }, input);
 }
 
 // 上車地址表單逐步補齊：時間（立即/預約）→ 人數車型 → 報價進待確認。
@@ -1225,6 +1614,12 @@ async function handleMapsPickupDestination(event, incomingText) {
   const pending = getPendingMapsPickup(event);
   if (!pending) return;
   pending.createdAt = Date.now();
+  if (pending.step === "location-side") {
+    return handleReservationLocationSide(event, pending, incomingText);
+  }
+  if (pending.step === "await-pickup") {
+    return handleReservationAwaitPickup(event, pending, incomingText);
+  }
   if (pending.step === "time" || pending.step === "passengers") {
     return handlePickupFormStep(event, pending, incomingText);
   }
@@ -1237,8 +1632,7 @@ async function handleMapsPickupDestination(event, incomingText) {
       `上車地點是「${pending.label}」。\n請先提供下車地點，例如「左營高鐵站」，我才能幫您試算車資。`);
   }
   const reservationOnly = parseReservationText(incomingText);
-  if (reservationOnly && !parseRideRequest(incomingText).destination &&
-      !/(?:到|去|前往|下)/u.test(incomingText.replace(reservationOnly.rideTime || "", ""))) {
+  if (reservationOnly && isReservationOnlyText(incomingText, reservationOnly)) {
     // 連結上車後先給預約時間：記下並繼續等下車地點，不要當地點驗證失敗。
     const checked = checkReservationTime(reservationOnly);
     if (checked.error) return reply(event.replyToken, checked.error);
@@ -1265,8 +1659,8 @@ async function handleMapsPickupDestination(event, incomingText) {
   };
   const destinationCandidate = stripDestinationPrefix(stripRouteFareQuestion(
     parsedText.destination || parsedText.pickup || incomingText
-  )).trim();
-  if (!destinationCandidate) {
+  )).replace(/^(?:試算車資|我(?:想|想要|要)試算車資)[，,、:：\s]*/u, "").trim();
+  if (!destinationCandidate || destinationCandidate === pending.label) {
     return reply(event.replyToken,
       `上車地點是「${pending.label}」。\n請提供下車地點，例如「左營高鐵站」，我幫您試算車資。`);
   }
@@ -1291,12 +1685,16 @@ async function handleMapsPickupDestination(event, incomingText) {
   const parsed = {
     pickup: pending.label,
     destination: destinationVerified.query,
-    passengers: parsedText.passengers || null,
-    rideTime: parsedText.rideTime || "",
-    rideDetails: pending.source === "address" ? "上車地點由客人提供地址" : "上車地點由 Google Maps 連結提供",
+    passengers: parsedText.passengers || pending.seed?.passengers || null,
+    rideTime: parsedText.rideTime || pending.seed?.rideTime || "",
+    rideDetails: pending.source === "address" ? "上車地點由客人提供地址"
+      : pending.source === "single-pickup" ? "上車地點由客人提供"
+      : pending.source === "reservation-single-location" ? "預約地點由客人補齊確認"
+      : "上車地點由 Google Maps 連結提供",
     verifiedLocations: { pickup: pending.verified, destination: destinationVerified }
   };
-  if (pending.source === "address" && !isFareQuoteInlineRequest(incomingText) &&
+  if ((pending.source === "address" || pending.source === "single-pickup") &&
+      !isFareQuoteInlineRequest(incomingText) &&
       !hasFareQuoteIntentToday(event)) {
     // 只給上車地址建表單逐步補齊：下車已收到，依序問時間、人數車型。
     pending.parsed = parsed;
@@ -1308,7 +1706,9 @@ async function handleMapsPickupDestination(event, incomingText) {
       return reply(event.replyToken,
         `下車地點收到：${parsed.destination}\n請問立即出發，還是要預約？\n立即請回「立即」，預約請回時間（例：明天早上4:30）。`);
     }
-    if (!vehicleSignal && !parsed.passengers) {
+    const rememberedVehicle = typeof getPendingVehicleRequirement === "function"
+      ? getPendingVehicleRequirement(event) : null;
+    if (!vehicleSignal && !rememberedVehicle && !parsed.passengers) {
       pending.step = "passengers";
       return reply(event.replyToken,
         `下車地點收到：${parsed.destination}\n請問幾個人搭車？需要七人座或休旅車嗎？（例：2人一般車、6人七人座）`);
@@ -3965,5 +4365,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.4.14 listening on ${port}`);
+  console.log(`OTZ V5.4.15 listening on ${port}`);
 });

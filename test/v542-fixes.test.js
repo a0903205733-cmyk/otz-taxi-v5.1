@@ -7,7 +7,7 @@ import {
   isDonggangNightFareTime, isDonggangTownTrip
 } from "../src/fare.js";
 import { quoteFlex } from "../src/messages.js";
-import { parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
+import { parseRideRequest, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, parseRideFormSubmission, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
 import { shouldEscalateByRule } from "../src/ai.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
@@ -32,7 +32,7 @@ function baseContext(extra = {}) {
     calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
-    parseReservationText, formatTaipeiScheduleLabel, parseRideFormSubmission, extractSingleAddressPickup, shouldEscalateByRule,
+    parseReservationText, formatTaipeiScheduleLabel, parseRideFormSubmission, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, shouldEscalateByRule, isKnownSinglePickupLocation: () => false,
     isGeneralQuestionText: () => false, isReservationOnlyText: () => false,
     replyPendingGeneralMessage: async () => {}, replyEscalationByRule: async () => {},
     replyUnverifiedRideGuidance: async () => {},
@@ -47,7 +47,7 @@ function baseContext(extra = {}) {
     vehicleGuidanceText: () => "車型加價引導",
     getRoute: async () => ({ distanceKm: 10, durationMin: 15 }),
     extractMapsLink: () => null,
-    getPendingMapsPickup: () => null,
+    getPendingMapsPickup: () => null, getPendingRideFormReply: () => null, clearPendingRideFormReply() {}, clearPendingMapsPickup() {},
     listSettings: async () => ({}),
     reply: async (_token, text, options) => replies.push({ text, options }),
     ...extra

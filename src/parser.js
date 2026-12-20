@@ -408,3 +408,46 @@ export function extractSingleAddressPickup(value) {
   const complete = /^(?:台灣|臺灣)?(?:[\p{Script=Han}]{2,3}[縣市])?[\p{Script=Han}]{1,4}[區鄉鎮市](?:[\p{Script=Han}]{1,6}[村里])?(?:[\p{Script=Han}]{1,8}(?:路|街|大道))(?:[一二三四五六七八九十\d]+段)?(?:\d+巷)?(?:\d+弄)?\d+(?:[-之]\d+)?號?$/u;
   return complete.test(text) ? text : null;
 }
+
+
+// 只表達叫車意圖、尚未提供任何地點：規則層直接回表單範本，
+// 不要交給 AI 自由發揮（AI 無法建單，更不可宣稱已安排尋車）。
+export function isRideRequestOnlyText(value) {
+  const text = String(value || "").trim();
+  return /^(?:請問|請|麻煩(?:你|您)?)?\s*(?:幫我|替我)?\s*(?:我想|我想要|想要|想|我要|要|需要)?\s*叫車(?:喔|哦|啊|呀|啦|了|謝謝(?:你|您)?|麻煩了)?[。!！~～\s]*$/u.test(text) ||
+    /^(?:請問)?(?:可以|能)叫車嗎[?？。!！~～\s]*$/u.test(text);
+}
+
+// 單一上車地點候選：表單狀態下客人只回一個地點（地標/地址/鄉鎮）時，
+// 視為上車地點逐步補齊；一般狀態只接受明確地標/鄉鎮/地址，避免把
+// 閒聊名詞誤當上車地點。explicit 供 server 判斷一般狀態是否攔截，
+// 已知別名（裸鄉鎮、常用地標）由 locations.isKnownSinglePickupLocation 補判。
+export function extractSinglePickupCandidate(value, options = {}) {
+  const input = String(value || "").trim();
+  if (!input || input.length > 80 || isRideRequestOnlyText(input)) return null;
+  if (/[?？]/u.test(input) || /(?:下車|目的地|終點)/u.test(input)) return null;
+  if (/^(?:到|去|前往)/u.test(input)) return null;
+  if (/(?:人數|乘客|行李|特殊需求)\s*[：:]/u.test(input)) return null;
+
+  const withoutPrice = input
+    .replace(/[，,、\s]*(?:多少錢|多少元|幾多錢|幾錢|車資多少|費用多少|價格多少|要多少|收多少)[呢嗎啊]?[?？。!！~～\s]*$/u, "")
+    .trim();
+  const parsed = parseRideRequest(withoutPrice);
+  if (parsed.destination) return null;
+  let pickup = String(parsed.pickup || "").trim()
+    .replace(/^(?:請問|麻煩(?:你|您)?|請)?\s*(?:幫我叫車|我想叫車|我要叫車|叫車|我現在在|我在|位置在|地址是|上車地點|上車地址|上車|起點)\s*[：:,，]?\s*/u, "")
+    .replace(/[，,、\s]*(?:上車地點|上車地址|上車)$/u, "")
+    .trim();
+  if (!pickup || pickup.length < 2 || pickup.length > 60) return null;
+  if (/^(?:好|好的|收到|謝謝|感謝|嗯|喔|ok|OK|立即|現在|馬上|立刻|即時|一般車|不用|跳過|都可以|隨便)$/iu.test(pickup)) return null;
+  if (/(?:叫車|有車|多少|幾錢|車資|費用|價格|價錢|收費|怎麼|如何|可以|請問|嗎|呢|謝謝|預約|取消|付款|支付|行李|寵物|輪椅|兒童座椅|特殊需求)/u.test(pickup)) return null;
+  if (/[。；;]/u.test(pickup)) return null;
+
+  const explicit = Boolean(extractSingleAddressPickup(pickup)) ||
+    /(?:火車站|車站|高鐵站|機場|碼頭|港口|漁港|醫院|診所|學校|大學|高中|國中|國小|宮|廟|寺|教堂|市場|夜市|飯店|旅館|民宿|公園|圖書館|體育館|文化中心|活動中心|服務中心|轉運站)$/u.test(pickup) ||
+    /^[\p{Script=Han}]{2,4}(?:區|鄉|鎮|市)$/u.test(pickup);
+  if (!options.formPending && !explicit) {
+    return { pickup, explicit: false, passengers: parsed.passengers, rideTime: parsed.rideTime };
+  }
+  return { pickup, explicit, passengers: parsed.passengers, rideTime: parsed.rideTime };
+}

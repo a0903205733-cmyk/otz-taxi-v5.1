@@ -37,11 +37,32 @@ export function parseAiResponse(rawText) {
   };
 }
 
+// AI 沒有建單/派車能力：完成式派車宣稱（已安排尋車、已派車、
+// 司機已出發、車輛抵達等）一律攔截改寫，避免客人誤以為已叫到車。
+const DISPATCH_CLAIM_PATTERNS = [
+  /(?:已|已經)(?:為您|幫您|幫你)?(?:安排|開始)?(?:尋車|派車|叫車|媒合(?:司機|車輛)?|安排車輛|安排司機)/u,
+  /(?:已|已經)(?:為您|幫您|幫你)?(?:安排|派好|叫好|訂好|媒合好)(?:車輛|司機|車)/u,
+  /(?:正在|開始)(?:為您|幫您|幫你)?(?:尋車|派車|媒合司機|安排車輛)/u,
+  /(?:馬上|立刻|現在)(?:幫您|為您|幫你)(?:尋車|派車|叫車|安排車輛)/u,
+  /司機(?:已|已經|正在)(?:出發|接單|前往|在路上|抵達|到達)/u,
+  /(?:車輛|車子|司機)(?:已|已經)?(?:抵達|到達)(?:囉|了|現場)?/u,
+  /已(?:有|找到|配到)司機(?:接單)?/u
+];
+
 export function sanitizeAiResult(result, customerText) {
   if (!result) return null;
   let { reply, intent, escalate } = result;
 
   if (shouldEscalateByRule(customerText)) escalate = true;
+
+  if (DISPATCH_CLAIM_PATTERNS.some(pattern => pattern.test(reply))) {
+    if (escalate) {
+      reply = "好的，我轉真人客服跟您確認，請稍等喔";
+    } else {
+      reply = "好的，請提供上車和下車地點，我幫您確認並試算車資喔";
+      intent = "booking";
+    }
+  }
 
   // 程式層把關：AI 不准自己編報價金額。
   const amounts = [...reply.matchAll(/(\d[\d,]*)\s*(?:元|塊)/gu)]

@@ -6,7 +6,7 @@ import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
 } from "../src/vehicle-surcharge.js";
-import { parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
+import { parseRideRequest, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, parseRideFormSubmission, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
 import { shouldEscalateByRule } from "../src/ai.js";
 import { quoteFlex } from "../src/messages.js";
 
@@ -31,8 +31,8 @@ function baseContext(extra = {}) {
     console: { log() {}, warn() {}, error() {} },
     URLSearchParams,
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
-    parseRideRequest, extractSingleAddressPickup, stripRouteFareQuestion,
-    parseReservationText, formatTaipeiScheduleLabel, parseRideFormSubmission, shouldEscalateByRule,
+    parseRideRequest, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, stripRouteFareQuestion,
+    parseReservationText, formatTaipeiScheduleLabel, parseRideFormSubmission, shouldEscalateByRule, isKnownSinglePickupLocation: () => false,
     isGeneralQuestionText: () => false, isReservationOnlyText: () => false,
     replyPendingGeneralMessage: async () => {}, replyEscalationByRule: async () => {},
     replyUnverifiedRideGuidance: async () => {},
@@ -45,7 +45,7 @@ function baseContext(extra = {}) {
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
     extractMapsLink: () => null,
-    getPendingMapsPickup: () => null,
+    getPendingMapsPickup: () => null, getPendingRideFormReply: () => null, clearPendingRideFormReply() {}, clearPendingMapsPickup() {},
     listSettings: async () => ({}),
     reply: async (_token, text, options) => replies.push({ text, options }),
     replyMessages: async (_token, messages, options) => replies.push({ messages, options }),

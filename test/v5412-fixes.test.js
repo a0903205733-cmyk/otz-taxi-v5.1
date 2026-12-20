@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import {
-  parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, parseReservationText,
+  parseRideRequest, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, parseRideFormSubmission, parseReservationText,
   formatTaipeiScheduleLabel, stripRouteFareQuestion
 } from "../src/parser.js";
 import {
@@ -38,8 +38,8 @@ function baseContext(extra = {}) {
     console: { log() {}, warn() {}, error() {} },
     setTimeout, clearTimeout, URLSearchParams,
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
-    parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, parseReservationText,
-    formatTaipeiScheduleLabel, stripRouteFareQuestion, shouldEscalateByRule,
+    parseRideRequest, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, parseRideFormSubmission, parseReservationText,
+    formatTaipeiScheduleLabel, stripRouteFareQuestion, shouldEscalateByRule, isKnownSinglePickupLocation: () => false,
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
     extractMapsLink,
@@ -76,7 +76,7 @@ function baseContext(extra = {}) {
     handleMapsLinkText: async ev => context.reply(ev.replyToken,
       "收到上車地點：屏東縣東港鎮\n請問要到哪裡？", { event: ev }),
     isDispatchTestCommand: () => false,
-    getPendingRideFormReply: () => null,
+    getPendingRideFormReply: () => null, clearPendingMapsPickup() {},
     rememberPendingRideFormReply() {},
     clearPendingRideFormReply() {},
     hasFareQuoteIntentToday: () => false,

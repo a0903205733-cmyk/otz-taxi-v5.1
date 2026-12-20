@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import {
   parseRideRequest, parseRideFormSubmission, parseReservationText,
-  formatTaipeiScheduleLabel, stripRouteFareQuestion, extractSingleAddressPickup
+  formatTaipeiScheduleLabel, stripRouteFareQuestion, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText
 } from "../src/parser.js";
-import { validateLocation, validateRideLocations } from "../src/locations.js";
+import { validateLocation, validateRideLocations, isKnownSinglePickupLocation } from "../src/locations.js";
 import { geocodeResult, placeResult } from "./fixtures/locations.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
@@ -93,7 +93,7 @@ function formContext() {
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
     parseRideRequest, parseRideFormSubmission, parseReservationText,
-    formatTaipeiScheduleLabel, stripRouteFareQuestion, extractSingleAddressPickup,
+    formatTaipeiScheduleLabel, stripRouteFareQuestion, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, isKnownSinglePickupLocation,
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
     shouldEscalateByRule: () => false,
@@ -106,7 +106,7 @@ function formContext() {
     rememberPendingVehicleRequirement() {},
     rememberFareQuoteIntent() {},
     vehicleGuidanceText: () => "車型引導",
-    pendingMapsPickups: new Map(),
+    pendingMapsPickups: new Map(), getPendingRideFormReply: () => null, clearPendingRideFormReply() {},
     locationDiagnosticsByEvent: new WeakMap(),
     RIDE_CONFIRMATION_TTL_MS: 5 * 60 * 1000,
     getRideConfirmationKey: () => "user:test-user",

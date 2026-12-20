@@ -246,6 +246,13 @@ export function extractLocationCandidate(value) {
   return { query, kind: house || road ? "address" : "place" };
 }
 
+// 已知別名（常用地標、裸鄉鎮）即使字尾不是車站/碼頭等明確類型詞，
+// 單獨出現也視為明確上車地點（例：東港、鎮海宮、慈惠醫專）。
+export function isKnownSinglePickupLocation(value) {
+  const candidate = extractLocationCandidate(value);
+  return Boolean(candidate && landmarkAlias(candidate.query));
+}
+
 export async function validateLocation(value, apiKey) {
   const candidate = extractLocationCandidate(value);
   if (!candidate) throw unverified("not a location fragment", false, { query_kind: "unknown" });

@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
-import { validateRideLocations, validateLocation, validateCoordinates, validateLocationWithAreaFallback } from "../src/locations.js";
+import { parseRideRequest, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
+import { validateRideLocations, validateLocation, validateCoordinates, validateLocationWithAreaFallback, isKnownSinglePickupLocation } from "../src/locations.js";
 import { extractMapsLink, resolveMapsLink } from "../src/maps-link.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
@@ -662,7 +662,7 @@ function harness(t, options = {}) {
   const context = vm.createContext({
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
-    parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
+    parseRideRequest, extractSingleAddressPickup, extractSinglePickupCandidate, isRideRequestOnlyText, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
     parseReservationText, formatTaipeiScheduleLabel, shouldEscalateByRule,
     checkReservationTime: reservation => reservation?.scheduledAt
       ? { scheduledAt: reservation.scheduledAt, rideTime: formatTaipeiScheduleLabel(reservation.scheduledAt), isReservation: true }
@@ -684,7 +684,7 @@ function harness(t, options = {}) {
     dailyFareQuoteIntents: new Map(),
     startHumanHandoff: async (sourceKey, reason) => calls.handoffs.push({ sourceKey, reason }),
     getLineSourceKey: () => "group:intake", replyLineSourceId: () => calls.replies.push("group-id"),
-    validateRideLocations, validateLocation, validateCoordinates, validateLocationWithAreaFallback, extractMapsLink, resolveMapsLink,
+    validateRideLocations, validateLocation, validateCoordinates, validateLocationWithAreaFallback, isKnownSinglePickupLocation, extractMapsLink, resolveMapsLink,
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
     getPendingQuoteOrder: () => null, clearPendingQuoteOrder() {},
@@ -743,7 +743,7 @@ function harness(t, options = {}) {
     "replyAiCustomerService", "replyAiOrWelcome", "replyFareQuoteGuidance",
     "isGeneralQuestionText", "generalFaqReplyText", "replyPendingGeneralMessage",
     "replyEscalationByRule", "replyUnverifiedRideGuidance", "isReservationOnlyText",
-    "getPendingMapsPickup", "clearPendingMapsPickup", "handleMapsLinkText", "handleSingleAddressPickup", "handleMapsPickupDestination"]) {
+    "getPendingMapsPickup", "clearPendingMapsPickup", "handleMapsLinkText", "handleSingleAddressPickup", "handlePickupFormStep", "handleMapsPickupDestination"]) {
     const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
     assert.ok(start >= 0, name);
     const rest = source.slice(start + 1);
@@ -824,7 +824,9 @@ test("alternative ride keyword does not enable validation notices", async t => {
   const { context, calls, event } = harness(t, { places: [] });
   await context.handleText(event("我想叫車"));
   await context.handleText(event("不明地點"));
-  assert.equal(calls.replies.length, 1);
+  // v5.4.15：表單單一地點驗證不過回引導不沉默，但不啟用地點澄清通知。
+  assert.equal(calls.replies.length, 2);
+  assert.ok(calls.replies[1].includes("無法確認上車地點"), calls.replies[1]);
   assert.equal(calls.replies.some(text => text.includes("請確認地點")), false);
 });
 
@@ -927,7 +929,9 @@ test("religious places enter ride and fare flows without an alias", async t => {
     displayName: { text: name }, primaryType: "place_of_worship", types: ["place_of_worship"] }));
   const { context, calls, event } = harness(t, { places });
   for (const name of names) await context.handleText(event(name));
-  assert.equal(calls.confirmations.length, names.length);
+  // v5.4.15：單一明確地標先確認上車並問下車，不直接進待確認。
+  assert.equal(calls.confirmations.length, 0);
+  assert.ok(calls.replies[0].includes("收到上車地點"), calls.replies[0]);
   await context.handleText(event(`試算車資 ${names[0]}到${names[1]}`));
   assert.equal(calls.orders.length, 1);
   assert.equal(calls.orders[0].pickup, names[0]);
@@ -1043,7 +1047,9 @@ test("greeting alone is answered, not treated as a place", async t => {
 test("common transport names work for both ride confirmation and fare quotes", async t => {
   const { context, calls, event } = harness(t, { places: transportPlaces.map(item => item.place) });
   for (const { query } of transportPlaces) await context.handleText(event(query));
-  assert.equal(calls.confirmations.length, transportPlaces.length);
+  // v5.4.15：單一交通地標先確認上車並問下車，不直接進待確認。
+  assert.equal(calls.confirmations.length, 0);
+  assert.ok(calls.replies[0].includes("收到上車地點"), calls.replies[0]);
   await context.handleText(event("試算車資 左營高鐵到小港機場"));
   assert.equal(calls.orders.length, 1);
   assert.equal(calls.orders[0].pickup, "左營高鐵");
@@ -1144,11 +1150,13 @@ test("customer Wanluan to Donggang form can retry a differing village without ch
 test("single pickup is allowed for rides but cannot produce a fare quote", async t => {
   const { context, calls, event } = harness(t);
   await context.handleText(event(TEMPLE));
-  assert.equal(calls.confirmations.length, 1);
+  // v5.4.15：單一地標確認上車後問下車，不直接待確認/報價。
+  assert.equal(calls.confirmations.length, 0);
   assert.equal(calls.orders.length, 0);
+  assert.ok(calls.replies[0].includes("下車地點"), calls.replies[0]);
   await context.handleText(event(`試算車資 ${TEMPLE}`));
-  assert.equal(calls.replies.length, 2); // 缺下車地點改回引導文字
-  assert.ok(calls.replies[1].includes("請提供上下車地點"));
+  assert.equal(calls.replies.length, 2); // 同一地點不當下車，仍請補下車地點
+  assert.ok(calls.replies[1].includes("請提供下車地點"));
   assert.equal(calls.orders.length, 0);
 });
 
