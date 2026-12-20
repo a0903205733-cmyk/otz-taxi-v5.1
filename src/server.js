@@ -133,11 +133,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.6 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.7 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.5.6",
+    version: "5.5.7",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -235,8 +235,16 @@ function lineWebhookHandler(fleet) {
     rememberLineWebhookEvents(body.events, body.destination, fleet);
     res.status(200).end();
     try {
-      await Promise.all((body.events || []).map(event =>
+      const results = await Promise.allSettled((body.events || []).map(event =>
         handleLineEvent({ ...event, destination: body.destination }, fleet)));
+      for (const result of results) {
+        if (result.status === "rejected") {
+          rememberLineWebhookEvent({ ok: false, type: "handler_error", fleet,
+            error: result.reason?.message || String(result.reason),
+            status: result.reason?.statusCode || result.reason?.status || null });
+          console.error("Webhook event error:", result.reason);
+        }
+      }
     } catch (error) {
       rememberLineWebhookEvent({ ok: false, type: "handler_error", fleet, error: error.message,
         status: error.statusCode || error.status || null });
@@ -1065,7 +1073,7 @@ async function replyAiCustomerService(event, incomingText, options = {}) {
   });
   const ai = rawAi && typeof sanitizeAiResult === "function"
     ? sanitizeAiResult(rawAi, incomingText, {
-        fleet,
+        fleet: (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
         allowedAmounts: typeof currentFareSettings === "function"
           ? Object.values(currentFareSettings(null, (typeof currentFleet === "function" ? currentFleet : () => "otz")(event)))
           : [],
@@ -3432,8 +3440,10 @@ function extractMessageContent(message) {
 
 function logIncomingMessage(event) {
   if (event?.type !== "message" || event.message?.type !== "text") return;
-  void logMessage({
-    fleet,
+  // 紀錄失敗絕不擋訊息處理（v5.5.4 曾因裸 fleet 變數 ReferenceError 全面沉默）。
+  try {
+  void Promise.resolve(logMessage({
+    fleet: (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
     ...getEventSourceInfo(event),
     direction: "in",
     sender_type: isManualChatMessageEvent(event) ? "human" : "customer",
@@ -3443,7 +3453,10 @@ function logIncomingMessage(event) {
       message_id: event.message.id || null,
       quoted_message_id: event.message.quotedMessageId || null
     }
-  });
+  })).catch(error => console.error("logIncomingMessage failed:", error?.message || error));
+  } catch (error) {
+    console.error("logIncomingMessage failed:", error?.message || error);
+  }
 }
 
 async function logOutgoingMessages({ to = null, event = null, messages = [], senderType = "bot", orderId = null, meta = {}, fleet = null } = {}) {
@@ -3458,6 +3471,7 @@ async function logOutgoingMessages({ to = null, event = null, messages = [], sen
       };
   if (to && !contextEvent) info.source_id = to;
   for (const message of messages) {
+    try {
     await logMessage({
       fleet: fleet || (contextEvent ? (typeof currentFleet === "function" ? currentFleet : () => "otz")(contextEvent) : "otz"),
       ...info,
@@ -3468,6 +3482,9 @@ async function logOutgoingMessages({ to = null, event = null, messages = [], sen
       order_id: orderId ?? null,
       meta
     });
+    } catch (error) {
+      console.error("logOutgoingMessages failed:", error?.message || error);
+    }
   }
 }
 
@@ -4638,5 +4655,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.5.6 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.5.7 listening on ${port}`);
 });
