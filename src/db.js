@@ -291,3 +291,25 @@ export async function finishDispatchArrival(id, source, status) {
   }).eq("id", id);
   if (error) throw error;
 }
+export async function logMessage(values) {
+  try {
+    const { error } = await db.from("messages").insert(values);
+    if (error) throw error;
+  } catch (error) {
+    console.error("Message record failed:", error?.message || error);
+  }
+}
+
+export async function listRecentMessages(sourceId, limit = 10) {
+  if (!sourceId) return [];
+  try {
+    const { data, error } = await db.from("messages")
+      .select("direction, sender_type, content, created_at")
+      .eq("source_id", sourceId).order("created_at", { ascending: false }).limit(limit);
+    if (error) throw error;
+    return (data || []).reverse();
+  } catch (error) {
+    console.error("Message history unavailable:", error?.message || error);
+    return [];
+  }
+}

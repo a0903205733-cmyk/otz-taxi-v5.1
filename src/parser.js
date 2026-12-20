@@ -132,6 +132,15 @@ export function hasRideIntent(text) {
   return /我要叫車|幫我叫車|叫車|要\s*[一二兩三四五六七八九十\d]+\s*台車|需要\s*[一二兩三四五六七八九十\d]*\s*台車/u.test(String(text || ""));
 }
 
+// General chat is not a place candidate, even while a ride is in progress.
+export function isConversationalRideNoise(value) {
+  const text = String(value || "").normalize("NFKC").replace(/\s+/gu, "").replace(/[，,。.!！?？]+$/gu, "");
+  if (!text) return true;
+  if (/^(?:沒關係|沒事|好的?|好喔|好哦|收到|謝謝|感謝|嗯|了解|知道了|不用了|有嗎|有車嗎|現在有車嗎|請問有車嗎|多久|要等多久|幾分鐘|多少錢|車資多少|請問多少錢|多少元|👌|👍)$/u.test(text)) return true;
+  // Time-only follow-ups must not be sent to geocoding as addresses.
+  return /^(?:一樣|那就|所以|請問)?(?:今天|明天|上午|下午|晚上)?\d{1,2}(?::\d{2}|點(?:半|\d{1,2}分?)?)(?:左右|前後)?(?:對嗎|嗎|對吧|可以嗎|見|出發)?$/u.test(text);
+}
+
 export function isPlaceholderPlace(value) {
   const text = String(value || "").replace(/\s+/g, "");
   if (!text) return true;

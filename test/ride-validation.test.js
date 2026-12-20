@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode } from "../src/parser.js";
+import { parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode, isConversationalRideNoise } from "../src/parser.js";
 import { validateRideLocations } from "../src/locations.js";
 import { isIntakeGroup, parseIntakeMention, formatIntakeDispatch } from "../src/group-intake.js";
 import { getRoute } from "../src/maps.js";
@@ -649,7 +649,12 @@ function harness(t, options = {}) {
   const context = vm.createContext({
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
-    parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
+    parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, isConversationalRideNoise,
+    isDonggangNightFareTime: () => true, askAiCustomerService: async input => {
+      calls.ai = input;
+      return options.ai || null;
+    },
+    logMessage: async () => {}, getMessageSource: () => ({}), listRecentMessages: async () => [],
     isIntakeGroup, parseIntakeMention, getMainBotId: async () => "main-bot",
     rememberLineWebhookEvent() {},
     getLineSourceKey: () => "group:intake", replyLineSourceId: () => calls.replies.push("group-id"),
@@ -702,6 +707,23 @@ function harness(t, options = {}) {
   const event = text => ({ type: "message", message: { type: "text", text }, source: { type: "user", userId: "test-user" }, replyToken: "test-reply" });
   return { context, calls, event };
 }
+
+test("ordinary follow-ups do not trigger location validation or orders", async t => {
+  const { context, calls, event } = harness(t);
+  for (const text of ["沒關係", "好的", "一樣20:30左右對嗎", "現在有車嗎"]) {
+    await context.handleText(event(text));
+  }
+  assert.equal(calls.google.length, 0);
+  assert.equal(calls.orders.length, 0);
+});
+
+test("standalone payment questions can be answered without creating an order", async t => {
+  const { context, calls, event } = harness(t, { ai: { reply: "可以使用 LINE Pay。", escalate: false } });
+  await context.handleText(event("可以 LINE Pay 嗎"));
+  assert.equal(calls.replies[0], "可以使用 LINE Pay。");
+  assert.equal(calls.orders.length, 0);
+  assert.equal(calls.google.length, 0);
+});
 
 for (const fareIntent of [false, true]) {
   test(`invalid fragments cannot write addresses (fare intent ${fareIntent})`, async t => {

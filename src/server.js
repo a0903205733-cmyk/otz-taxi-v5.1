@@ -3,14 +3,17 @@ import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { messagingApi } from "@line/bot-sdk";
 import {
-  parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion
+  parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
+  isConversationalRideNoise
 } from "./parser.js";
 import { getRoute, getPickupEtaMinutes } from "./maps.js";
 import { validateRideLocations } from "./locations.js";
 import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch } from "./group-intake.js";
-import { calculateDonggangTownFare, calculateFare, isDonggangTownTrip } from "./fare.js";
+import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
+import { askAiCustomerService } from "./ai.js";
 import { quoteFlex, orderNo } from "./messages.js";
 import {
   createOrder, listOrders, getOrder, updateOrder, claimOrder,
@@ -21,12 +24,14 @@ import {
   listCustomers, updateCustomer, upsertCustomerByLineId,
   createPayment, createReceipt, getReceiptByOrderId,
   listAuditLogs, createAuditLog, saveIntakeSource, getIntakeSource,
-  claimDispatchArrival, finishDispatchArrival, findIntakeCancellation, findDispatchQuotedOrder, cancelIntakeBeforeArrival, completeDispatchOrder
+  claimDispatchArrival, finishDispatchArrival, findIntakeCancellation, findDispatchQuotedOrder, cancelIntakeBeforeArrival, completeDispatchOrder,
+  logMessage, listRecentMessages
 } from "./db.js";
 
 dotenv.config();
 
 const app = express();
+const lineMessageContext = new AsyncLocalStorage();
 const port = Number(process.env.PORT || 8080);
 
 const line = new messagingApi.MessagingApiClient({
@@ -121,7 +126,10 @@ app.post("/webhook", express.raw({ type: "*/*" }), async (req, res) => {
   res.status(200).end();
 
   try {
-    await Promise.all((body.events || []).map(event => handleLineEvent({ ...event, destination: body.destination })));
+    await Promise.all((body.events || []).map(event => {
+      const contextualEvent = { ...event, destination: body.destination };
+      return lineMessageContext.run(contextualEvent, () => handleLineEvent(contextualEvent));
+    }));
   } catch (error) {
     rememberLineWebhookEvent({ ok: false, type: "handler_error", error: error.message,
       status: error.statusCode || error.status || null });
@@ -189,6 +197,10 @@ function isValidLineSignature(req) {
 }
 
 async function handleLineEvent(event) {
+  if (event.type === "message" && event.message?.type === "text") {
+    void logMessage({ ...getMessageSource(event), direction: "in", sender_type: "customer",
+      message_type: "text", content: event.message.text || "" });
+  }
   // Old A1-A4 webhooks must not create duplicate orders or consume reply tokens.
   if (event.destination && event.destination !== await getMainBotId()) {
     rememberLineWebhookEvent({ ok: false, type: "routing_skipped", reason: "different_bot_destination", source: event.source });
@@ -324,6 +336,21 @@ async function handleText(event) {
         "🔴➡️ 特殊需求："
     );
   }
+  // Do not interpret acknowledgements or time-only follow-ups as locations.
+  if (isConversationalRideNoise(incomingText)) return;
+  // Only route standalone service questions to AI; ride forms and routes stay in the booking flow.
+  if (event.source?.type === "user" && !getPendingRideFormReply(event) &&
+      !/(?:上車|下車|到|前往|試算|叫車)/u.test(incomingText) &&
+      /(?:付款|支付|LINE\s*Pay|街口|現金|轉帳|服務範圍|抽成|包車|發票|收據|投訴|客訴|折扣|議價)/iu.test(incomingText)) {
+    const history = await listRecentMessages(event.source.userId, 10);
+    if (history.at(-1)?.direction === "in" && history.at(-1)?.content === incomingText) history.pop();
+    const ai = await askAiCustomerService({ text: incomingText, history });
+    if (ai) {
+      if (ai.escalate) await startHumanHandoff(getLineSourceKey(event), "ai-escalate");
+      return reply(event.replyToken, ai.reply);
+    }
+    return reply(event.replyToken, "目前無法自動回答，請稍後再試或聯絡 OTZ 車隊客服。");
+  }
   const isFareQuoteRequest = isFareQuoteInlineRequest(incomingText) || hasFareQuoteIntentToday(event);
   if (isFareQuoteInlineRequest(incomingText)) rememberFareQuoteIntent(event);
   const pendingRideForm = getPendingRideFormReply(event);
@@ -432,7 +459,7 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       };
 
     const toll = Number(settings.default_toll ?? process.env.DEFAULT_TOLL ?? 0);
-    const fare = hasDestination && isDonggangTownTrip(parsed.pickup, destination, route)
+    const fare = hasDestination && isDonggangTownTrip(parsed.pickup, destination, route) && isDonggangNightFareTime()
       ? calculateDonggangTownFare()
       : hasDestination
         ? calculateFare(route.distanceKm, route.durationMin, toll, settings)
@@ -528,7 +555,7 @@ async function handleMutedText(event) {
       settings
     );
     const toll = Number(settings.default_toll ?? process.env.DEFAULT_TOLL ?? 0);
-    const fare = isDonggangTownTrip(parsed.pickup, parsed.destination, route)
+    const fare = isDonggangTownTrip(parsed.pickup, parsed.destination, route) && isDonggangNightFareTime()
       ? calculateDonggangTownFare()
       : calculateFare(route.distanceKm, route.durationMin, toll, settings);
 
@@ -2136,6 +2163,8 @@ async function replyMessages(replyToken, messages) {
   for (const account of getReplyLineAccounts()) {
     try {
       await account.client.replyMessage({ replyToken, messages });
+      const event = lineMessageContext.getStore();
+      if (event) recordReplyMessages(event, messages);
       return;
     } catch (error) {
       const details = getLinePushErrorDetails(error);
@@ -2147,6 +2176,22 @@ async function replyMessages(replyToken, messages) {
   const error = new Error("All LINE reply accounts failed");
   error.dispatchErrors = errors;
   throw error;
+}
+
+function getMessageSource(event) {
+  const source = event?.source || {};
+  return {
+    source_type: source.type || "user",
+    source_id: source.groupId || source.roomId || source.userId || null,
+    line_user_id: source.userId || null
+  };
+}
+
+function recordReplyMessages(event, messages) {
+  for (const message of messages) {
+    void logMessage({ ...getMessageSource(event), direction: "out", sender_type: "bot",
+      message_type: message.type || "text", content: message.text || message.altText || `[${message.type}]` });
+  }
 }
 
 function isLineBadRequest(error) {
