@@ -31,18 +31,46 @@ export function fleetCode(fleet) {
 // 每車隊 LINE channel 金鑰。OTZ 相容既有變數名
 // （LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN），
 // 新命名 LINE_CHANNEL_SECRET_OTZ / LINE_CHANNEL_ACCESS_TOKEN_OTZ 亦可，
-// NTR/SYD 用 _NTR / _SYD 後綴。只回傳值給程式使用，不可寫入 log。
+// NTR/SYD 用 _NTR / _SYD 後綴。v5.5.1 另支援常見別名
+// （LINE_ACCESS_TOKEN_<車隊> 等）與去除貼上時誤帶的引號，
+// 避免 Railway 變數已填卻被誤判未設定而 webhook 回 503。
+// 只回傳值給程式使用，不可寫入 log。
+function cleanEnvValue(value) {
+  let text = String(value || "").trim();
+  if (text.length >= 2 &&
+      ((text.startsWith('"') && text.endsWith('"')) ||
+       (text.startsWith("'") && text.endsWith("'")))) {
+    text = text.slice(1, -1).trim();
+  }
+  return text;
+}
+
+function firstEnvValue(env, names) {
+  for (const name of names) {
+    const value = cleanEnvValue(env[name]);
+    if (value) return value;
+  }
+  return "";
+}
+
 export function getFleetChannelConfig(fleet, env = process.env) {
   const id = normalizeFleet(fleet);
   const suffix = id.toUpperCase();
-  const secret = String(
-    env[`LINE_CHANNEL_SECRET_${suffix}`] ||
-    (id === "otz" ? env.LINE_CHANNEL_SECRET : "") || ""
-  ).trim();
-  const accessToken = String(
-    env[`LINE_CHANNEL_ACCESS_TOKEN_${suffix}`] ||
-    (id === "otz" ? env.LINE_CHANNEL_ACCESS_TOKEN : "") || ""
-  ).trim();
+  const secret = firstEnvValue(env, [
+    `LINE_CHANNEL_SECRET_${suffix}`,
+    `LINE_SECRET_${suffix}`,
+    `CHANNEL_SECRET_${suffix}`,
+    ...(id === "otz" ? ["LINE_CHANNEL_SECRET", "LINE_SECRET", "CHANNEL_SECRET"] : [])
+  ]);
+  const accessToken = firstEnvValue(env, [
+    `LINE_CHANNEL_ACCESS_TOKEN_${suffix}`,
+    `LINE_ACCESS_TOKEN_${suffix}`,
+    `LINE_CHANNEL_TOKEN_${suffix}`,
+    `CHANNEL_ACCESS_TOKEN_${suffix}`,
+    ...(id === "otz"
+      ? ["LINE_CHANNEL_ACCESS_TOKEN", "LINE_ACCESS_TOKEN", "LINE_CHANNEL_TOKEN", "CHANNEL_ACCESS_TOKEN"]
+      : [])
+  ]);
   return { fleet: id, secret, accessToken, configured: Boolean(secret && accessToken) };
 }
 

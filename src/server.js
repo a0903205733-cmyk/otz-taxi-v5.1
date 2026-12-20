@@ -131,11 +131,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.0 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.1 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.5.0",
+    version: "5.5.1",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -190,12 +190,22 @@ app.use("/driver", express.static("public/driver"));
 
 // 多租戶 webhook：/webhook 與 /webhook/otz 為 OTZ（相容既有設定），
 // /webhook/ntr、/webhook/syd 各自驗證該車隊 channel secret。
-// 缺該車隊金鑰回 503，不影響其他車隊。
+// v5.5.1：只有真的缺 channel secret（無法驗簽）才回 503；
+// access token 缺失不擋 webhook 驗證（LINE Verify 只需 secret 簽章），
+// 簽章正確的空 events 一律回 200，簽章錯誤回 401。
 function lineWebhookHandler(fleet) {
   return async (req, res) => {
     const config = getFleetChannelConfig(fleet);
-    if (!config.configured) {
-      return res.status(503).json({ ok: false, error: `${fleetCode(fleet)} LINE channel not configured` });
+    if (!config.secret) {
+      console.error(
+        `LINE webhook ${fleet}: channel secret not configured ` +
+        `(has_secret=false, has_access_token=${Boolean(config.accessToken)}).`);
+      return res.status(503).json({ ok: false, error: `${fleetCode(fleet)} LINE channel secret not configured` });
+    }
+    if (!config.accessToken) {
+      console.error(
+        `LINE webhook ${fleet}: channel access token not configured; ` +
+        "accepting webhook but replies will fail until it is set.");
     }
     if (!isValidLineSignature(req, fleet)) {
       rememberLineWebhookEvent({
@@ -216,7 +226,11 @@ function lineWebhookHandler(fleet) {
       console.error("LINE webhook JSON parse failed:", error);
       return res.status(400).end();
     }
-    rememberLineWebhookEvents(body.events || [], body.destination, fleet);
+    // LINE 後台 Verify 送簽章正確的空 events：直接回 200。
+    if (!Array.isArray(body.events) || body.events.length === 0) {
+      return res.status(200).end();
+    }
+    rememberLineWebhookEvents(body.events, body.destination, fleet);
     res.status(200).end();
     try {
       await Promise.all((body.events || []).map(event =>
@@ -4536,5 +4550,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.5.0 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.5.1 listening on ${port}`);
 });
