@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { validateLocation, validateCoordinates } from "../src/locations.js";
+import { validateLocation, validateCoordinates, validateMapsLinkPlace } from "../src/locations.js";
 import { extractMapsLink, parseMapsUrl, resolveMapsLink } from "../src/maps-link.js";
 import { placeResult, transportPlaces } from "./fixtures/locations.js";
 
@@ -209,7 +209,7 @@ function mapsHarness(t, { resolved } = {}) {
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
     extractMapsLink,
     resolveMapsLink: async () => resolved,
-    validateLocation, validateCoordinates,
+    validateLocation, validateCoordinates, validateMapsLinkPlace,
     parseRideRequest: text => ({ pickup: text, destination: "", passengers: null, rideTime: "" }),
     stripRouteFareQuestion: text => text.replace(/多少錢$/u, ""),
     isFareQuoteInlineRequest: () => false,

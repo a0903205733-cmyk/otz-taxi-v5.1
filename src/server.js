@@ -10,7 +10,7 @@ import {
 } from "./parser.js";
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
-import { validateRideLocations, validateLocation, validateCoordinates } from "./locations.js";
+import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace } from "./locations.js";
 import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch } from "./group-intake.js";
 import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
 import { askAiCustomerService } from "./ai.js";
@@ -76,11 +76,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.4.4 is running"));
+app.get("/", (_req, res) => res.send("OTZ V5.4.5 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.4.4",
+    version: "5.4.5",
     line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
@@ -800,7 +800,7 @@ async function handleMapsLinkText(event, incomingText, link) {
       ? await validateCoordinates(
           resolved.location.latitude, resolved.location.longitude,
           process.env.GOOGLE_MAPS_API_KEY, resolved.placeName || "")
-      : await validateLocation(resolved.placeName, process.env.GOOGLE_MAPS_API_KEY);
+      : await validateMapsLinkPlace(resolved.placeName, process.env.GOOGLE_MAPS_API_KEY);
   } catch (error) {
     const diagnostics = error.diagnostics || { reason: "maps_link_location_unverified" };
     return reply(
@@ -3133,5 +3133,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.4.4 listening on ${port}`);
+  console.log(`OTZ V5.4.5 listening on ${port}`);
 });

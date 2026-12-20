@@ -70,10 +70,15 @@ const LANDMARK_ALIASES = [
   })),
   // 客人常用裸鄉鎮名問價（例：東港到左營高鐵多少錢）；以鄉鎮 locality 驗證，
   // 否則「東港」與「東港鎮」名稱相似度不足會被擋下而無回覆。
+  // 真實 Google 對鄉鎮的 primaryType/types 變體很多（political、
+  // administrative_area_level_2/3、sublocality…），areaOnly 別名在地區＋名稱
+  // 已確認時，types 只排除商家/車站等具體錯誤類型，不要求命中特定行政類型。
   ...[["東港", "東港鎮"], ["潮州", "潮州鎮"], ["林邊", "林邊鄉"], ["佳冬", "佳冬鄉"], ["枋寮", "枋寮鄉"]]
     .map(([name, district]) => ({
-      name: "", city: "屏東縣", district,
-      types: ["locality", "administrative_area_level_3"],
+      name: "", city: "屏東縣", district, areaOnly: true,
+      types: ["locality", "political", "administrative_area_level_2",
+        "administrative_area_level_3", "sublocality", "sublocality_level_1",
+        "sublocality_level_2", "neighborhood"],
       names: [name, district], resultNames: [district]
     }))
 ];
@@ -380,14 +385,30 @@ function landmarkAliasMatch(alias, place) {
     (address.includes(normalize(alias.city)) || componentText.includes(normalize(alias.city))) &&
     (address.includes(normalize(alias.district)) || componentText.includes(normalize(alias.district)));
   const primaryIndex = alias.types.indexOf(place.primaryType);
-  const genericPrimary = ["point_of_interest", "establishment", "premise", undefined, null]
-    .includes(place.primaryType);
+  // political 是行政區的泛型標記（真實回應常見 primaryType=political、
+  // types=[political, locality]），不能當具體不符類型直接拒絕。
+  const genericPrimary = ["point_of_interest", "establishment", "premise", "political",
+    undefined, null].includes(place.primaryType);
   const typesIndex = alias.types.findIndex(type => place.types?.includes(type));
-  const typeMatch = primaryIndex >= 0 || (genericPrimary && typesIndex >= 0);
-  const typeIndex = primaryIndex >= 0 ? primaryIndex : typesIndex;
   const displayName = normalize(place.displayName?.text);
   const nameMatch = [...aliasInputNames(alias), ...(alias.resultNames || [])]
     .some(name => normalize(name) === displayName);
+  // 裸鄉鎮（areaOnly）：地區＋名稱已確認時，types 全為行政/泛型即接受，
+  // 只排除商家、車站等具體錯誤類型，避免 Google 行政類型變體誤擋。
+  const ADMIN_OR_GENERIC_TYPES = new Set(["locality", "political",
+    "administrative_area_level_1", "administrative_area_level_2",
+    "administrative_area_level_3", "administrative_area_level_4",
+    "sublocality", "sublocality_level_1", "sublocality_level_2",
+    "neighborhood", "point_of_interest", "establishment", "premise",
+    "geocode", "route", "postal_code"]);
+  const allTypes = [place.primaryType, ...(place.types || [])].filter(Boolean);
+  const areaOnlyTypeMatch = Boolean(alias.areaOnly && areaMatch && nameMatch &&
+    allTypes.length > 0 && allTypes.every(type => ADMIN_OR_GENERIC_TYPES.has(type)));
+  const typeMatch = primaryIndex >= 0 || (genericPrimary && typesIndex >= 0) ||
+    areaOnlyTypeMatch;
+  const typeIndex = primaryIndex >= 0 ? primaryIndex
+    : typesIndex >= 0 ? typesIndex
+    : Math.min(alias.types.length - 1, 3);
   const streetMatch = !alias.streetAddress || address.includes(normalize(alias.streetAddress));
   let score = 0;
   if (areaMatch && typeMatch && nameMatch && streetMatch) {
@@ -523,8 +544,47 @@ export async function validateRideLocations(parsed, apiKey) {
     verifiedLocations: { pickup, destination } };
 }
 
-// Google Maps 連結座標驗證：先確認在台灣本島服務範圍，再 reverse geocode
-// 取得可讀地址；geocode 失敗時仍接受座標本身（客人已明確指定位置）。
+// Google Maps 連結名稱驗證：連結是客人明確指定的位置，名稱可能是完整地址
+// 字串（例：屏東縣東港鎮鎮海路一帶，無門牌或門牌與 geocode 不完全一致）。
+// 先走既有嚴格驗證；失敗時改以 geocode 第一筆在服務範圍內的結果座標為準，
+// 不再用路名門牌二次驗證擋下。名稱路徑以外的一般地址輸入維持嚴格驗證。
+export async function validateMapsLinkPlace(placeName, apiKey) {
+  try {
+    return await validateLocation(placeName, apiKey);
+  } catch (error) {
+    if (!apiKey || !hasText(placeName)) throw error;
+    let payload;
+    try {
+      const params = new URLSearchParams({
+        address: placeName, components: "country:TW", language: "zh-TW", key: apiKey
+      });
+      const response = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?${params}`, {
+        signal: AbortSignal.timeout(TIMEOUT_MS)
+      });
+      if (!response.ok) throw error;
+      payload = await response.json();
+    } catch (fetchError) {
+      if (fetchError === error) throw error;
+      throw error;
+    }
+    const first = payload.status === "OK" ? payload.results?.[0] : null;
+    const location = first?.geometry?.location
+      ? { latitude: first.geometry.location.lat, longitude: first.geometry.location.lng }
+      : null;
+    if (!first?.formatted_address || !location ||
+        !inServiceArea(first.address_components || [], first.formatted_address, location)) {
+      throw error;
+    }
+    return {
+      query: placeName, kind: "coordinates", placeId: first.place_id || null,
+      formattedAddress: first.formatted_address, location
+    };
+  }
+}
+
+// Google Maps 連結座標驗證：座標本身就是客人指定的可信上車點，只驗台灣本島
+// 服務範圍；reverse geocode 只取可讀名稱顯示，不用地址字串二次驗證路名門牌，
+// geocode 失敗或組件不齊也仍接受座標（僅地址明示外島/國外時拒絕）。
 export async function validateCoordinates(latitude, longitude, apiKey, label = "") {
   const lat = Number(latitude);
   const lng = Number(longitude);
@@ -552,7 +612,9 @@ export async function validateCoordinates(latitude, longitude, apiKey, label = "
     const payload = await response.json();
     const first = payload.status === "OK" ? payload.results?.[0] : null;
     if (!first?.formatted_address) return fallback;
-    if (!inServiceArea(first.address_components || [], first.formatted_address, location)) {
+    // 座標已通過台灣本島範圍檢查；reverse 結果只取顯示名稱。僅在地址明示
+    // 外島（澎湖/金門/馬祖/琉球等）時拒絕，組件缺 country 或無門牌不擋。
+    if (/澎湖|金門|連江|馬祖|琉球|綠島|蘭嶼/u.test(first.formatted_address)) {
       throw unverified("coordinates outside service area", false, diagnostics);
     }
     return {
