@@ -338,8 +338,10 @@ assert.doesNotMatch(driverHtml, /driverToken=/);
 assert.match(adminHtml, /\/api\/admin\/events-ticket/);
 assert.match(driverHtml, /\/api\/driver\/events-ticket/);
 assert.match(serverSource, /consumeSseTicket\(req\.query\.ticket\)/);
-// 司機 SSE 只收 ping，完整 payload 僅後台
-assert.match(serverSource, /identity\?\.isAdmin \? adminMessage : driverMessage/);
+// v5.6.6：司機 SSE 收白名單摘要事件（逐司機派單過濾），完整 payload 僅後台
+assert.match(serverSource, /buildDriverRealtimeEvent\(event\)/);
+assert.match(serverSource, /identity\?\.isAdmin/);
+assert.match(serverSource, /driverCanReceiveOrder\(identity\.driverId, event\.new\)/);
 });
 
 test("round6: driver order view strips customer LINE id/phone; id validation", () => {

@@ -5,32 +5,82 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>OTZ 車隊管理後台 V5.3.6</title>
 <style>
-:root{--bg:#0b0b0c;--panel:#171719;--panel2:#232326;--gold:#d8b64f;--text:#f4f4f5;--muted:#aaa;--line:#333;--green:#1fc76a;--red:#e45151;--blue:#4b89ff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui}
-header{background:#111;color:var(--gold);padding:18px 20px;font-size:23px;font-weight:800}
-main{max-width:1280px;margin:auto;padding:18px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:15px;margin-bottom:14px}
+:root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;font-size:16px;line-height:1.55}
+header{position:sticky;top:0;z-index:10;background:#141519;border-bottom:1px solid var(--line);color:var(--gold);padding:12px 16px;font-size:20px;font-weight:800;display:flex;justify-content:space-between;align-items:center;gap:12px}
+header #msg{color:var(--muted);font-size:14px;font-weight:400;text-align:right}
+main{max-width:1100px;margin:auto;padding:14px 14px 40px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px;scroll-margin-top:70px}
+.panel h2{margin:0 0 12px;font-size:20px}
+.panel h3{margin:0 0 12px;font-size:18px}
+.badge{display:inline-block;min-width:28px;text-align:center;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:1px 9px;font-size:15px;vertical-align:2px}
+.badge.alert{background:var(--red);border-color:var(--red);color:#fff}
 .toolbar,.form{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-input,select,button{font:inherit;border-radius:9px;border:1px solid var(--line);padding:10px 12px}
+input,select,button{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11px 14px;min-height:46px}
 input,select{background:var(--panel2);color:var(--text)}button{background:var(--gold);color:#111;font-weight:700;cursor:pointer}
-button.red{background:var(--red);color:#fff}button.green{background:var(--green)}button.blue{background:var(--blue);color:#fff}button.gray{background:#3b3b40;color:#fff}
-.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{background:var(--panel2);border-radius:12px;padding:14px}
-.orders{display:grid;gap:12px}.order{background:var(--panel2);border-radius:12px;padding:14px}.route{font-size:18px;font-weight:700;margin:8px 0}.meta{color:var(--muted);line-height:1.7}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+button.red{background:var(--red);color:#fff}button.green{background:var(--green);color:#0b2013}button.blue{background:var(--blue);color:#fff}button.gray{background:#3b3b40;color:#fff}
+.summary{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.stat{display:block;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 10px;text-align:center;color:var(--text);text-decoration:none}
+.stat b{display:block;font-size:32px;line-height:1.15}
+.stat span{color:var(--muted);font-size:15px}
+.stat.alert{border-color:var(--red)}.stat.alert b{color:var(--red)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{background:var(--panel2);border-radius:12px;padding:14px;line-height:1.65;overflow-wrap:anywhere}
+.card.human{border:1px solid var(--amber)}
+.orders{display:grid;gap:12px}.order{background:var(--panel2);border-radius:12px;padding:14px;border-left:5px solid var(--line)}
+.order.pending{border-left-color:var(--red)}.order.accepted{border-left-color:var(--green)}
+.route{font-size:19px;font-weight:700;margin:8px 0;overflow-wrap:anywhere}.meta{color:var(--muted);line-height:1.7}
+.pill{display:inline-block;border-radius:999px;padding:1px 10px;font-size:14px;font-weight:700;background:#3b3b40;color:#fff}
+.pill.pending{background:var(--red)}.pill.accepted{background:var(--green);color:#0b2013}.pill.completed{background:#3b3b40}.pill.cancelled{background:#555}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .driver-list,.vehicle-list,.customer-list{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-@media(max-width:900px){.grid,.driver-list,.vehicle-list,.customer-list{grid-template-columns:repeat(2,1fr)}}@media(max-width:560px){.grid,.driver-list,.vehicle-list,.customer-list{grid-template-columns:1fr}input,select,button{width:100%}.actions button{width:auto}}
+details.panel{padding:0}details.panel>summary{cursor:pointer;list-style:none;padding:16px;font-size:18px;font-weight:700}
+details.panel>summary::-webkit-details-marker{display:none}
+details.panel>summary::after{content:"▸";float:right;color:var(--muted)}
+details.panel[open]>summary::after{content:"▾"}
+details.panel>.details-body{padding:0 16px 16px}
+@media(max-width:900px){.driver-list,.vehicle-list,.customer-list{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px){.summary{grid-template-columns:repeat(2,1fr)}.driver-list,.vehicle-list,.customer-list{grid-template-columns:1fr}.toolbar input,.toolbar button{flex:1}.form input,.form select,.form button{width:100%}.actions button{flex:1}}
 </style>
 </head>
 <body>
-<header>OTZ 車隊管理後台 V5.3.6</header>
+<header><span>OTZ 車隊管理後台 V5.3.6</span><span id="msg"></span></header>
 <main>
 <section class="panel toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
   <button onclick="login()">登入／更新</button>
-  <span id="msg"></span>
 </section>
 
-<section class="panel">
-  <h3>車輛管理</h3>
-  <div class="form">
+<nav class="summary" aria-label="重要數字摘要">
+  <a class="stat" id="statPendingCard" href="#ordersPanel"><b id="statPending">–</b><span>待處理／尋車中</span></a>
+  <a class="stat" href="#ordersPanel"><b id="statActive">–</b><span>進行中訂單</span></a>
+  <a class="stat" id="statHumanCard" href="#customersPanel"><b id="statHuman">–</b><span>真人待處理</span></a>
+  <a class="stat" href="#driversPanel"><b id="statDrivers">–</b><span>啟用司機</span></a>
+</nav>
+
+<section class="panel" id="ordersPanel">
+  <h2>訂單（待處理／尋車中優先） <span class="badge alert" id="activeOrderCount">0</span></h2>
+  <div id="activeOrders" class="orders"></div>
+</section>
+
+<section class="panel" id="customersPanel"><h2>客人訊息／真人待處理 <span class="badge alert" id="humanCount">0</span></h2>
+<div class="meta" style="margin-bottom:10px">客戶管理：真人專屬／機器人暫停的客人排最前</div>
+<div class="form" style="margin-bottom:12px"><input id="customerSearch" placeholder="搜尋顯示名稱／最近訊息關鍵字" oninput="renderCustomers()" style="flex:1"><span id="customerCount" class="meta"></span></div>
+<div id="customers" class="customer-list"></div></section>
+
+<section class="panel" id="driversPanel">
+  <h2>司機狀態</h2>
+  <label class="meta"><input id="showInactiveDrivers" type="checkbox" onchange="renderDrivers()"> 顯示已停用／封存司機</label>
+  <div id="drivers" class="driver-list"></div>
+</section>
+
+<details class="panel" id="completedPanel"><summary>已完成訂單 <span class="badge" id="completedOrderCount">0</span></summary><div class="details-body">
+<div id="completedOrders" class="orders"></div>
+
+</div></details>
+
+<details class="panel" id="vehiclesPanel"><summary>車輛管理</summary><div class="details-body">
+<div class="form">
     <input id="vPlate" placeholder="車牌">
     <input id="vBrand" placeholder="廠牌">
     <input id="vModel" placeholder="車型">
@@ -39,11 +89,11 @@ button.red{background:var(--red);color:#fff}button.green{background:var(--green)
     <button onclick="addVehicle()">新增車輛</button>
   </div>
   <div id="vehicles" class="vehicle-list" style="margin-top:12px"></div>
-</section>
 
-<section class="panel">
-  <h3>新增司機帳號</h3>
-  <div class="form">
+</div></details>
+
+<details class="panel" id="addDriverPanel"><summary>新增司機帳號</summary><div class="details-body">
+<div class="form">
     <input id="dName" placeholder="姓名">
     <input id="dUsername" placeholder="登入帳號">
     <input id="dPassword" type="password" placeholder="密碼至少8字元">
@@ -52,11 +102,11 @@ button.red{background:var(--red);color:#fff}button.green{background:var(--green)
     <select id="dVehicleId"><option value="">未指派車輛</option></select>
     <button onclick="addDriver()">建立司機</button>
   </div>
-</section>
 
-<section class="panel">
-  <h3>系統設定</h3>
-  <div class="form">
+</div></details>
+
+<details class="panel" id="settingsPanel"><summary>系統設定</summary><div class="details-body">
+<div class="form">
     <input id="sFleetName" placeholder="車隊名稱">
     <input id="sBaseFare" type="number" placeholder="起跳價">
     <input id="sPerKm" type="number" placeholder="每公里">
@@ -67,28 +117,12 @@ button.red{background:var(--red);color:#fff}button.green{background:var(--green)
     <input id="sIgnored" placeholder="忽略關鍵字（逗號分隔）">
     <button onclick="saveSettings()">儲存設定</button>
   </div>
-</section>
 
-<section class="panel"><h3>客戶管理</h3>
-<div class="form" style="margin-bottom:12px"><input id="customerSearch" placeholder="搜尋顯示名稱／最近訊息關鍵字" oninput="renderCustomers()" style="flex:1"><span id="customerCount" class="meta"></span></div>
-<div id="customers" class="customer-list"></div></section>
-<section class="panel"><h3>操作紀錄</h3><div id="auditLogs" class="meta"></div></section>
+</div></details>
 
-<section class="panel">
-  <h3>司機管理</h3>
-  <label class="meta"><input id="showInactiveDrivers" type="checkbox" onchange="renderDrivers()"> 顯示已停用／封存司機</label>
-  <div id="drivers" class="driver-list"></div>
-</section>
-
-<section class="panel">
-  <h3>未完成訂單</h3>
-  <div id="activeOrders" class="orders"></div>
-</section>
-
-<section class="panel">
-  <h3>已完成訂單</h3>
-  <div id="completedOrders" class="orders"></div>
-</section>
+<details class="panel" id="auditPanel"><summary>操作紀錄（稽核）</summary><div class="details-body">
+<div id="auditLogs" class="meta"></div>
+</div></details>
 </main>
 
 <script>
@@ -131,6 +165,7 @@ async function refresh(){
     renderCustomers();
     renderAudit();
     renderSettings();
+    renderSummary();
     connectRealtime();
     msg.textContent="已更新";
   }catch(e){msg.textContent=e.message}
@@ -187,17 +222,43 @@ function renderDrivers(){
       車型：${esc(d.vehicle||"—")}<br>
       角色：${esc(d.member_role||"driver")}<br>
       狀態：${esc(d.status)}<br>
-      啟用：${d.is_active?"是":"否"}<br><br>
+      啟用：${d.is_active?"是":"否"}<br>
+      連續未接：${Number(d.miss_count)||0}/${Number(d.miss_limit)||5}${d.auto_offline_at?`｜自動下線：${esc(d.auto_offline_reason||"")}（${esc(d.auto_offline_at)}）`:""}<br>
+      定位：${d.location_maps_url?`<a href="${esc(d.location_maps_url)}" target="_blank" rel="noopener">${Number(d.current_latitude).toFixed(5)}, ${Number(d.current_longitude).toFixed(5)}</a>`:"尚無定位"}${d.location_age_seconds!=null?`（最後更新 ${d.location_age_seconds<60?d.location_age_seconds+" 秒前":Math.floor(d.location_age_seconds/60)+" 分鐘前"}）`:""}<br><br>
       <button class="${d.is_active?"red":"green"}" onclick="toggleDriver(${Number(d.id)||0})">
         ${d.is_active?"停用":"啟用"}
       </button>
     </div>`).join(""):"尚未建立司機";
 }
 
+
+let completedAutoOpened=false;
+const ORDER_PRIORITY={pending:0,accepted:1};
+const ORDER_STATUS_LABEL={pending:"待處理／尋車中",accepted:"已接單／進行中",completed:"已完成",cancelled:"已取消"};
+function orderPriority(o){return ORDER_PRIORITY[o.status]??2}
+function sortOrdersByPriority(list){
+  return [...list].sort((a,b)=>orderPriority(a)-orderPriority(b)||(Number(a.id)||0)-(Number(b.id)||0));
+}
+function renderSummary(){
+  const pending=orderData.filter(o=>o.status==="pending").length;
+  const active=orderData.filter(o=>o.status==="accepted").length;
+  const human=customerData.filter(c=>c.human_only||c.bot_paused_until).length;
+  const driversOn=driverData.filter(d=>d.is_active).length;
+  statPending.textContent=pending;
+  statActive.textContent=active;
+  statHuman.textContent=human;
+  statDrivers.textContent=driversOn;
+  statPendingCard.classList.toggle("alert",pending>0);
+  statHumanCard.classList.toggle("alert",human>0);
+  activeOrderCount.textContent=pending+active;
+  humanCount.textContent=human;
+  completedOrderCount.textContent=orderData.filter(o=>["completed","cancelled"].includes(o.status)).length;
+}
+
 function renderOrders(){
   const card=o=>`
-    <div class="order">
-      <b>${esc(String(o.fleet||"otz").toUpperCase())}-${String(Number(o.id)||0).padStart(6,"0")}</b>｜${esc(o.status)}${o.is_reservation?"｜📅 預約單":""}
+    <div class="order ${esc(o.status)}" data-status="${esc(o.status)}">
+      <b>${esc(String(o.fleet||"otz").toUpperCase())}-${String(Number(o.id)||0).padStart(6,"0")}</b>｜<span class="pill ${esc(o.status)}">${esc(ORDER_STATUS_LABEL[o.status]||o.status)}</span>${o.is_reservation?"｜📅 預約單":""}
       <div class="route">${esc(o.pickup)} → ${esc(o.destination)}</div>
       ${o.ride_details?`<div class="meta">特殊要求／備註：${esc(o.ride_details).replace(/\n/g,"<br>")}</div>`:""}
       <div class="meta">
@@ -214,8 +275,9 @@ function renderOrders(){
         ${o.status==="completed"&&o.payment_status!=="paid"?`<button onclick="recordPayment(${Number(o.id)||0},${Number(o.final_fare||o.estimated_fare)||0})">收款</button>`:""}
       </div>
     </div>`;
-  const active=orderData.filter(o=>!["completed","cancelled"].includes(o.status));
+  const active=sortOrdersByPriority(orderData.filter(o=>!["completed","cancelled"].includes(o.status)));
   const completed=orderData.filter(o=>["completed","cancelled"].includes(o.status));
+  if(!completedAutoOpened&&completed.some(o=>o.status==="completed"&&o.payment_status!=="paid")){completedPanel.open=true;completedAutoOpened=true}
   activeOrders.innerHTML=active.length?active.map(card).join(""):"<div class='meta'>目前沒有未完成訂單</div>";
   completedOrders.innerHTML=completed.length?completed.map(card).join(""):"<div class='meta'>目前沒有已完成訂單</div>";
 }
@@ -234,14 +296,16 @@ function customerMatchesSearch(c,keyword){
 }
 function renderCustomers(){
   const keyword=(customerSearch.value||"").trim().toLowerCase();
-  const visible=customerData.filter(c=>customerMatchesSearch(c,keyword));
+  const humanRank=c=>c.human_only?0:c.bot_paused_until?1:2;
+  const visible=customerData.filter(c=>customerMatchesSearch(c,keyword))
+    .map((c,i)=>[humanRank(c),i,c]).sort((a,b)=>a[0]-b[0]||a[1]-b[1]).map(x=>x[2]);
   customerCount.textContent=customerData.length?`顯示 ${visible.length}／${customerData.length} 位（依最近訊息排序）`:"";
   const fmtTime=v=>v?esc(new Date(v).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"})):"";
   customers.innerHTML=visible.length?visible.map(c=>{
     const title=c.display_name||c.name||(c.display_name_status==="failed"?"名稱取得失敗":c.display_name_status==="pending"?"名稱載入中…":"LINE 客戶");
     const alias=c.display_name&&c.name&&c.name!==c.display_name?`<br>備註姓名：${esc(c.name)}`:"";
     const order=c.recent_order?`<br>最近訂單：${esc(c.recent_order.order_no)} ${esc(c.recent_order.pickup||"")} → ${esc(c.recent_order.destination||"")}${c.recent_order.created_at?"（"+fmtTime(c.recent_order.created_at)+"）":""}`:"<br>最近訂單：無";
-    return `<div class="card"><b>${esc(title)}</b>${alias}<br>車隊：${esc(c.fleet_brand||((c.fleet||"otz").toUpperCase()+"車隊"))}｜LINE ID：${esc(c.line_user_id_masked||"—")}<br>電話：${esc(c.phone||"未登記")}｜類型：${esc(c.customer_type)}<br>真人專屬：${c.human_only?"開（機器人不回復）":"關"}<br>機器人暫停：${c.bot_paused_until?"暫停至 "+fmtTime(c.bot_paused_until):"未暫停"}<br>最近訊息：${c.recent_message?esc(c.recent_message.content)+"（"+fmtTime(c.recent_message.created_at)+"）":"無"}${order}<br><button class="gray" onclick="editCustomer(${Number(c.id)||0})">編輯</button> <button class="${c.bot_paused_until?"red":"green"}" onclick="toggleBotPause(${Number(c.id)||0},${c.bot_paused_until?"false":"true"})">${c.bot_paused_until?"恢復機器人":"暫停機器人2小時"}</button> <button class="${c.human_only?"red":"green"}" onclick="toggleHumanOnly(${Number(c.id)||0},${c.human_only?"false":"true"})">${c.human_only?"取消真人專屬":"設為真人專屬"}</button></div>`;
+    return `<div class="card${c.human_only||c.bot_paused_until?" human":""}"><b>${esc(title)}</b>${alias}<br>車隊：${esc(c.fleet_brand||((c.fleet||"otz").toUpperCase()+"車隊"))}｜LINE ID：${esc(c.line_user_id_masked||"—")}<br>電話：${esc(c.phone||"未登記")}｜類型：${esc(c.customer_type)}<br>真人專屬：${c.human_only?"開（機器人不回復）":"關"}<br>機器人暫停：${c.bot_paused_until?"暫停至 "+fmtTime(c.bot_paused_until):"未暫停"}<br>最近訊息：${c.recent_message?esc(c.recent_message.content)+"（"+fmtTime(c.recent_message.created_at)+"）":"無"}${order}<br><button class="gray" onclick="editCustomer(${Number(c.id)||0})">編輯</button> <button class="${c.bot_paused_until?"red":"green"}" onclick="toggleBotPause(${Number(c.id)||0},${c.bot_paused_until?"false":"true"})">${c.bot_paused_until?"恢復機器人":"暫停機器人2小時"}</button> <button class="${c.human_only?"red":"green"}" onclick="toggleHumanOnly(${Number(c.id)||0},${c.human_only?"false":"true"})">${c.human_only?"取消真人專屬":"設為真人專屬"}</button></div>`;
   }).join(""):(customerData.length?"找不到符合搜尋的客戶":"尚無客戶資料");
 }
 async function toggleHumanOnly(id,enabled){if(!confirm(enabled?"設為真人專屬後，機器人將完全不回復這位客人，確定？":"取消真人專屬，恢復機器人回復？"))return;await api(`/api/admin/customers/${id}/human-only`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({human_only:enabled})});await refresh()}
