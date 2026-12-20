@@ -81,19 +81,49 @@ export function extractAiAmounts(reply) {
   }
   return amounts.filter(value => Number.isFinite(value) && value > 0);
 }
+// 議價出價（例：「直1000」「直一千」）與超出已知車型規則的
+// 8 人座以上需求：不可自行報價或承諾車型，一律轉真人確認，
+// 即使訊息同時是標籤式叫車表單也一樣。
+const BARGAIN_OFFER_PATTERN = /直\s*(?:\d{2,}|[一二兩三四五六七八九十百千]{2,})/u;
+const OVERSIZE_VEHICLE_PATTERN =
+  /(?:[89]|八|九|十)\s*(?:[-~～至]\s*(?:[89]|九|十)\s*)?(?:人)?座/u;
+
+export function isOversizeVehicleOrBargainRequest(text) {
+  const input = String(text || "").normalize("NFKC");
+  return BARGAIN_OFFER_PATTERN.test(input) || OVERSIZE_VEHICLE_PATTERN.test(input);
+}
+
 const ESCALATE_PATTERNS = [
   /來回|包車|長期(?:合作|固定)|月結|簽約/u,
   /客訴|投訴|抱怨|太久了|等好久|已讀沒回|沒人回|老板沒回|老闆沒回|還沒來|沒看到車|司機未到|繞路|多收|態度(?:很)?差|騷擾|私加|遺失|遺落|忘在車上|掉在車上/u,
   /地區[：:][\s\S]*車輛[：:]|應徵(?:司機|白牌).{2,}|我想應徵/u,
   /便宜一點|算便宜|折扣|優惠價|殺價|議價/u,
+  BARGAIN_OFFER_PATTERN,
+  OVERSIZE_VEHICLE_PATTERN,
   /發票|收據|報帳/u,
   /抽成|靠行|薪水|收入多少/u,
   /記者|媒體|警察|法院|律師|消保|公家機關/u
 ];
 
+// 明確要求真人客服（整句錨定，避免誤傷含地名/路線的句子，
+// 例：「東港到左營高鐵」或地點名稱含「客服」二字都不命中）。
+// 命中時不可被當上車地點解析，須走真人轉接（escalate/handoff）。
+const HUMAN_SERVICE_REQUEST_PATTERN =
+  /^(?:請|麻煩(?:你|您)?|幫我|我要|我想|想要|需要)?\s*(?:聯絡|連絡|找|轉|接)?\s*(?:真人|人工)?\s*客服(?:人員)?[。!！~～\s]*$/u;
+const HUMAN_SERVICE_REQUEST_PATTERN_ALT =
+  /^(?:請|麻煩(?:你|您)?)?\s*(?:幫我)?\s*(?:轉|找|接|聯絡|連絡)\s*(?:真人|人工)(?:客服)?[。!！~～\s]*$/u;
+
+export function isHumanServiceRequest(text) {
+  const input = String(text || "").normalize("NFKC").trim();
+  if (!input || input.length > 20) return false;
+  return HUMAN_SERVICE_REQUEST_PATTERN.test(input) ||
+    HUMAN_SERVICE_REQUEST_PATTERN_ALT.test(input);
+}
+
 export function shouldEscalateByRule(text) {
   const input = String(text || "").normalize("NFKC");
-  return ESCALATE_PATTERNS.some(pattern => pattern.test(input));
+  return isHumanServiceRequest(input) ||
+    ESCALATE_PATTERNS.some(pattern => pattern.test(input));
 }
 
 export function parseAiResponse(rawText) {

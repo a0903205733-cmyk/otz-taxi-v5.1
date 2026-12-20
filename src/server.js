@@ -16,7 +16,7 @@ import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
 import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback, isKnownSinglePickupLocation } from "./locations.js";
 import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch } from "./group-intake.js";
 import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
-import { askAiCustomerService, shouldEscalateByRule, sanitizeAiResult } from "./ai.js";
+import { askAiCustomerService, shouldEscalateByRule, sanitizeAiResult, isHumanServiceRequest, isOversizeVehicleOrBargainRequest } from "./ai.js";
 import { quoteFlex, orderNo } from "./messages.js";
 import {
   normalizeFleet, fleetBrand, fleetCode, getFleetChannelConfig,
@@ -283,11 +283,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.1 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.2 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.6.1",
+    version: "5.6.2",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -530,6 +530,7 @@ async function handleLineEventInner(event) {
     }
 
     if (HUMAN_HANDOFF_KEYWORDS.has(incomingText)) {
+      if (typeof clearPendingRideFormState === "function") clearPendingRideFormState(event);
       await startHumanHandoff(sourceKey, "keyword");
       return reply(event.replyToken, "已切換人工處理；叫車與常見問題機器人仍會協助回覆，真人客服也會一併確認，3 分鐘無真人客服回應後會自動恢復。");
     }
@@ -704,6 +705,29 @@ function rideRequestFormText() {
 
 async function handleText(event) {
   const incomingText = String(event.message.text || "").trim();
+  // 明確要求真人客服（聯絡客服/聯絡真人客服/真人客服/找客服/人工客服等）：
+  // 無論是否在 pending form（等補地點/試算意圖）或待確認狀態，
+  // 都不可被當上車地點解析；清除 pending form 狀態後走既有真人
+  // 轉接機制（replyEscalationByRule 文案＋topic-mute），
+  // 待確認叫車依既有 escalate 邏輯保留並提示回 1/2。
+  if (event.source?.type === "user" &&
+      typeof isHumanServiceRequest === "function" && isHumanServiceRequest(incomingText)) {
+    if (typeof clearPendingRideFormState === "function") clearPendingRideFormState(event);
+    const rideConfirmationForHuman = getPendingRideConfirmation(event);
+    if (rideConfirmationForHuman) rideConfirmationForHuman.createdAt = Date.now();
+    return replyEscalationByRule(event, incomingText, rideConfirmationForHuman);
+  }
+  // 8 人座以上/議價出價（例：多行路線＋「直1000 要8-9人座」）：
+  // 超出已知車型/報價規則，無論 pending 狀態都轉真人，
+  // 不可自行報價、承諾車型，也不可回地點引導叫客人補地點。
+  if (event.source?.type === "user" &&
+      typeof isOversizeVehicleOrBargainRequest === "function" &&
+      isOversizeVehicleOrBargainRequest(incomingText)) {
+    if (typeof clearPendingRideFormState === "function") clearPendingRideFormState(event);
+    const rideConfirmationForOversize = getPendingRideConfirmation(event);
+    if (rideConfirmationForOversize) rideConfirmationForOversize.createdAt = Date.now();
+    return replyEscalationByRule(event, incomingText, rideConfirmationForOversize);
+  }
   // B6：ignored_keywords 移到開頭檢查（圖文選單關鍵字不進叫車解析）；
   // 「試算車資」維持引導流程，永遠不被忽略（預設清單已移除，設定含它也例外）。
   if (event.source?.type === "user" && !/^[12]$/u.test(incomingText) &&
@@ -719,6 +743,9 @@ async function handleText(event) {
       );
       ignoredKeywords.delete("試算車資");
       if (ignoredKeywords.has(incomingText)) {
+        // 圖文選單關鍵字維持不回覆（避免與 LINE 內建回應重複），
+        // 但要清除 pending form 狀態，後續正常訊息才不會被吃掉。
+        if (typeof clearPendingRideFormState === "function") clearPendingRideFormState(event);
         console.log(`Ignored LINE keyword: ${incomingText}`);
         return;
       }
@@ -812,9 +839,13 @@ async function handleText(event) {
   }
   const earlyForm = parseRideFormSubmission(incomingText);
   const hasLabeledForm = Boolean(earlyForm.pickup && earlyForm.destination);
-  if (event.source?.type === "user" && !hasLabeledForm &&
-      typeof shouldEscalateByRule === "function" && shouldEscalateByRule(incomingText)) {
+  if (event.source?.type === "user" &&
+      typeof shouldEscalateByRule === "function" && shouldEscalateByRule(incomingText) &&
+      (!hasLabeledForm ||
+       (typeof isOversizeVehicleOrBargainRequest === "function" &&
+        isOversizeVehicleOrBargainRequest(incomingText)))) {
     // 來回/包車/客訴/議價等依規則轉真人：先回覆客人再觸發 handoff，不要沉默。
+    // 8 人座以上/議價出價即使是標籤式表單也轉真人，不自行報價或承諾車型。
     // 待確認叫車先保留，真人一併確認（handoff 期間回 1/2 仍由機器人處理）。
     if (rideConfirmation) rideConfirmation.createdAt = Date.now();
     return replyEscalationByRule(event, incomingText, rideConfirmation);
@@ -2339,6 +2370,16 @@ function getPendingRideFormReply(event) {
 function clearPendingRideFormReply(event) {
   const key = getRideConfirmationKey(event);
   if (key) pendingRideFormReplies.delete(key);
+}
+
+// 清除「等客人補地點」的 pending form 狀態（叫車表單、Maps 上車點、
+// 試算車資意圖），不動待確認叫車（pending confirmation 依既有
+// escalate 邏輯保留並提示回 1/2）。真人客服關鍵字與圖文選單
+// ignored_keywords 出現時使用，避免後續訊息被 pending 狀態吃掉。
+function clearPendingRideFormState(event) {
+  if (typeof clearPendingRideFormReply === "function") clearPendingRideFormReply(event);
+  if (typeof clearPendingMapsPickup === "function") clearPendingMapsPickup(event);
+  if (typeof clearFareQuoteIntent === "function") clearFareQuoteIntent(event);
 }
 
 function getPendingRideConfirmation(event) {
@@ -5362,5 +5403,5 @@ async function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.6.1 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.6.2 listening on ${port}`);
 });
