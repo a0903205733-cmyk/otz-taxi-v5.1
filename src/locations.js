@@ -1,4 +1,39 @@
 import { isPlaceholderPlace, normalizeAddressInput } from "./parser.js";
+import {
+  LruTtlCache, normalizeCacheKey, apiCacheEnabled, LOCATION_CACHE_MAX,
+  LOCATION_SUCCESS_TTL_MS, LOCATION_FAILURE_TTL_MS
+} from "./api-cache.js";
+
+// 地點驗證快取（省 Places Text Search / Geocoding 額度）：成功 30 天、
+// 失敗 1 小時。只在記憶體，key 含客人查詢字串，不寫 log/DB。
+const locationCache = new LruTtlCache({ max: LOCATION_CACHE_MAX });
+export const __locationCacheForTests = locationCache;
+
+// provider 錯誤（HTTP/額度/金鑰）是暫時性的，不快取，客人重傳能立即重試。
+function cacheableFailure(error) {
+  return error?.code === "LOCATION_UNVERIFIED" &&
+    !/HTTP|provider|API key/u.test(error.message || "");
+}
+
+function cachedFailure(entry) {
+  const error = new Error(entry.message);
+  error.code = "LOCATION_UNVERIFIED";
+  error.allowAreaRetry = entry.allowAreaRetry;
+  error.diagnostics = { ...entry.diagnostics, cached: true };
+  if (entry.confirmationMessage) error.confirmationMessage = entry.confirmationMessage;
+  return error;
+}
+
+function storeFailure(key, error) {
+  if (!apiCacheEnabled() || !cacheableFailure(error)) return;
+  locationCache.set(key, {
+    failure: true,
+    message: error.message,
+    allowAreaRetry: Boolean(error.allowAreaRetry),
+    diagnostics: { ...(error.diagnostics || {}) },
+    confirmationMessage: error.confirmationMessage || null
+  }, LOCATION_FAILURE_TTL_MS);
+}
 
 const PLACE_TYPES = new Set([
   "airport", "bus_station", "bus_stop", "train_station", "subway_station",
@@ -130,6 +165,23 @@ export async function validateLocation(value, apiKey) {
   const candidate = extractLocationCandidate(value);
   if (!candidate) throw unverified("not a location fragment", false, { query_kind: "unknown" });
   if (!apiKey) throw unverified("API key missing", false, { query_kind: candidate.kind });
+  const cacheKey = `${candidate.kind}:${normalizeCacheKey(candidate.query)}`;
+  const hit = apiCacheEnabled() ? locationCache.get(cacheKey) : undefined;
+  if (hit) {
+    if (hit.failure) throw cachedFailure(hit);
+    return { ...structuredClone(hit.result), cached: true };
+  }
+  try {
+    const result = await validateLocationUncached(candidate, apiKey);
+    if (apiCacheEnabled()) locationCache.set(cacheKey, { result: structuredClone(result) }, LOCATION_SUCCESS_TTL_MS);
+    return result;
+  } catch (error) {
+    storeFailure(cacheKey, error);
+    throw error;
+  }
+}
+
+async function validateLocationUncached(candidate, apiKey) {
   try {
     const lookup = candidate.kind === "address" ? geocodeAddress : searchPlace;
     try {
@@ -549,6 +601,24 @@ export async function validateRideLocations(parsed, apiKey) {
 // 先走既有嚴格驗證；失敗時改以 geocode 第一筆在服務範圍內的結果座標為準，
 // 不再用路名門牌二次驗證擋下。名稱路徑以外的一般地址輸入維持嚴格驗證。
 export async function validateMapsLinkPlace(placeName, apiKey) {
+  // 連結名稱 fallback geocode 也快取，避免同連結反覆打 API。
+  const cacheKey = `link:${normalizeCacheKey(placeName)}`;
+  const hit = apiCacheEnabled() ? locationCache.get(cacheKey) : undefined;
+  if (hit) {
+    if (hit.failure) throw cachedFailure(hit);
+    return { ...structuredClone(hit.result), cached: true };
+  }
+  try {
+    const result = await validateMapsLinkPlaceUncached(placeName, apiKey);
+    if (apiCacheEnabled()) locationCache.set(cacheKey, { result: structuredClone(result) }, LOCATION_SUCCESS_TTL_MS);
+    return result;
+  } catch (error) {
+    storeFailure(cacheKey, error);
+    throw error;
+  }
+}
+
+async function validateMapsLinkPlaceUncached(placeName, apiKey) {
   try {
     return await validateLocation(placeName, apiKey);
   } catch (error) {
@@ -601,6 +671,20 @@ export async function validateCoordinates(latitude, longitude, apiKey, label = "
     location
   };
   if (!apiKey) return fallback;
+  // reverse geocode 顯示名稱快取（座標四捨五入 4 位，約 11m）；
+  // 座標本身仍用客人連結的原始值，不用快取座標取代。
+  const cacheKey = `coord:${lat.toFixed(4)},${lng.toFixed(4)}`;
+  const hit = apiCacheEnabled() ? locationCache.get(cacheKey) : undefined;
+  if (hit && !hit.failure) {
+    return {
+      query: label || hit.result.formattedAddress,
+      kind: "coordinates",
+      placeId: hit.result.placeId,
+      formattedAddress: hit.result.formattedAddress,
+      location,
+      cached: true
+    };
+  }
   try {
     const params = new URLSearchParams({
       latlng: `${lat},${lng}`, language: "zh-TW", key: apiKey
@@ -617,13 +701,17 @@ export async function validateCoordinates(latitude, longitude, apiKey, label = "
     if (/澎湖|金門|連江|馬祖|琉球|綠島|蘭嶼/u.test(first.formatted_address)) {
       throw unverified("coordinates outside service area", false, diagnostics);
     }
-    return {
+    const result = {
       query: label || first.formatted_address,
       kind: "coordinates",
       placeId: first.place_id || null,
       formattedAddress: first.formatted_address,
       location
     };
+    if (apiCacheEnabled()) locationCache.set(cacheKey, {
+      result: { placeId: result.placeId, formattedAddress: result.formattedAddress }
+    }, LOCATION_SUCCESS_TTL_MS);
+    return result;
   } catch (error) {
     if (error.code === "LOCATION_UNVERIFIED") throw error;
     return fallback;

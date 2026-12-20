@@ -1,4 +1,18 @@
 import { validateLocation } from "./locations.js";
+import { LruTtlCache, apiCacheEnabled, ROUTE_CACHE_MAX, ROUTE_TTL_MS } from "./api-cache.js";
+
+// 路線快取（省 Routes/Directions 額度）：座標四捨五入 3 位（約 100m）
+// 組 key，存距離與一般 duration（staticDuration）7 天；即時路況 duration
+// 只用在首次查詢的報價，不進快取，命中時報價時間用一般 duration（預估）。
+// 只在記憶體，不寫 DB/log。司機 ETA（getPickupEtaMinutes）不快取。
+const routeCache = new LruTtlCache({ max: ROUTE_CACHE_MAX });
+export const __routeCacheForTests = routeCache;
+
+function routeCacheKey(origin, destination) {
+  const round = value => Number(value).toFixed(3);
+  return `${round(origin.latitude)},${round(origin.longitude)}>` +
+    `${round(destination.latitude)},${round(destination.longitude)}`;
+}
 
 export async function getRoute(origin, destination, apiKey, fareSettings = {}) {
   const [validatedOrigin, validatedDestination] = await Promise.all([
@@ -16,12 +30,40 @@ export async function getRouteBetweenLocations(originLocation, destinationLocati
   const validatedOrigin = { location: originLocation, formattedAddress: addresses.originAddress || "" };
   const validatedDestination = { location: destinationLocation, formattedAddress: addresses.destinationAddress || "" };
 
+  const perKm = Number(fareSettings.per_km ?? process.env.PER_KM ?? 20);
+  const perMinute = Number(fareSettings.per_minute ?? process.env.PER_MINUTE ?? 2);
+  const pickRoute = candidates => {
+    const scored = candidates.map(route => ({
+      ...route,
+      score: route.distanceKm * perKm + route.durationMin * perMinute
+    })).filter(route => Number.isFinite(route.distanceKm) && Number.isFinite(route.durationMin));
+    scored.sort((a, b) => a.score - b.score || a.durationMin - b.durationMin);
+    return { route: scored[0], evaluated: scored.length };
+  };
+  const toResult = (route, evaluated, cached) => ({
+    distanceKm: route.distanceKm,
+    durationMin: route.durationMin,
+    alternativesEvaluated: evaluated,
+    originAddress: validatedOrigin.formattedAddress,
+    destinationAddress: validatedDestination.formattedAddress,
+    originLocation: validatedOrigin.location,
+    destinationLocation: validatedDestination.location,
+    ...(cached ? { cached: true } : {})
+  });
+
+  const cacheKey = routeCacheKey(originLocation, destinationLocation);
+  const hit = apiCacheEnabled() ? routeCache.get(cacheKey) : undefined;
+  if (hit) {
+    const { route, evaluated } = pickRoute(hit.candidates);
+    if (route) return toResult(route, evaluated, true);
+  }
+
   const response = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-Goog-Api-Key": apiKey,
-      "X-Goog-FieldMask": "routes.distanceMeters,routes.duration"
+      "X-Goog-FieldMask": "routes.distanceMeters,routes.duration,routes.staticDuration"
     },
     body: JSON.stringify({
       origin: { location: { latLng: validatedOrigin.location } },
@@ -40,31 +82,23 @@ export async function getRouteBetweenLocations(originLocation, destinationLocati
   const routes = JSON.parse(raw).routes || [];
   if (!routes.length) throw new Error("找不到路線");
 
-  const perKm = Number(fareSettings.per_km ?? process.env.PER_KM ?? 20);
-  const perMinute = Number(fareSettings.per_minute ?? process.env.PER_MINUTE ?? 2);
-  const candidates = routes.map(route => {
-    const distanceKm = route.distanceMeters / 1000;
-    const durationMin = Number(String(route.duration).replace("s", "")) / 60;
-    return {
-      distanceKm,
-      durationMin,
-      score: distanceKm * perKm + durationMin * perMinute
-    };
-  }).filter(route => Number.isFinite(route.distanceKm) && Number.isFinite(route.durationMin));
-
-  candidates.sort((a, b) => a.score - b.score || a.durationMin - b.durationMin);
-  const route = candidates[0];
+  const parseDuration = value => Number(String(value || "").replace("s", "")) / 60;
+  const fresh = routes.map(route => ({
+    distanceKm: route.distanceMeters / 1000,
+    // 首次查詢用即時路況 duration 報價；快取只存一般 duration。
+    durationMin: parseDuration(route.duration),
+    staticDurationMin: parseDuration(route.staticDuration ?? route.duration)
+  }));
+  const { route, evaluated } = pickRoute(fresh);
   if (!route) throw new Error("找不到有效路線");
 
-  return {
-    distanceKm: route.distanceKm,
-    durationMin: route.durationMin,
-    alternativesEvaluated: candidates.length,
-    originAddress: validatedOrigin.formattedAddress,
-    destinationAddress: validatedDestination.formattedAddress,
-    originLocation: validatedOrigin.location,
-    destinationLocation: validatedDestination.location
-  };
+  if (apiCacheEnabled()) routeCache.set(cacheKey, {
+    candidates: fresh
+      .filter(item => Number.isFinite(item.distanceKm) && Number.isFinite(item.staticDurationMin))
+      .map(item => ({ distanceKm: item.distanceKm, durationMin: item.staticDurationMin }))
+  }, ROUTE_TTL_MS);
+
+  return toResult(route, evaluated, false);
 }
 
 export async function validatePickupLocation(pickup, apiKey) {

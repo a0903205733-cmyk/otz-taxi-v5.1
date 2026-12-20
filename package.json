@@ -1,11 +1,11 @@
 {
   "name": "otz-taxi-v5",
-  "version": "5.4.7",
+  "version": "5.4.8",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test test/locations.test.js test/ride-validation.test.js test/ai.test.js test/review.test.js test/v542-fixes.test.js test/v543-fixes.test.js test/v544-fixes.test.js test/v545-fixes.test.js test/v546-fixes.test.js test/v547-fixes.test.js"
+    "test": "OTZ_API_CACHE=off node --test test/locations.test.js test/ride-validation.test.js test/ai.test.js test/review.test.js test/v542-fixes.test.js test/v543-fixes.test.js test/v544-fixes.test.js test/v545-fixes.test.js test/v546-fixes.test.js test/v547-fixes.test.js test/v548-cache.test.js"
   },
   "dependencies": {
     "@line/bot-sdk": "^9.5.0",
