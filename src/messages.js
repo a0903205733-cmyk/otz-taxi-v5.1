@@ -1,6 +1,13 @@
-import { fleetBrand, fleetFareSettings, fleetReservationCancelReminder } from "./fleets.js";
+import { fleetBrand, fleetCode, fleetFareSettings, fleetReservationCancelReminder } from "./fleets.js";
 
-export const orderNo = id => `OTZ-${String(id).padStart(6, "0")}`;
+// 訂單編號依來源車隊前綴（SYD-/NTR-/OTZ-），序號為 orders 共用流水號，不重號。
+// 接受 orderNo(order)、orderNo(id, fleet)；未給車隊時預設 OTZ（舊單相容）。
+export const orderNo = (idOrOrder, fleet) => {
+  const isOrder = idOrOrder && typeof idOrOrder === "object";
+  const id = isOrder ? idOrOrder.id : idOrOrder;
+  const code = fleetCode(fleet || (isOrder ? idOrOrder.fleet : undefined));
+  return `${code}-${String(id).padStart(6, "0")}`;
+};
 
 export function pickupOnlyFlex(order) {
   const row = (label, value) => ({
@@ -13,7 +20,7 @@ export function pickupOnlyFlex(order) {
   });
   return {
     type: "flex",
-    altText: `${orderNo(order.id)} 已建立，目的地與車資待確認`,
+    altText: `${orderNo(order)} 已建立，目的地與車資待確認`,
     contents: {
       type: "bubble",
       header: {
@@ -26,7 +33,7 @@ export function pickupOnlyFlex(order) {
       body: {
         type: "box", layout: "vertical", spacing: "md",
         contents: [
-          row("訂單", orderNo(order.id)),
+          row("訂單", orderNo(order)),
           row("上車", order.pickup),
           row("下車", "尚未提供"),
           row("時間", order.ride_time || "立即叫車"),
@@ -54,7 +61,7 @@ export function quoteFlex(order) {
 
   return {
     type: "flex",
-    altText: `${orderNo(order.id)} 預估車資 ${order.estimated_fare} 元`,
+    altText: `${orderNo(order)} 預估車資 ${order.estimated_fare} 元`,
     contents: {
       type: "bubble",
       header: {
@@ -70,7 +77,7 @@ export function quoteFlex(order) {
         layout: "vertical",
         spacing: "md",
         contents: [
-          row("訂單", orderNo(order.id)),
+          row("訂單", orderNo(order)),
           row("上車", order.pickup),
           row("下車", order.destination),
           row("時間", order.ride_time || "尚未提供"),
@@ -113,7 +120,7 @@ export function quoteFlex(order) {
               type: "postback",
               label: "確認叫車",
               data: `action=confirm&id=${order.id}`,
-              displayText: `確認叫車 ${orderNo(order.id)}`
+              displayText: `確認叫車 ${orderNo(order)}`
             }
           },
           {
@@ -123,7 +130,7 @@ export function quoteFlex(order) {
               type: "postback",
               label: "取消",
               data: `action=cancel&id=${order.id}`,
-              displayText: `取消 ${orderNo(order.id)}`
+              displayText: `取消 ${orderNo(order)}`
             }
           }
         ]

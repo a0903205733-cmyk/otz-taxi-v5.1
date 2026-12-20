@@ -304,7 +304,7 @@ function quotedReportHarness(options = {}) {
     reply: async (_, text) => replies.push({ text }),
     replyMentionUser: async (_, userId, __, text) => replies.push({ userId, text }),
     getLineNickname: async () => "driver", logLinePushError() {}, normalizeLineText: text => text,
-    orderNo: id => `OTZ-${String(id).padStart(6, "0")}`
+    orderNo: (o, f) => `${String(f || (o && typeof o === "object" ? o.fleet : "") || "otz").toUpperCase()}-${String(o && typeof o === "object" ? o.id : o).padStart(6, "0")}`
   });
   loadFunctions(context, ["handleDispatchBotTagged", "handleDispatchArrival", "normalizeMainBotMention",
     "isOnlyDispatchBotMention", "parseDispatchCompletionText", "parseDispatchCompletionSegment", "isDispatchArrivalText",
@@ -480,7 +480,7 @@ test("intake completion sends sorted driver data to the original group through m
     getIntakeSource: async () => savedSource,
     line: { pushMessage: async message => pushes.push(message) },
     pushLineMessage: async (to, messages) => pushes.push({ to, messages }),
-    orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
+    orderNo: (o, f) => `${String(f || (o && typeof o === "object" ? o.fleet : "") || "otz").toUpperCase()}-${String(o && typeof o === "object" ? o.id : o).padStart(6, "0")}`,
     normalizeLineText: text => text
   });
   for (const name of ["notifyCustomer", "parseDispatchCompletionText", "parseDispatchCompletionSegment"]) {
@@ -720,7 +720,7 @@ function harness(t, options = {}) {
     createOrder: async order => { calls.orders.push(order); return { ...order, id: 123 }; },
     pushOrderToDispatchGroup: async () => true,
     quoteFlex: order => ({ type: "flex", order }),
-    orderNo: id => `OTZ-${id}`,
+    orderNo: (o, f) => `${String(f || (o && typeof o === "object" ? o.fleet : "") || "otz").toUpperCase()}-${o && typeof o === "object" ? o.id : o}`,
     formatRideRequestTemplate: values => `${values.pickup}\n${values.destination}`,
     formatCustomerRideSummary: values => `${values.pickup}\n${values.destination}`,
     estimateRideFare: async () => null,
@@ -1277,7 +1277,7 @@ test("formal dispatch records success and failures without retrying the order", 
     },
     createAuditLog: async entry => audits.push(entry),
     scheduleDispatchSearchNotice: order => notices.push(order.id),
-    orderNo: id => String(id)
+    orderNo: o => String(o && typeof o === "object" ? o.id : o)
   });
   loadFunctions(context, ["pushOrderToDispatchGroup", "recordOrderDispatch", "getLinePushErrorDetails"]);
   assert.equal(await context.pushOrderToDispatchGroup({ id: 331 }), true);
@@ -1296,7 +1296,7 @@ test("formal orders use the dedicated new-group format while keeping the origina
   const added = "C72bb1066c19a12f1655218370fb7f30a";
   const sent = [];
   const context = vm.createContext({ normalizeLineText: text => text,
-    orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
+    orderNo: (o, f) => `${String(f || (o && typeof o === "object" ? o.fleet : "") || "otz").toUpperCase()}-${String(o && typeof o === "object" ? o.id : o).padStart(6, "0")}`,
     fleetBrand: fleet => `${String(fleet || "otz").toUpperCase()}車隊`,
     fleetDispatchSettings: () => ({ rate: "60/20/2", group_rate: "50/20/2", return_bonus: 20 }),
     getLinePushErrorDetails: error => ({ message: error.message }),

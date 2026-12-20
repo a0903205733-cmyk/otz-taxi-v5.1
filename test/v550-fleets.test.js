@@ -171,7 +171,7 @@ test("dispatch text marks source fleet and fleet fare params", () => {
     normalizeLineText: text => text,
     formatIntakeDispatch: () => null,
     formatTaipeiScheduleLabel: () => "12月21日 04:30",
-    orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
+    orderNo: (o, f) => `${String(f || (o && typeof o === "object" ? o.fleet : "") || "otz").toUpperCase()}-${String(o && typeof o === "object" ? o.id : o).padStart(6, "0")}`,
     fleetBrand,
     currentFareSettings: (_settings, fleet) =>
       fleetFareSettings({ fleet_fares: { ntr: { base_fare: 70, per_km: 22, per_minute: 3 } } }, fleet, {}),
@@ -186,7 +186,7 @@ test("dispatch text marks source fleet and fleet fare params", () => {
     id: 42, fleet: "ntr", pickup: "東港碼頭", destination: "左營高鐵",
     passengers: 2, ride_details: "來源車隊：NTR"
   });
-  assert.match(text, /^【NTR車隊】\n訂單:OTZ-000042/u);
+  assert.match(text, /^【NTR車隊】\n訂單:NTR-000042/u);
   assert.match(text, /\n50\/20\/2\n/); // 派單司機端參數，非客人報價 70/22/3
   const otzText = context.formatDispatchOrderText({
     id: 43, fleet: "otz", pickup: "東港碼頭", destination: "左營高鐵", passengers: 2

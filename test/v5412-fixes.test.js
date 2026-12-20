@@ -99,7 +99,7 @@ function baseContext(extra = {}) {
     startHumanHandoff: async (sourceKey, reason) => calls.handoffs.push({ sourceKey, reason }),
     askAiCustomerService: async () => null,
     listRecentMessages: async () => [],
-    orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
+    orderNo: (o, f) => `${String(f || (o && typeof o === "object" ? o.fleet : "") || "otz").toUpperCase()}-${String(o && typeof o === "object" ? o.id : o).padStart(6, "0")}`,
     getOrder: async id => ({
       id, status: "awaiting_customer", pickup: "東港", destination: "左營高鐵",
       scheduled_at: null, is_reservation: false, ride_details: ""

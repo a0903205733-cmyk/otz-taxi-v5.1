@@ -133,11 +133,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.4 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.5 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.5.4",
+    version: "5.5.5",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -342,7 +342,7 @@ async function handleLineEventInner(event) {
 
     if (fleet === "otz" && isIntakeGroup(event)) {
       if (isDispatchBotTagged(event, incomingText) && !incomingText.includes("取消") &&
-          (/(?:01-\d+|OTZ-\d+)/iu.test(incomingText) || isOnlyDispatchBotMention(normalizeMainBotMention(event, incomingText)))) {
+          (/(?:01-\d+|(?:OTZ|SYD|NTR)-\d+)/iu.test(incomingText) || isOnlyDispatchBotMention(normalizeMainBotMention(event, incomingText)))) {
         return handleDispatchBotTagged(event, incomingText);
       }
       const parsed = parseIntakeMention(event, await getMainBotId());
@@ -740,7 +740,7 @@ async function handleText(event) {
     if (recentDispatch) {
       return reply(
         event.replyToken,
-        `5 分鐘內已建立派單：${orderNo(recentDispatch.orderId)}，不重複建立。`
+        `5 分鐘內已建立派單：${orderNo(recentDispatch.orderId, recentDispatch.fleet)}，不重複建立。`
       );
     }
 
@@ -875,7 +875,7 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
 
       return reply(
         event.replyToken,
-        `✅ 已建立叫車單\n訂單：${orderNo(order.id)}\n` +
+        `✅ 已建立叫車單\n訂單：${orderNo(order)}\n` +
           `${formatCustomerRideSummary({ pickup: parsed.pickup, destination, rideDetails, estimatedFare: hasDestination ? baseEstimatedFare : null, vehicleRequirement: requirement, vehicleSurcharge: surcharge, scheduledAt: schedule.scheduledAt, isReservation: schedule.isReservation })}\n` +
           (schedule.isReservation
             ? "提醒：預約不保證有車，我們會提早媒合，有司機接單會通知您；不需要車請主動告知取消。"
@@ -1962,6 +1962,7 @@ function rememberRecentRideDispatch(event, order) {
   cleanupRecentRideDispatches();
   recentRideDispatches.set(key, {
     orderId: order.id,
+    fleet: order.fleet || "otz",
     createdAt: Date.now()
   });
 }
@@ -2091,7 +2092,7 @@ async function continueDispatchSearch(event, pending) {
     const order = await getOrder(pending.orderId);
     if (order.status !== "pending" || order.completed_at || order.cancelled_at) {
       clearDispatchSearchPromptForOrder(order.id);
-      return reply(event.replyToken, `訂單 ${orderNo(order.id)} 已處理。`);
+      return reply(event.replyToken, `訂單 ${orderNo(order)} 已處理。`);
     }
     scheduleDispatchSearchNotice(order);
     return reply(event.replyToken, "已收到，會繼續為您尋車。");
@@ -2107,10 +2108,10 @@ async function cancelDispatchSearch(event, pending) {
     const order = await getOrder(pending.orderId);
     clearDispatchSearchPromptForOrder(order.id);
     if (order.status === "completed" || order.completed_at) {
-      return reply(event.replyToken, `訂單 ${orderNo(order.id)} 已完成。`);
+      return reply(event.replyToken, `訂單 ${orderNo(order)} 已完成。`);
     }
     if (order.status === "cancelled" || order.cancelled_at) {
-      return reply(event.replyToken, `訂單 ${orderNo(order.id)} 已取消。`);
+      return reply(event.replyToken, `訂單 ${orderNo(order)} 已取消。`);
     }
     await updateOrder(order.id, {
       status: "cancelled",
@@ -2123,7 +2124,7 @@ async function cancelDispatchSearch(event, pending) {
       entity_id: String(order.id),
       details: { source: event.source }
     });
-    return reply(event.replyToken, `已取消訂單 ${orderNo(order.id)}。`);
+    return reply(event.replyToken, `已取消訂單 ${orderNo(order)}。`);
   } catch (error) {
     console.error("Cancel dispatch search failed:", error);
     return reply(event.replyToken, "目前無法取消訂單，請稍後再試。");
@@ -2178,7 +2179,7 @@ async function handlePostback(event) {
 
       return reply(
         event.replyToken,
-        `✅ 叫車已確認\n訂單：${orderNo(id)}\n` +
+        `✅ 叫車已確認\n訂單：${orderNo(updatedOrder)}\n` +
           `${formatCustomerRideSummary({ pickup: updatedOrder.pickup, destination: updatedOrder.destination, estimatedFare: null, scheduledAt: updatedOrder.scheduled_at, isReservation: updatedOrder.is_reservation, rideDetails: updatedOrder.ride_details })}\n` +
           (updatedOrder.is_reservation
             ? "提醒：預約不保證有車，我們會提早媒合，有司機接單會通知您；不需要車請主動告知取消。"
@@ -2194,7 +2195,7 @@ async function handlePostback(event) {
         cancelled_at: new Date().toISOString()
       });
 
-      return reply(event.replyToken, `已取消訂單 ${orderNo(id)}。`);
+      return reply(event.replyToken, `已取消訂單 ${orderNo(order)}。`);
     }
   } catch (error) {
     console.error("Postback handling failed:", error);
@@ -2264,14 +2265,14 @@ async function handleDispatchBotTagged(event, incomingText) {
     }
   }
   if (!completion.orderId) {
-    return reply(event.replyToken, "請在標記訊息中包含訂單編號，例如 OTZ-000123。");
+    return reply(event.replyToken, "請在標記訊息中包含訂單編號，例如 SYD-000123。");
   }
   try {
     const order = await getOrder(completion.orderId);
     if (order.status === "cancelled" || order.cancelled_at) {
       return reply(event.replyToken, "此訂單已取消，不接受車訊或抵達回報。");
     }
-    const displayOrderNo = formatIntakeDispatch(order) ? `01-${String(order.id).padStart(5, "0")}` : orderNo(order.id);
+    const displayOrderNo = formatIntakeDispatch(order) ? `01-${String(order.id).padStart(5, "0")}` : orderNo(order);
     if (order.status === "completed" || order.completed_at) {
       if (isDispatchArrivalText(incomingText)) {
         return await handleDispatchArrival(event, order, displayOrderNo);
@@ -2368,7 +2369,7 @@ function isDispatchBotTagged(event, text) {
     (item.isSelf === true || (event.destination && item.userId === event.destination)));
   if (!selfMention) return false;
   return isIntakeGroup(event) || getDispatchGroupIds().includes(event.source?.groupId) ||
-    /(?:01-\d+|OTZ-\d+)/iu.test(text);
+    /(?:01-\d+|(?:OTZ|SYD|NTR)-\d+)/iu.test(text);
 }
 
 function normalizeMainBotMention(event, text) {
@@ -2390,11 +2391,11 @@ function isOnlyDispatchBotMention(text) {
 
 function parseDispatchCompletionText(text) {
   const source = String(text || "");
-  const orderMatch = source.match(/(?:OTZ[-\s]?|01-)0*(\d{1,6})(?!\d)/iu) || source.match(/訂單[：: \t#]*0*(\d{1,6})(?![\d-])/u);
+  const orderMatch = source.match(/(?:(?:OTZ|SYD|NTR)[-\s]?|01-)0*(\d{1,6})(?!\d)/iu) || source.match(/訂單[：: \t#]*0*(\d{1,6})(?![\d-])/u);
   const colorPattern = "(黑色|白色|灰色|銀色|紅色|藍色|綠色|黃色|金色|橘色|紫色|棕色|咖啡色|粉紅色|黑|白|灰|銀|紅|藍|綠|黃|金|橘|紫|棕|咖啡|粉紅)";
   const sanitized = source
     .replace(/(?:50|60)\s*\/\s*20\s*\/\s*2/gu, " ")
-    .replace(/OTZ[-\s]?0*\d{1,6}/giu, " ")
+    .replace(/(?:OTZ|SYD|NTR)[-\s]?0*\d{1,6}/giu, " ")
     .replace(/01-0*\d{1,6}(?!\d)/gu, " ")
     .replace(/訂單[：: \t#]*0*\d{1,6}/gu, " ");
   const completion = parseDispatchCompletionSegment(sanitized, colorPattern);
@@ -3341,7 +3342,7 @@ async function notifyCustomer(order, action, options = {}) {
 
   if (action === "accept") {
     text =
-      `✅ 司機已接單\n訂單：${orderNo(order.id)}\n` +
+      `✅ 司機已接單\n訂單：${orderNo(order)}\n` +
       `司機：${order.driver_name || "OTZ車隊"}\n` +
       `${order.driver_phone ? `電話：${order.driver_phone}\n` : ""}` +
       `${order.driver_plate ? `車牌：${order.driver_plate}\n` : ""}` +
@@ -3350,7 +3351,7 @@ async function notifyCustomer(order, action, options = {}) {
         : `確認車資：${order.final_fare || order.estimated_fare} 元`}`;
   } else if (action === "start") {
     text =
-      `🚖 行程已開始\n訂單：${orderNo(order.id)}\n` +
+      `🚖 行程已開始\n訂單：${orderNo(order)}\n` +
       `祝您一路平安。`;
   } else if (action === "complete") {
     const dispatchCompletion = options.dispatchCompletion;
@@ -3358,11 +3359,11 @@ async function notifyCustomer(order, action, options = {}) {
       ? `車牌/顏色/抵達時間：${dispatchCompletion.fourDigits}/${dispatchCompletion.color}/${dispatchCompletion.twoDigits}\n`
       : "";
     text =
-      `提供司機車訊\n訂單：${orderNo(order.id)}\n` +
+      `提供司機車訊\n訂單：${orderNo(order)}\n` +
       completionText +
       `感謝使用 OTZ 車隊。`;
   } else if (action === "cancel") {
-    text = `訂單 ${orderNo(order.id)} 已取消。`;
+    text = `訂單 ${orderNo(order)} 已取消。`;
   } else if (action === "dispatch_search_delay") {
     text = [
       "不好意思目前沒有尋到",
@@ -3382,7 +3383,7 @@ async function notifyCustomer(order, action, options = {}) {
       if (details.status === 429) {
         if (options.requireDelivery) throw error;
         console.warn("Customer LINE push skipped because OTZ monthly quota is full.", {
-          order: orderNo(order.id),
+          order: orderNo(order),
           customer_line_id: order.customer_line_id,
           error: details.message
         });
@@ -3704,7 +3705,7 @@ async function pushOrderToDispatchGroup(order) {
     throw error;
   }
   await recordOrderDispatch(order, groupIds, results);
-  console.log(`Order ${orderNo(order.id)} pushed to dispatch groups ${groupIds.join(",")} by ${results.map(item => item.account).join(",")}`);
+  console.log(`Order ${orderNo(order)} pushed to dispatch groups ${groupIds.join(",")} by ${results.map(item => item.account).join(",")}`);
   scheduleDispatchSearchNotice(order);
   return true;
 }
@@ -3753,7 +3754,7 @@ function formatDispatchOrderText(order, options = {}) {
   if (intakeText) return normalizeLineText(`${sourceLine}\n${intakeText}`);
   return normalizeLineText([
     sourceLine,
-    `訂單:${orderNo(order.id)}`,
+    `訂單:${orderNo(order)}`,
     reservationLine,
     policyLine,
     formatRideRequestTemplate({
@@ -3770,7 +3771,7 @@ function formatDispatchOrderText(order, options = {}) {
 
 function formatDispatchGroupOrderText(order, groupId, defaultText, options = {}) {
   if (groupId !== "C72bb1066c19a12f1655218370fb7f30a") return defaultText;
-  const number = order.ride_details === "百回+30" ? `01-${String(order.id).padStart(5, "0")}` : orderNo(order.id);
+  const number = order.ride_details === "百回+30" ? `01-${String(order.id).padStart(5, "0")}` : orderNo(order);
   return normalizeLineText([
     dispatchFleetHeader(order, options),
     number,
@@ -3825,7 +3826,7 @@ async function dispatchTestOrder(event, incomingText = "") {
   });
   const text = normalizeLineText([
     dispatchFleetHeader(order, { isTest: true }),
-    `訂單:${orderNo(order.id)}`,
+    `訂單:${orderNo(order)}`,
     dispatchRateLine(order),
     `上車地點:${pickup}`,
     `下車地點:${destination}`
@@ -3839,9 +3840,9 @@ async function dispatchTestOrder(event, incomingText = "") {
   } catch (error) {
     logLinePushError("Test order dispatch failed", error);
     await recordOrderDispatch(order, groupIds, error.results || [], error);
-    return reply(event.replyToken, `測試單已建立，但派送未完成\n訂單：${orderNo(order.id)}\n請確認 OTZ 主帳號已加入派單群組及訊息額度。`);
+    return reply(event.replyToken, `測試單已建立，但派送未完成\n訂單：${orderNo(order)}\n請確認 OTZ 主帳號已加入派單群組及訊息額度。`);
   }
-  return reply(event.replyToken, `測試單已派出\n訂單：${orderNo(order.id)}`);
+  return reply(event.replyToken, `測試單已派出\n訂單：${orderNo(order)}`);
 }
 
 async function pushDispatchLineMessages(groupIds, text, options = {}) {
@@ -4601,5 +4602,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.5.4 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.5.5 listening on ${port}`);
 });

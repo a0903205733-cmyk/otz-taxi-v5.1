@@ -218,7 +218,7 @@ export function fleetScopedKey(fleet, key) {
 }
 
 // 品牌替換：知識庫/FAQ/範本以 OTZ 撰寫，回覆 NTR/SYD 客人時換成該車隊品牌。
-// 訂單編號 OTZ-000123 是共用派單編號，不替換。
+// 訂單編號依車隊前綴（SYD-/NTR-/OTZ-），品牌替換不動編號。
 export function applyFleetBrand(text, fleet) {
   const id = normalizeFleet(fleet);
   if (id === "otz" || typeof text !== "string") return text;

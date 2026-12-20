@@ -79,7 +79,7 @@ function baseContext(extra = {}) {
       return extra.aiReply || null;
     },
     listRecentMessages: async () => [],
-    orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
+    orderNo: (o, f) => `${String(f || (o && typeof o === "object" ? o.fleet : "") || "otz").toUpperCase()}-${String(o && typeof o === "object" ? o.id : o).padStart(6, "0")}`,
     reply: async (_token, text, options) => replies.push({ text, options }),
     replyMessages: async (_token, messages, options) => replies.push({ messages, options }),
     ...extra.context

@@ -195,7 +195,7 @@ function renderDrivers(){
 function renderOrders(){
   const card=o=>`
     <div class="order">
-      <b>OTZ-${String(o.id).padStart(6,"0")}</b>｜${esc(o.status)}${o.is_reservation?"｜📅 預約單":""}
+      <b>${String(o.fleet||"otz").toUpperCase()}-${String(o.id).padStart(6,"0")}</b>｜${esc(o.status)}${o.is_reservation?"｜📅 預約單":""}
       <div class="route">${esc(o.pickup)} → ${esc(o.destination)}</div>
       <div class="meta">
         預約：${esc(o.ride_time||"未提供")}｜車資：${o.destination==="尚未提供"?"待確認":`${o.final_fare||o.estimated_fare||0} 元`}<br>

@@ -48,7 +48,7 @@ function baseContext(extra = {}) {
     extractMapsLink: () => null,
     getPendingMapsPickup: () => null, getPendingRideFormReply: () => null, clearPendingRideFormReply() {}, clearPendingMapsPickup() {},
     listSettings: async () => ({}),
-    orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
+    orderNo: (o, f) => `${String(f || (o && typeof o === "object" ? o.fleet : "") || "otz").toUpperCase()}-${String(o && typeof o === "object" ? o.id : o).padStart(6, "0")}`,
     reply: async (_token, text, options) => replies.push({ text, options }),
     replyMessages: async (_token, messages, options) => replies.push({ messages, options }),
     ...extra
