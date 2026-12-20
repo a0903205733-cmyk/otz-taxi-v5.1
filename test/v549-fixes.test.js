@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import {
-  parseRideRequest, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule
+  parseRideRequest, parseRideFormSubmission, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule
 } from "../src/parser.js";
+import { shouldEscalateByRule } from "../src/ai.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
@@ -35,7 +36,11 @@ function baseContext(extra = {}) {
   const context = vm.createContext({
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
-    parseRideRequest, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule,
+    parseRideRequest, parseRideFormSubmission, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule,
+    shouldEscalateByRule,
+    isGeneralQuestionText: () => false,
+    replyPendingGeneralMessage: async () => {}, replyEscalationByRule: async () => {},
+    replyUnverifiedRideGuidance: async () => {},
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
     calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
@@ -51,7 +56,7 @@ function baseContext(extra = {}) {
   for (const name of [
     "formatCustomerRideSummary", "isPriceQuestion", "checkReservationTime",
     "rememberPendingRideTime", "getPendingRideTime", "clearPendingRideTime",
-    "attachRideTime", "replyPendingReservationTime", "getRideConfirmationKey",
+    "attachRideTime", "replyPendingReservationTime", "getRideConfirmationKey", "isReservationOnlyText",
     "getLineSourceKey"
   ]) loadFunction(context, name);
   return { context, replies };

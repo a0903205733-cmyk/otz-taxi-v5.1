@@ -6,7 +6,8 @@ import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
 } from "../src/vehicle-surcharge.js";
-import { parseRideRequest, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
+import { parseRideRequest, parseRideFormSubmission, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
+import { shouldEscalateByRule } from "../src/ai.js";
 import { quoteFlex } from "../src/messages.js";
 
 const source = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
@@ -31,7 +32,10 @@ function baseContext(extra = {}) {
     URLSearchParams,
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
     parseRideRequest, stripRouteFareQuestion,
-    parseReservationText, formatTaipeiScheduleLabel,
+    parseReservationText, formatTaipeiScheduleLabel, parseRideFormSubmission, shouldEscalateByRule,
+    isGeneralQuestionText: () => false, isReservationOnlyText: () => false,
+    replyPendingGeneralMessage: async () => {}, replyEscalationByRule: async () => {},
+    replyUnverifiedRideGuidance: async () => {},
     checkReservationTime: reservation => reservation?.scheduledAt
       ? { scheduledAt: reservation.scheduledAt, rideTime: formatTaipeiScheduleLabel(reservation.scheduledAt), isReservation: true }
       : { error: "請問要預約什麼時間？" },

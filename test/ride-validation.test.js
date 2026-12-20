@@ -11,6 +11,7 @@ import {
 } from "../src/vehicle-surcharge.js";
 import { isIntakeGroup, parseIntakeMention, formatIntakeDispatch } from "../src/group-intake.js";
 import { getRoute, getRouteBetweenLocations } from "../src/maps.js";
+import { shouldEscalateByRule } from "../src/ai.js";
 import { calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip } from "../src/fare.js";
 import { ADDRESS, TEMPLE, geocodeResult, placeResult, mapsFetch, transportPlaces } from "./fixtures/locations.js";
 
@@ -662,7 +663,7 @@ function harness(t, options = {}) {
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
     parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
-    parseReservationText, formatTaipeiScheduleLabel,
+    parseReservationText, formatTaipeiScheduleLabel, shouldEscalateByRule,
     checkReservationTime: reservation => reservation?.scheduledAt
       ? { scheduledAt: reservation.scheduledAt, rideTime: formatTaipeiScheduleLabel(reservation.scheduledAt), isReservation: true }
       : { error: "請問要預約什麼時間？" },
@@ -739,6 +740,8 @@ function harness(t, options = {}) {
     "replyLocationClarificationOnce", "isDispatchTestCommand", "isPriceQuestion",
     "getDailyFareQuoteIntentKey", "getTaipeiDateKey", "noteFareQuoteFailure", "resetFareQuoteFailures",
     "replyAiCustomerService", "replyAiOrWelcome", "replyFareQuoteGuidance",
+    "isGeneralQuestionText", "generalFaqReplyText", "replyPendingGeneralMessage",
+    "replyEscalationByRule", "replyUnverifiedRideGuidance", "isReservationOnlyText",
     "getPendingMapsPickup", "clearPendingMapsPickup", "handleMapsLinkText", "handleMapsPickupDestination"]) {
     const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
     assert.ok(start >= 0, name);
@@ -802,9 +805,11 @@ test("location notices require the exact ride keyword and appear once per flow",
   const { context, calls, event } = harness(t, { places: [] });
   await context.handleText(event("沒關係"));
   await context.handleText(event("一樣20:30左右到嗎"));
-  assert.equal(calls.replies.length, 0);
-  await context.handleText(event("我要叫車"));
+  // v5.4.10：明確問題（到嗎）改回覆引導，不再沉默；地點澄清通知仍只在叫車表單流程出現。
   assert.equal(calls.replies.length, 1);
+  assert.equal(calls.replies.some(text => text.includes("請確認地點")), false);
+  await context.handleText(event("我要叫車"));
+  assert.equal(calls.replies.length, 2);
   await context.handleText(event("不明地點"));
   await context.handleText(event("另一個不明地點"));
   assert.equal(calls.replies.filter(text => text.includes("請確認地點")).length, 1);

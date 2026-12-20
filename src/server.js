@@ -14,7 +14,7 @@ import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
 import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace } from "./locations.js";
 import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch } from "./group-intake.js";
 import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
-import { askAiCustomerService } from "./ai.js";
+import { askAiCustomerService, shouldEscalateByRule } from "./ai.js";
 import { quoteFlex, orderNo } from "./messages.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
@@ -84,11 +84,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.4.9 is running"));
+app.get("/", (_req, res) => res.send("OTZ V5.4.10 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.4.9",
+    version: "5.4.10",
     line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
@@ -350,22 +350,43 @@ async function handleText(event) {
     clearPendingRideConfirmation(event);
     return reply(event.replyToken, "已取消叫車。");
   }
+  const earlyForm = parseRideFormSubmission(incomingText);
+  const hasLabeledForm = Boolean(earlyForm.pickup && earlyForm.destination);
+  if (event.source?.type === "user" && !hasLabeledForm &&
+      typeof shouldEscalateByRule === "function" && shouldEscalateByRule(incomingText)) {
+    // 來回/包車/客訴/議價等依規則轉真人：先回覆客人再觸發 handoff，不要沉默。
+    // 待確認叫車先保留，真人一併確認（handoff 期間回 1/2 不會被機器人處理）。
+    if (rideConfirmation) rideConfirmation.createdAt = Date.now();
+    return replyEscalationByRule(event, incomingText, rideConfirmation);
+  }
   const vehicleSignal = parseVehicleRequirement(incomingText);
-  if (rideConfirmation && vehicleSignal) {
+  if (rideConfirmation && vehicleSignal && !hasLabeledForm) {
     // 待確認時指定/詢問車型或人數：更新加價後總價，pending 狀態保留。
     rideConfirmation.createdAt = Date.now();
     return replyPendingVehicleChange(event, rideConfirmation, vehicleSignal);
   }
   const reservation = parseReservationText(incomingText);
-  if (rideConfirmation && reservation) {
+  if (rideConfirmation && reservation && !hasLabeledForm) {
     // 待確認時給/改預約時間：記入 pending 並回確認摘要，狀態保留延長，不沉默。
     rideConfirmation.createdAt = Date.now();
     return replyPendingReservationTime(event, rideConfirmation, reservation, vehicleSignal);
   }
-  if (rideConfirmation && isPriceQuestion(incomingText)) {
+  if (rideConfirmation && isPriceQuestion(incomingText) && !hasLabeledForm) {
     // 待確認時問價：回答預估車資，pending 狀態保留（並延長效期），不清除。
     rideConfirmation.createdAt = Date.now();
     return replyPendingPriceQuestion(event, rideConfirmation);
+  }
+  if (rideConfirmation && !hasLabeledForm && event.source?.type === "user") {
+    // 待確認狀態的一般問題/無法歸類訊息不要沉默，也不要掉進路線解析把
+    // pending 清掉：新路線（有下車地點）才往下走取代舊 pending，
+    // 其餘先回答問題並提醒回 1/2，pending 保留。
+    const routeParsed = parseRideRequest(incomingText);
+    if (!routeParsed.destination &&
+        (isGeneralQuestionText(incomingText) || !routeParsed.pickup ||
+         /^(?:好|好的|收到|謝謝|感謝|嗯|喔|ok|OK)[。!！~～\s]*$/u.test(incomingText))) {
+      rideConfirmation.createdAt = Date.now();
+      return replyPendingGeneralMessage(event, rideConfirmation, incomingText);
+    }
   }
   if (reservation && getPendingQuoteOrder(event)) {
     // 報價卡已出、等客人按確認叫車時給預約時間：更新該報價單時間並重發報價卡。
@@ -384,8 +405,7 @@ async function handleText(event) {
   }
 
   if (reservation && event.source?.type === "user" && !getPendingMapsPickup(event) &&
-      !parseRideRequest(incomingText).pickup &&
-      !parseRideRequest(incomingText).destination) {
+      isReservationOnlyText(incomingText, reservation)) {
     // 先說預約時間、還沒給路線：記下時間並引導提供上下車地點，之後自動帶入摘要。
     // 時間已過或沒給時間也要回覆請客人確認，不要沉默。
     const checked = checkReservationTime(reservation);
@@ -396,6 +416,14 @@ async function handleText(event) {
       `已記下預約時間：${formatTaipeiScheduleLabel(checked.scheduledAt)}。\n` +
       "請提供上下車地點，例如「東港到左營高鐵」，我幫您試算車資。\n" +
       "提醒：預約不保證有車，我們會提早媒合，派車後通知您。");
+  }
+
+  if (!rideConfirmation && !hasLabeledForm && event.source?.type === "user" &&
+      !getPendingMapsPickup(event) && isGeneralQuestionText(incomingText) &&
+      !parseRideRequest(incomingText).destination) {
+    // 一般狀態的明確問題（營業時間、付款、取消等）也要回覆，不要把整句
+    // 當地點驗證失敗後沉默。
+    return replyPendingGeneralMessage(event, null, incomingText);
   }
 
   if (getPendingMapsPickup(event) && !/^[12]$/u.test(incomingText)) {
@@ -430,7 +458,11 @@ async function handleText(event) {
   const isFareQuoteRequest = isFareQuoteInlineRequest(incomingText) || hasFareQuoteIntentToday(event);
   if (isFareQuoteInlineRequest(incomingText)) rememberFareQuoteIntent(event);
   const pendingRideForm = getPendingRideFormReply(event);
-  const formSubmission = pendingRideForm ? parseRideFormSubmission(incomingText) : null;
+  // 標籤式表單（上車：X／下車：Y、起點/終點、地址行+下車標籤）在任何狀態
+  // 出現都視為新叫車資訊，不必先按「我要叫車」；驗證後報價進待確認，
+  // 取代舊 pending。
+  const formSubmission = (pendingRideForm || earlyForm.pickup || earlyForm.destination)
+    ? earlyForm : null;
   const isPendingRideFormReply = Boolean(formSubmission?.pickup || formSubmission?.destination);
   let parsed;
 
@@ -474,12 +506,21 @@ async function handleText(event) {
   );
   const verified = await getVerifiedRideInput(parsed, event);
   if (!verified) {
-    clearPendingRideConfirmation(event);
-    // fare-intent/問價時地點驗證不過不要沉默：引導客人補完整地點並保留 intent。
     // 表單流程已送出地點澄清訊息時不重複回覆（replyToken 只能用一次）。
-    if (isFareQuoteRequest && !formNoticePending) {
+    if (formNoticePending) return;
+    // fare-intent/問價時地點驗證不過不要沉默：引導客人補完整地點並保留 intent。
+    if (isFareQuoteRequest && !rideConfirmation) {
+      clearPendingRideConfirmation(event);
       return replyFareQuoteGuidance(event, incomingText, true);
     }
+    // 明確表單/路線（含待確認狀態的新表單）驗證不過：回引導文字，
+    // 舊 pending 保留讓客人還能回 1/2，不要沉默也不要把 pending 清掉。
+    if (event.source?.type === "user" &&
+        (isPendingRideFormReply || parsed.destination || rideConfirmation)) {
+      if (rideConfirmation) rideConfirmation.createdAt = Date.now();
+      return replyUnverifiedRideGuidance(event, rideConfirmation, parsed);
+    }
+    clearPendingRideConfirmation(event);
     return;
   }
   parsed = verified;
@@ -772,7 +813,9 @@ function resetFareQuoteFailures(event) {
 }
 
 // AI 客服層：只接個人聊天；無金鑰/失敗時回傳 false，呼叫端照舊回歡迎/引導文字。
-async function replyAiCustomerService(event, incomingText) {
+// options.contextNote 附在客人訊息後給 AI 上下文（例：待確認叫車提醒）；
+// options.appendText 固定加在 AI 回覆後（例：回 1/2 提醒）。
+async function replyAiCustomerService(event, incomingText, options = {}) {
   if (event.source?.type !== "user" || typeof askAiCustomerService !== "function") return false;
   const history = typeof listRecentMessages === "function"
     ? await listRecentMessages(event.source.userId, 10)
@@ -782,7 +825,9 @@ async function replyAiCustomerService(event, incomingText) {
       history[history.length - 1].content === incomingText) {
     history.pop();
   }
-  const ai = await askAiCustomerService({ text: incomingText, history });
+  const aiText = options.contextNote
+    ? `${incomingText}\n（系統提示：${options.contextNote}）` : incomingText;
+  const ai = await askAiCustomerService({ text: aiText, history });
   if (!ai) return false;
   if (ai.escalate) {
     try {
@@ -791,9 +836,12 @@ async function replyAiCustomerService(event, incomingText) {
       console.error("AI escalate human handoff failed:", error);
     }
   }
-  const aiReplyText = ai.escalate && !/真人|客服/u.test(ai.reply)
+  let aiReplyText = ai.escalate && !/真人|客服/u.test(ai.reply)
     ? `${ai.reply}\n已轉真人客服，請稍等喔`
     : ai.reply;
+  if (options.appendText && !aiReplyText.includes(options.appendText)) {
+    aiReplyText = `${aiReplyText}\n${options.appendText}`;
+  }
   await reply(event.replyToken, aiReplyText, {
     event, senderType: "ai", meta: { intent: ai.intent, escalate: ai.escalate }
   });
@@ -807,6 +855,109 @@ async function replyAiOrWelcome(event, incomingText, settings) {
     settings?.line_welcome_message ||
       "請輸入：上車地點到下車地點、時間、人數\n例如：明天早上8點，東港碼頭到左營高鐵，2位"
   );
+}
+
+// 明確的一般問題（營業時間、付款、取消、特殊需求等），不是地點也不是路線。
+function isGeneralQuestionText(text) {
+  const input = String(text || "").trim();
+  if (!input || input.length > 60) return false;
+  return /[?？]|嗎|請問|怎麼|如何|可以|有沒有|是不是|營業|24\s*小時|付款|支付|取消|保證|寵物|輪椅|兒童座椅|抽煙|抽菸|服務範圍|有車|多久/u
+    .test(input);
+}
+
+// 規則 FAQ：常見問題直接回，不必等 AI；回 null 表示交 AI/引導文字。
+function generalFaqReplyText(text) {
+  const input = String(text || "");
+  if (/24\s*小時|營業|半夜|凌晨.*(?:有車|叫車)|幾點.*(?:開始|營業)/u.test(input)) {
+    return "有喔，我們是 24 小時服務，半夜也可以叫車或預約。";
+  }
+  if (/付款|支付|刷卡|line\s*pay|街口|轉帳/iu.test(input)) {
+    return "付款收現金、轉帳、LINE Pay、街口支付喔。";
+  }
+  if (/取消/u.test(input)) {
+    return "取消叫車不收取消費喔，直接跟我們說一聲就可以。";
+  }
+  if (/保證.*有車|一定有車|預約.*保證/u.test(input)) {
+    return "預約不保證一定有車喔，我們會提早媒合，有司機接單會馬上告知。";
+  }
+  if (/服務範圍|有到|跑.*嗎/u.test(input)) {
+    return "我們以東港、潮州、林邊、佳冬、枋寮及南高屏接送為主，您提供上下車地點我幫您確認。";
+  }
+  return null;
+}
+
+// 待確認狀態（或一般狀態）的一般問題/無法歸類訊息：規則 FAQ → AI（帶
+// pending 上下文）→ 引導文字，永遠有回應；pending 保留並提醒回 1/2。
+async function replyPendingGeneralMessage(event, rideConfirmation, incomingText) {
+  const reminder = rideConfirmation
+    ? "您待確認的叫車還在，要叫車請輸入\"1\"，不要叫車請輸入\"2\"。"
+    : "";
+  const faq = generalFaqReplyText(incomingText);
+  if (faq) {
+    return reply(event.replyToken, reminder ? `${faq}\n${reminder}` : faq, { event });
+  }
+  const parsed = rideConfirmation?.parsed || {};
+  const contextNote = rideConfirmation
+    ? `客人有一筆待確認叫車（上車：${parsed.pickup || ""}，下車：${parsed.destination || "尚未提供"}），` +
+      "請先回答客人問題，不要建單、不要編造價格；回覆後系統會提醒客人輸入1確認或2取消。"
+    : "客人詢問一般問題，請簡短回答；不要編造價格，需要叫車時引導提供上下車地點。";
+  if (await replyAiCustomerService(event, incomingText,
+      { contextNote, appendText: reminder })) {
+    return;
+  }
+  const guidance = rideConfirmation
+    ? "收到，我先記下您的訊息。"
+    : "收到，請提供上下車地點，例如「東港到左營高鐵」，我幫您試算車資並叫車；" +
+      "其他問題也可以直接問我喔。";
+  return reply(event.replyToken, reminder ? `${guidance}\n${reminder}` : guidance, { event });
+}
+
+// 來回/包車/客訴/議價等轉真人：先回覆客人再觸發 handoff，不要沉默。
+async function replyEscalationByRule(event, incomingText, rideConfirmation) {
+  try {
+    await startHumanHandoff(getLineSourceKey(event), "rule-escalate");
+  } catch (error) {
+    console.error("Rule escalation human handoff failed:", error);
+  }
+  const topic = /來回/u.test(incomingText) ? "來回"
+    : /包車/u.test(incomingText) ? "包車" : "";
+  const head = topic
+    ? `${topic}由專人為您確認，已轉真人客服，請稍等喔。`
+    : "已轉真人客服協助，請稍等喔。";
+  const tail = rideConfirmation
+    ? "\n您待確認的叫車先保留，真人客服會一併跟您確認。"
+    : "";
+  return reply(event.replyToken, `${head}${tail}`,
+    { event, meta: { diagnostics: { reason: "rule_escalate" } } });
+}
+
+// 明確表單/路線地點驗證不過：回引導文字請補完整地點；舊 pending 保留。
+async function replyUnverifiedRideGuidance(event, rideConfirmation, parsed) {
+  const diagnostics = locationDiagnosticsByEvent.get(event) || null;
+  const meta = diagnostics ? { diagnostics } : {};
+  const reminder = rideConfirmation
+    ? "\n您原來的待確認叫車還在，要叫車請輸入\"1\"，不要叫車請輸入\"2\"。"
+    : "";
+  const missing = !parsed?.pickup ? "上車地點"
+    : !parsed?.destination ? "下車地點" : "上下車地點";
+  return reply(event.replyToken,
+    `目前無法確認${missing}，請提供更完整的地點（鄉鎮市區＋完整名稱或地址），` +
+    `例如「上車：東港鎮海宮／下車：左營高鐵站」，我幫您試算車資並叫車。${reminder}`,
+    { event, meta });
+}
+
+// 只給預約時間、還沒給路線（含裸時間「2:30幫我到上車地點～」）：
+// 剝除時間與意圖詞後沒有實質地點內容才算，避免把路線同句誤判。
+function isReservationOnlyText(text, reservation) {
+  const input = String(text || "").trim();
+  const parsed = parseRideRequest(input);
+  if (!parsed.pickup && !parsed.destination) return true;
+  const rest = input
+    .replace(reservation?.rideTime || "", " ")
+    .replace(/(?:我想|我想要|想要|想|我要|要)?預約/gu, " ")
+    .replace(/幫我|麻煩|請|到上車地點|來接我|接我|到我這(?:裡|邊)?|左右|大概|約/gu, " ")
+    .replace(/[，,、:：\s?？。!！~～]/gu, "");
+  return rest.length < 2;
 }
 
 // fare-intent 下解析不出地點或地點驗證不過：不要沉默，引導客人補地點並保留 intent。
@@ -3615,5 +3766,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.4.9 listening on ${port}`);
+  console.log(`OTZ V5.4.10 listening on ${port}`);
 });

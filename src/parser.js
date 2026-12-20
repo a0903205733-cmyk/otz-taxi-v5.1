@@ -289,26 +289,65 @@ function cleanPlace(value) {
     .trim());
 }
 
+const PICKUP_LABEL = "(?:上車(?:地點|地址)?|起點|出發(?:地點|地)?)";
+const DESTINATION_LABEL = "(?:下車(?:地點|地址)?|目的地|終點|到達(?:地點|地)?)";
+// 標籤後必須有冒號或空白才算表單，避免「上車地點由 Google Maps 連結提供」
+// 這類摘要文字被誤判成表單值。
+const LABEL_SEPARATOR = "(?:\\s*[：:;；]\\s*|\\s+)";
+
+function labeledLineValue(line, labelPattern, shortLabel) {
+  return line.match(new RegExp(
+    `^(?:🔴\\s*➡️\\s*)?${labelPattern}(?:（[^）]*）|\\([^)]*\\))?${LABEL_SEPARATOR}(.+)$`, "u"))?.[1] ??
+    line.match(new RegExp(`^${shortLabel}${LABEL_SEPARATOR}(.+)$`, "u"))?.[1];
+}
+
 function extractLabeledRideForm(value) {
-  const lines = String(value || "").split(/\r?\n/u).map(line => line.replace(/\\\s*$/u, "").trim());
-  const pickup = lines
-    .map(line => line.match(/上車(?:地點|地址)?(?:（[^）]*）|\([^)]*\))?\s*[：:;；]\s*(.*)$/u)?.[1] ??
-      line.match(/^上(?:\s*[：:;；]\s*|\s+)(.+)$/u)?.[1])
-    .find(text => String(text || "").trim());
-  const destination = lines
-    .map(line => line.match(/(?:下車(?:地點|地址)?|目的地)(?:（[^）]*）|\([^)]*\))?\s*[：:;；]\s*(.*)$/u)?.[1] ??
-      line.match(/^下(?:\s*[：:;；]\s*|\s+)(.+)$/u)?.[1])
-    .find(text => String(text || "").trim());
+  const text = String(value || "");
+  const lines = text.split(/\r?\n/u).map(line => line.replace(/\\\s*$/u, "").trim());
+  let pickup = lines
+    .map(line => labeledLineValue(line, PICKUP_LABEL, "上"))
+    .find(item => String(item || "").trim());
+  let destination = lines
+    .map(line => labeledLineValue(line, DESTINATION_LABEL, "下"))
+    .find(item => String(item || "").trim());
+
+  // 同一行寫完（「上車：X 下車：Y」）：行首標籤只抓到一邊時，再掃全文補另一邊。
+  if (!pickup || !destination) {
+    const inlinePickup = text.match(new RegExp(
+      `${PICKUP_LABEL}(?:（[^）]*）|\\([^)]*\\))?${LABEL_SEPARATOR}([^\\n]+)`, "u"))?.[1];
+    const inlineDestination = text.match(new RegExp(
+      `${DESTINATION_LABEL}(?:（[^）]*）|\\([^)]*\\))?${LABEL_SEPARATOR}([^\\n]+)`, "u"))?.[1];
+    pickup = pickup || inlinePickup;
+    destination = destination || inlineDestination;
+  }
+
+  const stopPickup = new RegExp(
+    `(?:${DESTINATION_LABEL}|人數|行李|特殊需求)(?:（[^）]*）|\\([^)]*\\))?${LABEL_SEPARATOR}`, "u");
+  const stopDestination = new RegExp(
+    `(?:${PICKUP_LABEL}|人數|行李|特殊需求)(?:（[^）]*）|\\([^)]*\\))?${LABEL_SEPARATOR}`, "u");
+  pickup = cleanFormPlace(pickup, stopPickup);
+  destination = cleanFormPlace(destination, stopDestination);
 
   const nonEmptyLines = lines.filter(Boolean);
   if (!pickup && !destination && nonEmptyLines.length === 2 && nonEmptyLines.every(isLikelyLocation)) {
     return { pickup: cleanPlace(nonEmptyLines[0]), destination: cleanPlace(nonEmptyLines[1]) };
   }
 
-  return {
-    pickup: cleanFormPlace(pickup, /(?:下車(?:地點|地址)?|目的地|人數|行李|特殊需求)(?:（[^）]*）|\([^)]*\))?\s*[：:]/u),
-    destination: cleanFormPlace(destination, /(?:人數|行李|特殊需求)(?:（[^）]*）|\([^)]*\))?\s*[：:]/u)
-  };
+  // 一邊有標籤、另一邊是未標籤的地址/地點行（例：「928屏東縣…36號\n下車 魚鮮生」）：
+  // 未標籤行補上缺的那一邊，不再整則解析失敗。
+  if (Boolean(pickup) !== Boolean(destination)) {
+    const unlabeled = nonEmptyLines.filter(line =>
+      !labeledLineValue(line, PICKUP_LABEL, "上") &&
+      !labeledLineValue(line, DESTINATION_LABEL, "下") &&
+      !/^(?:🔴\s*➡️\s*)?(?:人數|行李|特殊需求)(?:（[^）]*）|\([^)]*\))?\s*[：:]/u.test(line));
+    const candidate = unlabeled.find(line => isLikelyLocation(line));
+    if (candidate) {
+      if (!pickup) pickup = cleanPlace(candidate);
+      else destination = cleanPlace(candidate);
+    }
+  }
+
+  return { pickup, destination };
 }
 
 function extractRideFormDetails(value) {

@@ -7,7 +7,8 @@ import {
   isDonggangNightFareTime, isDonggangTownTrip
 } from "../src/fare.js";
 import { quoteFlex } from "../src/messages.js";
-import { parseRideRequest, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
+import { parseRideRequest, parseRideFormSubmission, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
+import { shouldEscalateByRule } from "../src/ai.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
@@ -31,7 +32,10 @@ function baseContext(extra = {}) {
     calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
-    parseReservationText, formatTaipeiScheduleLabel,
+    parseReservationText, formatTaipeiScheduleLabel, parseRideFormSubmission, shouldEscalateByRule,
+    isGeneralQuestionText: () => false, isReservationOnlyText: () => false,
+    replyPendingGeneralMessage: async () => {}, replyEscalationByRule: async () => {},
+    replyUnverifiedRideGuidance: async () => {},
     checkReservationTime: reservation => reservation?.scheduledAt
       ? { scheduledAt: reservation.scheduledAt, rideTime: formatTaipeiScheduleLabel(reservation.scheduledAt), isReservation: true }
       : { error: "請問要預約什麼時間？" },
