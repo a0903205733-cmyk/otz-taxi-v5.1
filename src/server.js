@@ -133,11 +133,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.7 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.8 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.5.7",
+    version: "5.5.8",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -1847,8 +1847,7 @@ async function handleMapsPickupDestination(event, incomingText) {
     passengers: parsedText.passengers || pending.seed?.passengers || null,
     rideTime: parsedText.rideTime || pending.seed?.rideTime || "",
     rideDetails: [pending.seed?.rideDetails,
-      pending.source === "address" ? "上車地點由客人提供地址"
-      : pending.source === "single-pickup" ? "上車地點由客人提供"
+      pending.source === "address" || pending.source === "single-pickup" ? ""
       : pending.source === "reservation-single-location" ? "預約地點由客人補齊確認"
       : "上車地點由 Google Maps 連結提供"].filter(Boolean).join("\n"),
     verifiedLocations: { pickup: pending.verified, destination: destinationVerified }
@@ -3778,6 +3777,8 @@ function sanitizeRideDetailsForDispatch(details) {
   const lines = String(details || "").split(/\r?\n/u)
     .map(line => line.replace(/[\u0000-\u001f\u007f]/gu, " ").replace(/\s+/gu, " ").trim())
     .filter(Boolean)
+    .filter(line => !/^來源車隊[：:]/u.test(line) && !/^(?:備註[：:])?上車地點由客人提供(?:地址)?$/u.test(line))
+    .filter((line, index, lines) => lines.indexOf(line) === index)
     .slice(0, 8)
     .map(line => line.slice(0, 120))
     .map(line => /^(?:【|訂單\s*[：:]|(?:OTZ|SYD|NTR)-\d+|01-\d+|\d+\/\d+\/\d+|上車地點|下車地點|\+\d+回)/u.test(line)
@@ -3790,19 +3791,12 @@ function formatDispatchOrderText(order, options = {}) {
     ? `預約時間:${formatTaipeiScheduleLabel(order.scheduled_at)}`
     : (order.ride_time ? `時間:${order.ride_time}` : "");
   const sourceLine = dispatchFleetHeader(order, options);
-  // NTR/SYD 等待/取消費無自動扣款：派單備註規則，供司機/真人客服收取依據。
-  const policyCfg = typeof currentFareSettings === "function"
-    ? currentFareSettings(null, order.fleet || "otz") : {};
-  const policyLine = Number(policyCfg.cancellation_fee || 0) > 0
-    ? `等待/取消規則:抵達免費等${policyCfg.waiting_free_minutes}分鐘，逾時${policyCfg.waiting_per_minute}元/分，逾${policyCfg.waiting_max_minutes}分鐘離開收取消費${policyCfg.cancellation_fee}元；預約取消需出發前${policyCfg.reservation_cancel_notice_minutes}分鐘告知`
-    : "";
   const intakeText = formatIntakeDispatch(order);
   if (intakeText) return normalizeLineText(`${sourceLine}\n${intakeText}`);
   return normalizeLineText([
     sourceLine,
     `訂單:${orderNo(order)}`,
     reservationLine,
-    policyLine,
     formatRideRequestTemplate({
       pickup: order.pickup,
       destination: order.destination,
@@ -4655,5 +4649,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.5.7 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.5.8 listening on ${port}`);
 });
