@@ -35,7 +35,7 @@ import {
 } from "./vehicle-surcharge.js";
 import {
   createOrder, listOrders, getOrder, updateOrder, updateOrderIfStatus, updateOrderIfUnpaid, updateOrderFareIfUnpaid, claimOrder,
-  listDrivers, createDriver, updateDriver,
+  listDrivers, createDriver, updateDriver, deleteAllDrivers, deletePendingOrders,
   getDriverByUsername, getDriverById,
   listVehicles, getVehicleById, createVehicle, updateVehicle,
   subscribeToFleetChanges, listSettings, updateSetting,
@@ -865,11 +865,11 @@ setInterval(() => {
     console.error("Driver missed-order sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.6 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.7 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.6.6",
+    version: "5.6.7",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -4230,6 +4230,55 @@ app.post("/api/admin/drivers", adminAuth, async (req, res) => {
       status: driver.status,
       is_active: driver.is_active
     });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+
+
+// v5.6.7：刪除全部未處理訂單（pending／尋車中，不可逆）。
+// 需 admin token＋確認文字；進行中/已完成/已取消保留；寫 audit log。
+app.delete("/api/admin/orders/pending", adminAuth, async (req, res) => {
+  try {
+    if (String(req.body?.confirm || "") !== "刪除全部未處理訂單") {
+      return res.status(400).json({ error: "請輸入確認文字「刪除全部未處理訂單」" });
+    }
+    const result = await deletePendingOrders();
+    await createAuditLog({
+      actor_type: "admin",
+      action: "order.delete_pending_all",
+      entity_type: "order",
+      entity_id: "pending",
+      details: result
+    });
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// v5.6.7：刪除全部司機帳號（不可逆）。需 admin token＋確認文字，
+// 訂單保留（assigned_driver_id 設 null），寫 audit log，回傳刪除筆數。
+app.delete("/api/admin/drivers/all", adminAuth, async (req, res) => {
+  try {
+    if (String(req.body?.confirm || "") !== "刪除全部司機帳號") {
+      return res.status(400).json({ error: "請輸入確認文字「刪除全部司機帳號」" });
+    }
+    const result = await deleteAllDrivers();
+    // 連續未接狀態一併清空，避免新帳號沿用舊計數。
+    await updateSetting(DRIVER_MISS_STATE_SETTING, {}).catch(() => {});
+    if (typeof cachedSettings === "object" && cachedSettings) {
+      cachedSettings = { ...cachedSettings, [DRIVER_MISS_STATE_SETTING]: {} };
+    }
+    await createAuditLog({
+      actor_type: "admin",
+      action: "driver.delete_all",
+      entity_type: "driver",
+      entity_id: "all",
+      details: result
+    });
+    res.json({ ok: true, ...result });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

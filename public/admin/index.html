@@ -60,6 +60,7 @@ details.panel>.details-body{padding:0 16px 16px}
 
 <section class="panel" id="ordersPanel">
   <h2>訂單（待處理／尋車中優先） <span class="badge alert" id="activeOrderCount">0</span></h2>
+  <div class="actions" style="margin-bottom:12px"><button class="red" onclick="deletePendingOrders()">刪除全部未處理訂單</button></div>
   <div id="activeOrders" class="orders"></div>
 </section>
 
@@ -71,6 +72,7 @@ details.panel>.details-body{padding:0 16px 16px}
 <section class="panel" id="driversPanel">
   <h2>司機狀態</h2>
   <label class="meta"><input id="showInactiveDrivers" type="checkbox" onchange="renderDrivers()"> 顯示已停用／封存司機</label>
+  <div class="actions"><button class="red" onclick="deleteAllDrivers()">刪除全部司機帳號</button></div>
   <div id="drivers" class="driver-list"></div>
 </section>
 
@@ -207,6 +209,28 @@ function renderVehicles(){
 async function toggleDriver(id){
   try{
     await api(`/api/admin/drivers/${id}/toggle`,{method:"POST"});
+    await refresh();
+  }catch(e){alert(e.message)}
+}
+
+async function deletePendingOrders(){
+  const confirmText=prompt("警告：將刪除全部未處理／尋車中訂單（進行中與已完成保留），此操作不可逆。\n請輸入「刪除全部未處理訂單」確認：");
+  if(confirmText===null) return;
+  if(confirmText.trim()!=="刪除全部未處理訂單"){alert("確認文字不正確，已取消");return}
+  try{
+    const r=await api("/api/admin/orders/pending",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:confirmText.trim()})});
+    alert(`已刪除 ${r.deleted_orders} 筆未處理訂單`);
+    await refresh();
+  }catch(e){alert(e.message)}
+}
+
+async function deleteAllDrivers(){
+  const confirmText=prompt("警告：將刪除全部司機帳號（訂單紀錄保留），此操作不可逆。\n請輸入「刪除全部司機帳號」確認：");
+  if(confirmText===null) return;
+  if(confirmText.trim()!=="刪除全部司機帳號"){alert("確認文字不正確，已取消");return}
+  try{
+    const r=await api("/api/admin/drivers/all",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:confirmText.trim()})});
+    alert(`已刪除 ${r.deleted_drivers} 個司機帳號，${r.orders_unassigned} 筆訂單解除司機關聯（訂單保留）`);
     await refresh();
   }catch(e){alert(e.message)}
 }

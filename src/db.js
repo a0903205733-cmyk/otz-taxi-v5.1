@@ -124,6 +124,37 @@ export async function updateDriver(id, values) {
 }
 
 
+// v5.6.7：刪除全部未處理訂單（status=pending／尋車中）。
+// 已接單進行中、已完成、已取消、awaiting_customer 報價待確認皆保留。
+export async function deletePendingOrders() {
+  const { data: deleted, error } = await db.from("orders")
+    .delete()
+    .eq("status", "pending")
+    .select("id");
+  if (error) throw error;
+  return { deleted_orders: (deleted || []).length };
+}
+
+// v5.6.7：刪除全部司機帳號。訂單紀錄保留：先把 orders.assigned_driver_id
+// 設 null（訂單本身、車資、上下車不動），再刪 drivers 全部列。
+// vehicles 為車隊資產不刪，drivers.vehicle_id 隨列刪除自動解除關聯。
+export async function deleteAllDrivers() {
+  const { data: unassigned, error: orderError } = await db.from("orders")
+    .update({ assigned_driver_id: null })
+    .not("assigned_driver_id", "is", null)
+    .select("id");
+  if (orderError) throw orderError;
+  const { data: deleted, error } = await db.from("drivers")
+    .delete()
+    .not("id", "is", null)
+    .select("id");
+  if (error) throw error;
+  return {
+    deleted_drivers: (deleted || []).length,
+    orders_unassigned: (unassigned || []).length
+  };
+}
+
 export async function getDriverByUsername(username) {
   // ilike pattern 跳脫：%/_ 不得當萬用字元匹配他人帳號（登入/註冊查重）。
   const pattern = String(username || "").replace(/[\\%_]/gu, "\\$&");
