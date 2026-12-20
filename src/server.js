@@ -41,6 +41,7 @@ const realtimeClients = new Set();
 const pickupEtaCache = new Map();
 const humanHandoffTimers = new Map();
 const dailyFareQuoteIntents = new Map();
+const fareQuoteFailureCounts = new Map();
 const pendingRideConfirmations = new Map();
 const pendingRideFormReplies = new Map();
 const pendingDispatchSearchPrompts = new Map();
@@ -72,11 +73,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.4.1 is running"));
+app.get("/", (_req, res) => res.send("OTZ V5.4.2 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.4.1",
+    version: "5.4.2",
     line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
@@ -335,6 +336,11 @@ async function handleText(event) {
     clearPendingRideConfirmation(event);
     return reply(event.replyToken, "已取消叫車。");
   }
+  if (rideConfirmation && isPriceQuestion(incomingText)) {
+    // 待確認時問價：回答預估車資，pending 狀態保留（並延長效期），不清除。
+    rideConfirmation.createdAt = Date.now();
+    return replyPendingPriceQuestion(event, rideConfirmation);
+  }
 
   if (/^[12]$/u.test(incomingText)) {
     console.log(`Ignored standalone confirmation choice without pending flow: ${incomingText}`);
@@ -351,10 +357,9 @@ async function handleText(event) {
   if (incomingText === "我想叫車" || incomingText === "我要叫車") {
     clearPendingRideConfirmation(event);
     rememberPendingRideFormReply(event, incomingText === "我要叫車");
-    const nickname = await getLineNickname(event);
     return reply(
       event.replyToken,
-      `${nickname}請提供您的上下車地點\n` +
+      "客人請提供您的上下車地點\n" +
         "🔴➡️ 上車地點（必填）：\n" +
         "🔴➡️ 下車地點（必填）：\n" +
         "🔴➡️ 人數 ：\n" +
@@ -385,14 +390,42 @@ async function handleText(event) {
     parsed = parseRideRequest(rideText);
   }
 
+  // 招呼/禮貌詞剝除後沒有地點：fare-intent 中給引導，一般狀態交 AI/歡迎訊息，
+  // 不再把「你好」當地點驗證失敗而沉默。單純「謝謝」等維持不回覆。
+  if (!parsed.pickup && !isPendingRideFormReply) {
+    if (isFareQuoteRequest || isPriceQuestion(incomingText)) {
+      rememberFareQuoteIntent(event);
+      return replyFareQuoteGuidance(event, incomingText);
+    }
+    if (/^(?:你好|您好|哈囉|哈嘍|早安|午安|晚安)[，,、:：\s。!！~～]*$/u.test(incomingText)) {
+      const greetingSettings = await listSettings();
+      const greetingCustomer = await upsertCustomerByLineId(event.source?.userId || null);
+      if (greetingCustomer?.customer_type === "blacklist") {
+        return reply(event.replyToken, "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。");
+      }
+      return replyAiOrWelcome(event, incomingText, greetingSettings);
+    }
+    return;
+  }
+
   // All input paths, including active fare/form flows, require verified places.
+  const formNoticePending = Boolean(
+    pendingRideForm?.allowLocationNotice && !pendingRideForm.locationNoticeSent
+  );
   const verified = await getVerifiedRideInput(parsed, event);
   if (!verified) {
     clearPendingRideConfirmation(event);
+    // fare-intent/問價時地點驗證不過不要沉默：引導客人補完整地點並保留 intent。
+    // 表單流程已送出地點澄清訊息時不重複回覆（replyToken 只能用一次）。
+    if (isFareQuoteRequest && !formNoticePending) {
+      return replyFareQuoteGuidance(event, incomingText, true);
+    }
     return;
   }
   parsed = verified;
-  if (isFareQuoteRequest && !parsed.destination) return;
+  if (isFareQuoteRequest && !parsed.destination) {
+    return replyFareQuoteGuidance(event, incomingText);
+  }
   if (isPendingRideFormReply) clearPendingRideFormReply(event);
 
   const settings = await listSettings();
@@ -416,38 +449,7 @@ async function handleText(event) {
   }
 
   if (!parsed.pickup) {
-    // AI 客服層：只接個人聊天且規則流程無法處理的訊息；無金鑰/失敗時回傳 null，照舊回歡迎訊息。
-    if (event.source?.type === "user" && typeof askAiCustomerService === "function") {
-      const history = typeof listRecentMessages === "function"
-        ? await listRecentMessages(event.source.userId, 10)
-        : [];
-      // 來訊已先記錄，history 最後一筆若就是本則訊息要去掉，避免重複送給 AI。
-      if (history.length && history[history.length - 1].direction === "in" &&
-          history[history.length - 1].content === incomingText) {
-        history.pop();
-      }
-      const ai = await askAiCustomerService({ text: incomingText, history });
-      if (ai) {
-        if (ai.escalate) {
-          try {
-            await startHumanHandoff(getLineSourceKey(event), "ai-escalate");
-          } catch (error) {
-            console.error("AI escalate human handoff failed:", error);
-          }
-        }
-        const aiReplyText = ai.escalate && !/真人|客服/u.test(ai.reply)
-          ? `${ai.reply}\n已轉真人客服，請稍等喔`
-          : ai.reply;
-        return reply(event.replyToken, aiReplyText, {
-          event, senderType: "ai", meta: { intent: ai.intent, escalate: ai.escalate }
-        });
-      }
-    }
-    return reply(
-      event.replyToken,
-      settings.line_welcome_message ||
-        "請輸入：上車地點到下車地點、時間、人數\n例如：明天早上8點，東港碼頭到左營高鐵，2位"
-    );
+    return replyAiOrWelcome(event, incomingText, settings);
   }
 
   if (!isFareQuoteRequest) {
@@ -459,11 +461,13 @@ async function handleText(event) {
       );
     }
 
+    const estimate = parsed.destination ? await estimateRideFare(parsed, settings) : null;
+    if (estimate) parsed = { ...parsed, ...estimate };
     rememberPendingRideConfirmation(event, parsed);
     return reply(
       event.replyToken,
       "偵測到叫車地址：\n" +
-        `${formatRideRequestTemplate({ pickup: parsed.pickup, destination: parsed.destination || "尚未提供" })}\n` +
+        `${formatCustomerRideSummary(parsed)}\n` +
         "是否要叫車？\n" +
         "要叫車請輸入\"1\"\n" +
         "不要叫車請輸入\"2\""
@@ -477,7 +481,12 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
   const directIntake = options.intake === true && isIntakeGroup(event) && !isFareQuoteRequest;
   if (!directIntake) parsed = await getVerifiedRideInput(parsed, event);
   if (directIntake && !String(parsed?.pickup || "").trim()) return;
-  if (!parsed || (isFareQuoteRequest && !parsed.destination)) return;
+  if (!parsed || (isFareQuoteRequest && !parsed.destination)) {
+    if (isFareQuoteRequest) {
+      return replyFareQuoteGuidance(event, event.message?.text || "", !parsed);
+    }
+    return;
+  }
   try {
     const schedule = classifyRideSchedule(parsed.rideTime);
     const hasDestination = Boolean(parsed.destination);
@@ -544,7 +553,7 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       return reply(
         event.replyToken,
         `✅ 已建立叫車單\n訂單：${orderNo(order.id)}\n` +
-          `${formatRideRequestTemplate({ pickup: parsed.pickup, destination, rideDetails: parsed.rideDetails })}\n` +
+          `${formatCustomerRideSummary({ pickup: parsed.pickup, destination, rideDetails: parsed.rideDetails, estimatedFare: hasDestination ? fare.estimatedFare : null })}\n` +
           getRideSearchNotice()
       );
     }
@@ -616,7 +625,12 @@ function isFareQuoteKeyword(text) {
 
 function isFareQuoteInlineRequest(text) {
   const input = String(text || "").trim();
-  return /^(?:試算車資|我(?:想|想要|要)試算車資)(?:[，,、:：\s]|$)/u.test(input) || stripRouteFareQuestion(input) !== input;
+  if (/^(?:試算車資|我(?:想|想要|要)試算車資)(?:[，,、:：\s]|$)/u.test(input)) return true;
+  // 一般狀態直接傳「A到B多少錢」也要報價：路線＋句尾價格詢問詞。
+  // 只認句尾，避免「西勢車站到多少錢餐廳」這類地名被誤判成問價；
+  // 禮貌詞剝除（請問/謝謝）本身不構成問價。
+  if (!/(?:到|至|前往|→|➡|->)/u.test(input)) return false;
+  return /(?:多少錢|多少元|幾多錢|幾錢|車資|費用|價格|價錢|收費|怎麼算|如何算|怎麼計費|如何計費|要多少|收多少|多少)[呢嗎啊]?\s*[?？。!！]*[，,\s]*(?:謝謝(?:你|您)?)?[。!！~～\s]*$/u.test(input);
 }
 
 function rememberFareQuoteIntent(event) {
@@ -631,7 +645,88 @@ function rememberFareQuoteIntent(event) {
 
 function clearFareQuoteIntent(event) {
   const key = getDailyFareQuoteIntentKey(event);
-  if (key) dailyFareQuoteIntents.delete(key);
+  if (key) {
+    dailyFareQuoteIntents.delete(key);
+    fareQuoteFailureCounts.delete(key);
+  }
+}
+
+function noteFareQuoteFailure(event) {
+  const key = getDailyFareQuoteIntentKey(event);
+  if (!key) return 1;
+  const failures = (fareQuoteFailureCounts.get(key) || 0) + 1;
+  fareQuoteFailureCounts.set(key, failures);
+  return failures;
+}
+
+function resetFareQuoteFailures(event) {
+  const key = getDailyFareQuoteIntentKey(event);
+  if (key) fareQuoteFailureCounts.delete(key);
+}
+
+// AI 客服層：只接個人聊天；無金鑰/失敗時回傳 false，呼叫端照舊回歡迎/引導文字。
+async function replyAiCustomerService(event, incomingText) {
+  if (event.source?.type !== "user" || typeof askAiCustomerService !== "function") return false;
+  const history = typeof listRecentMessages === "function"
+    ? await listRecentMessages(event.source.userId, 10)
+    : [];
+  // 來訊已先記錄，history 最後一筆若就是本則訊息要去掉，避免重複送給 AI。
+  if (history.length && history[history.length - 1].direction === "in" &&
+      history[history.length - 1].content === incomingText) {
+    history.pop();
+  }
+  const ai = await askAiCustomerService({ text: incomingText, history });
+  if (!ai) return false;
+  if (ai.escalate) {
+    try {
+      await startHumanHandoff(getLineSourceKey(event), "ai-escalate");
+    } catch (error) {
+      console.error("AI escalate human handoff failed:", error);
+    }
+  }
+  const aiReplyText = ai.escalate && !/真人|客服/u.test(ai.reply)
+    ? `${ai.reply}\n已轉真人客服，請稍等喔`
+    : ai.reply;
+  await reply(event.replyToken, aiReplyText, {
+    event, senderType: "ai", meta: { intent: ai.intent, escalate: ai.escalate }
+  });
+  return true;
+}
+
+async function replyAiOrWelcome(event, incomingText, settings) {
+  if (await replyAiCustomerService(event, incomingText)) return;
+  return reply(
+    event.replyToken,
+    settings?.line_welcome_message ||
+      "請輸入：上車地點到下車地點、時間、人數\n例如：明天早上8點，東港碼頭到左營高鐵，2位"
+  );
+}
+
+// fare-intent 下解析不出地點或地點驗證不過：不要沉默，引導客人補地點並保留 intent。
+// 連續失敗第 3 次起改走 AI 客服層；AI 未啟用/無回覆則轉人工提示，避免客人卡死。
+async function replyFareQuoteGuidance(event, incomingText, unverified = false) {
+  rememberFareQuoteIntent(event);
+  const failures = noteFareQuoteFailure(event);
+  if (failures >= 3) {
+    resetFareQuoteFailures(event);
+    if (await replyAiCustomerService(event, incomingText)) return;
+    try {
+      await startHumanHandoff(getLineSourceKey(event), "fare-quote-unresolved");
+    } catch (error) {
+      console.error("Fare quote human handoff failed:", error);
+    }
+    return reply(
+      event.replyToken,
+      "不好意思，我還無法確認您的上下車地點，已轉真人客服協助，請稍等喔。\n" +
+        "也可以直接提供完整地點，例如「東港鎮海宮到左營高鐵站」，我馬上幫您試算車資。"
+    );
+  }
+  return reply(
+    event.replyToken,
+    unverified
+      ? "目前無法確認地點，請提供更完整的上下車地點，例如「東港鎮海宮到左營高鐵站」，我幫您試算車資。"
+      : "請提供上下車地點，例如「東港到左營高鐵」，我幫您試算車資。"
+  );
 }
 
 function hasFareQuoteIntentToday(event) {
@@ -2165,7 +2260,7 @@ function logIncomingMessage(event) {
   });
 }
 
-function logOutgoingMessages({ to = null, event = null, messages = [], senderType = "bot", orderId = null, meta = {} } = {}) {
+async function logOutgoingMessages({ to = null, event = null, messages = [], senderType = "bot", orderId = null, meta = {} } = {}) {
   const contextEvent = event || lineEventContext.getStore() || null;
   const info = contextEvent
     ? getEventSourceInfo(contextEvent)
@@ -2177,7 +2272,7 @@ function logOutgoingMessages({ to = null, event = null, messages = [], senderTyp
       };
   if (to && !contextEvent) info.source_id = to;
   for (const message of messages) {
-    void logMessage({
+    await logMessage({
       ...info,
       direction: "out",
       sender_type: senderType,
@@ -2191,7 +2286,7 @@ function logOutgoingMessages({ to = null, event = null, messages = [], senderTyp
 
 async function pushLineMessage(to, messages, options = {}) {
   const result = await line.pushMessage({ to, messages });
-  logOutgoingMessages({ to, messages, ...options });
+  await logOutgoingMessages({ to, messages, ...options });
   return result;
 }
 
@@ -2255,7 +2350,7 @@ async function replyMessages(replyToken, messages, options = {}) {
   for (const account of getReplyLineAccounts()) {
     try {
       await account.client.replyMessage({ replyToken, messages });
-      logOutgoingMessages({ messages, ...options });
+      await logOutgoingMessages({ messages, ...options });
       return;
     } catch (error) {
       const details = getLinePushErrorDetails(error);
@@ -2671,6 +2766,73 @@ function isRideDetectionDisabledSource(event) {
   return getRideDetectionDisabledSourceIds().includes(sourceId);
 }
 
+// 客人端叫車摘要：絕不包含 60/20/2 等計費參數（那是派單群組格式）。
+function formatCustomerRideSummary(values) {
+  const fareLine = Number.isFinite(values.estimatedFare) && values.estimatedFare > 0
+    ? `預估車資：約 ${values.estimatedFare} 元`
+    : "車資依里程試算，確認後提供";
+  return [
+    `上車地點:${values.pickup || ""}`,
+    `下車地點:${values.destination || "尚未提供"}`,
+    fareLine,
+    values.rideDetails || ""
+  ].filter(Boolean).join("\n");
+}
+
+function isPriceQuestion(text) {
+  const input = String(text || "").trim();
+  if (!input || input.length > 30) return false;
+  return /(?:多少錢|幾多錢|幾錢|車資|費用|價格|價錢|收費|要多少|多少元)/u.test(input);
+}
+
+// 用既有路線/計費邏輯估價；算不出來回 null，呼叫端改用不含參數的說明文字。
+async function estimateRideFare(parsed, settings) {
+  if (!parsed?.pickup || !parsed?.destination) return null;
+  try {
+    const route = await getRoute(
+      parsed.pickup,
+      parsed.destination,
+      process.env.GOOGLE_MAPS_API_KEY,
+      settings
+    );
+    const toll = Number(settings?.default_toll ?? process.env.DEFAULT_TOLL ?? 0);
+    const fare = isDonggangTownTrip(parsed.pickup, parsed.destination, route) && isDonggangNightFareTime()
+      ? calculateDonggangTownFare()
+      : calculateFare(route.distanceKm, route.durationMin, toll, settings);
+    return {
+      estimatedFare: fare.estimatedFare,
+      distanceKm: Number(route.distanceKm.toFixed(2)),
+      durationMin: Number(route.durationMin.toFixed(2))
+    };
+  } catch (error) {
+    console.error("Estimate ride fare failed:", error?.message || error);
+    return null;
+  }
+}
+
+async function replyPendingPriceQuestion(event, rideConfirmation) {
+  const parsed = rideConfirmation.parsed || {};
+  let estimatedFare = Number.isFinite(parsed.estimatedFare) ? parsed.estimatedFare : null;
+  if (estimatedFare === null && parsed.destination) {
+    const settings = await listSettings();
+    const estimate = await estimateRideFare(parsed, settings);
+    if (estimate) {
+      estimatedFare = estimate.estimatedFare;
+      rideConfirmation.parsed = { ...parsed, ...estimate };
+    }
+  }
+  const fareText = estimatedFare !== null
+    ? `這趟預估車資約 ${estimatedFare} 元（依里程試算，實際以跳表為主）。`
+    : "車資以起步價加里程計費，確認叫車後會提供試算金額。";
+  return reply(
+    event.replyToken,
+    `${fareText}\n` +
+      `上車地點:${parsed.pickup || ""}\n` +
+      `下車地點:${parsed.destination || "尚未提供"}\n` +
+      "要叫車請輸入\"1\"，不要叫車請輸入\"2\""
+  );
+}
+
 function formatRideRequestTemplate(values) {
   return [
     "60/20/2",
@@ -2813,5 +2975,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.4.1 listening on ${port}`);
+  console.log(`OTZ V5.4.2 listening on ${port}`);
 });

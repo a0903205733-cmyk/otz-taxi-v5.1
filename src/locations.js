@@ -67,7 +67,15 @@ const LANDMARK_ALIASES = [
   ...[["枋寮", "枋寮鄉"], ["林邊", "林邊鄉"], ["屏東", "屏東市"], ["潮州", "潮州鎮"]].map(([name, district]) => ({
     name: `${name}車站`, city: "屏東縣", district, types: ["train_station", "transit_station"],
     names: [`${name}火車站`, `${name}車站`, `${name}站`, `台鐵${name}車站`, `台鐵${name}站`]
-  }))
+  })),
+  // 客人常用裸鄉鎮名問價（例：東港到左營高鐵多少錢）；以鄉鎮 locality 驗證，
+  // 否則「東港」與「東港鎮」名稱相似度不足會被擋下而無回覆。
+  ...[["東港", "東港鎮"], ["潮州", "潮州鎮"], ["林邊", "林邊鄉"], ["佳冬", "佳冬鄉"], ["枋寮", "枋寮鄉"]]
+    .map(([name, district]) => ({
+      name: "", city: "屏東縣", district,
+      types: ["locality", "administrative_area_level_3"],
+      names: [name, district], resultNames: [district]
+    }))
 ];
 
 function unverified(reason, allowAreaRetry = false) {

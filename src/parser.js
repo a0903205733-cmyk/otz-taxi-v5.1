@@ -1,9 +1,26 @@
 const CHINESE_DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 
 export function stripRouteFareQuestion(value) {
-  const text = String(value || "").trim();
+  let text = String(value || "").trim();
+  // 禮貌詞先剝除，避免「請問東港到左營高鐵多少錢」把「請問東港」當上車地點、
+  // 「你好」被當成地點。只剝句首招呼/請問與句尾謝謝，不動地名中間的字。
+  // 多行表單不剝禮貌詞：避免「下車地點：謝謝」被剝成空值而誤判為有效表單。
+  if (!/\n/u.test(text)) {
+    let previous;
+    do {
+      previous = text;
+      text = text
+        .replace(/^(?:你好|您好|哈囉|哈嘍|早安|午安|晚安|請問|不好意思|麻煩(?:你|您)?)[，,、:：\s]*/u, "")
+        .replace(/[，,\s]*(?:謝謝(?:你|您)?|感謝(?:你|您)?|拜託了?)[。!！~～\s]*$/u, "")
+        .trim();
+    } while (text !== previous);
+  }
   if (!/(?:到|至|前往|→|➡|->|下車地點)/u.test(text)) return text;
-  return text.replace(/[，,\s]*(?:(?:車資|費用|價格)(?:大約|大概)?(?:是|要)?|(?:大約|大概)?要)?多少(?:錢|元)?[呢嗎啊]?\s*[?？。!！]*$/u, "").trim();
+  // 價格詢問詞尾：多少錢/幾多錢/車資/費用/價格/價錢/收費/怎麼算等，
+  // 只剝句尾，避免誤傷「多少錢餐廳」這類地名。
+  return text
+    .replace(/[，,\s]*(?:(?:車資|費用|價格|價錢|收費)(?:大約|大概)?(?:是|要|會)?(?:多少(?:錢|元)?|幾多錢|幾錢|怎麼算|如何算|怎麼計費|如何計費)?|(?:大約|大概)?(?:要|收)?(?:多少錢|多少元|幾多錢|幾錢|要多少|收多少|怎麼算|如何算|怎麼計費|如何計費|多少))[呢嗎啊]?\s*[?？。!！]*$/u, "")
+    .trim();
 }
 
 export function parseRideRequest(text) {
@@ -130,15 +147,6 @@ export function isGroupRideRequest(text, parsed) {
 
 export function hasRideIntent(text) {
   return /我要叫車|幫我叫車|叫車|要\s*[一二兩三四五六七八九十\d]+\s*台車|需要\s*[一二兩三四五六七八九十\d]*\s*台車/u.test(String(text || ""));
-}
-
-// General chat is not a place candidate, even while a ride is in progress.
-export function isConversationalRideNoise(value) {
-  const text = String(value || "").normalize("NFKC").replace(/\s+/gu, "").replace(/[，,。.!！?？]+$/gu, "");
-  if (!text) return true;
-  if (/^(?:沒關係|沒事|好的?|好喔|好哦|收到|謝謝|感謝|嗯|了解|知道了|不用了|有嗎|有車嗎|現在有車嗎|請問有車嗎|多久|要等多久|幾分鐘|多少錢|車資多少|請問多少錢|多少元|👌|👍)$/u.test(text)) return true;
-  // Time-only follow-ups must not be sent to geocoding as addresses.
-  return /^(?:一樣|那就|所以|請問)?(?:今天|明天|上午|下午|晚上)?\d{1,2}(?::\d{2}|點(?:半|\d{1,2}分?)?)(?:左右|前後)?(?:對嗎|嗎|對吧|可以嗎|見|出發)?$/u.test(text);
 }
 
 export function isPlaceholderPlace(value) {

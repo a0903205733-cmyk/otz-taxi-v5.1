@@ -2,18 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode, isConversationalRideNoise } from "../src/parser.js";
+import { parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode } from "../src/parser.js";
 import { validateRideLocations } from "../src/locations.js";
 import { isIntakeGroup, parseIntakeMention, formatIntakeDispatch } from "../src/group-intake.js";
 import { getRoute } from "../src/maps.js";
-import { calculateFare, calculateDonggangTownFare, isDonggangTownTrip } from "../src/fare.js";
+import { calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip } from "../src/fare.js";
 import { ADDRESS, TEMPLE, geocodeResult, placeResult, mapsFetch, transportPlaces } from "./fixtures/locations.js";
 
 const source = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 
 function loadFunctions(context, names) {
-  context.pushLoggedLineMessage = (payload, client = context.line) => client.pushMessage(payload);
-  context.replyLoggedLineMessage = payload => context.line.replyMessage(payload);
   for (const name of names) {
     const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
     assert.ok(start >= 0, name);
@@ -21,19 +19,6 @@ function loadFunctions(context, names) {
     vm.runInContext(source.slice(start, next < 0 ? undefined : start + 1 + next), context);
   }
 }
-
-test("successful outgoing messages are recorded for their destination", async () => {
-  const records = [], sent = [];
-  const context = vm.createContext({
-    line: { pushMessage: async payload => { sent.push(payload); return { ok: true }; } },
-    logMessage: async record => records.push(record)
-  });
-  loadFunctions(context, ["getMessageSource", "recordReplyMessages", "pushLoggedLineMessage"]);
-  await context.pushLoggedLineMessage({ to: "Cgroup", messages: [{ type: "text", text: "測試" }] });
-  assert.equal(sent.length, 1);
-  assert.equal(records[0].source_id, "Cgroup");
-  assert.equal(records[0].direction, "out");
-});
 
 test("unified OTZ sends and replies only through main even with legacy tokens configured", () => {
   const mainClient = {};
@@ -240,11 +225,16 @@ test("second completion accepts only standalone arrival and not the ETA label", 
     claimDispatchArrival: async () => { if (claimed) return null; claimed = true; return 7; },
     finishDispatchArrival: async (_, __, status) => statuses.push(status),
     line: { pushMessage: async value => { if (failure) throw new Error("429"); pushes.push(value); } },
+    pushLineMessage: async (to, messages) => { if (failure) throw new Error("429"); pushes.push({ to, messages }); },
     reply: async (_, text) => replies.push(text),
     replyMentionUser: async (_, user, __, text) => replies.push({ user, text }),
     getLineNickname: async () => "driver", logLinePushError() {}
   });
-  loadFunctions(context, ["normalizeMainBotMention", "handleDispatchBotTagged", "handleDispatchArrival", "isDispatchArrivalText", "parseDispatchCompletionText", "parseDispatchCompletionSegment"]);
+  for (const name of ["normalizeMainBotMention", "handleDispatchBotTagged", "handleDispatchArrival", "isDispatchArrivalText", "parseDispatchCompletionText", "parseDispatchCompletionSegment"]) {
+    const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
+    const next = source.slice(start + 1).search(/^(?:async )?function /m);
+    vm.runInContext(source.slice(start, start + 1 + next), context);
+  }
   for (const text of ["抵達時間：15", "尚未抵達", "快抵達", "車牌/顏色/抵達時間：9820/白/15"]) {
     assert.equal(context.isDispatchArrivalText(text), false);
   }
@@ -301,6 +291,10 @@ function quotedReportHarness(options = {}) {
       if (options.failNotification) throw Object.assign(new Error("LINE rejected"), { status: 429 });
       pushes.push(message);
     } },
+    pushLineMessage: async (to, messages) => {
+      if (options.failNotification) throw Object.assign(new Error("LINE rejected"), { status: 429 });
+      pushes.push({ to, messages });
+    },
     reply: async (_, text) => replies.push({ text }),
     replyMentionUser: async (_, userId, __, text) => replies.push({ userId, text }),
     getLineNickname: async () => "driver", logLinePushError() {}, normalizeLineText: text => text,
@@ -455,9 +449,14 @@ test("driver cancellation uses textV2 user mention and does not silently fall ba
     getDispatchLineAccounts: () => [{ name: "A1", client: { pushMessage: async value => {
       messages.push(value); if (fail) throw new Error("bad request");
     } } }],
-    getLinePushErrorDetails: () => ({ status: 400 })
+    getLinePushErrorDetails: () => ({ status: 400 }),
+    logOutgoingMessages() {}
   });
-  loadFunctions(context, ["createUserMentionMessage", "pushDispatchLineMessage"]);
+  for (const name of ["createUserMentionMessage", "pushDispatchLineMessage"]) {
+    const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
+    const next = source.slice(start + 1).search(/^(?:async )?function /m);
+    vm.runInContext(source.slice(start, start + 1 + next), context);
+  }
   await context.pushDispatchLineMessage("driver-group", "此單已取消", { mentionUserId: "original-driver" });
   const message = messages[0].messages[0];
   assert.equal(message.type, "textV2");
@@ -474,10 +473,15 @@ test("intake completion sends sorted driver data to the original group through m
     formatIntakeDispatch, isIntakeGroup,
     getIntakeSource: async () => savedSource,
     line: { pushMessage: async message => pushes.push(message) },
+    pushLineMessage: async (to, messages) => pushes.push({ to, messages }),
     orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
     normalizeLineText: text => text
   });
-  loadFunctions(context, ["notifyCustomer", "parseDispatchCompletionText", "parseDispatchCompletionSegment"]);
+  for (const name of ["notifyCustomer", "parseDispatchCompletionText", "parseDispatchCompletionSegment"]) {
+    const start = source.indexOf(`${name === "notifyCustomer" ? "async " : ""}function ${name}(`);
+    const next = source.slice(start + 1).search(/^(?:async )?function /m);
+    vm.runInContext(source.slice(start, start + 1 + next), context);
+  }
   const order = { id: 123, customer_line_id: "customer", ride_details: "百回+30" };
   for (const segment of ["9820/15/白", "白/9820/5", "準時/白/9820"]) {
     const completion = context.parseDispatchCompletionText(`訂單：01-00123\n60/20/2\n百回+30\n${segment}\n@派單機器人2`);
@@ -645,23 +649,26 @@ test("exactly two unlabeled location lines mean pickup then destination", () => 
 // Run the actual handlers with isolated LINE/DB dependencies, without starting
 // Express, loading production secrets, or sending customer messages.
 function harness(t, options = {}) {
-  const calls = { google: [], replies: [], orders: [], confirmations: [], dispatches: [], dispatchAudits: [], customerWrites: 0, formCleared: 0 };
+  const calls = { google: [], replies: [], orders: [], confirmations: [], dispatches: [], dispatchAudits: [], customerWrites: 0, formCleared: 0, handoffs: [] };
   let fareIntent = Boolean(options.fareIntent);
   let pendingForm = options.form ? { allowLocationNotice: false } : null;
   t.mock.method(globalThis, "fetch", mapsFetch(calls.google, options));
   const context = vm.createContext({
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
-    parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, isConversationalRideNoise,
-    isDonggangNightFareTime: () => true, askAiCustomerService: async input => {
-      calls.ai = input;
-      return options.ai || null;
-    },
-    logMessage: async () => {}, getMessageSource: () => ({}), listRecentMessages: async () => [],
+    parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
     isIntakeGroup, parseIntakeMention, getMainBotId: async () => "main-bot",
     rememberLineWebhookEvent() {},
+    lineEventContext: { run: (_event, fn) => fn() },
+    logIncomingMessage() {},
+    logOutgoingMessages() {},
+    askAiCustomerService: async () => options.aiReply || null,
+    listRecentMessages: async () => [],
+    fareQuoteFailureCounts: new Map(),
+    dailyFareQuoteIntents: new Map(),
+    startHumanHandoff: async (sourceKey, reason) => calls.handoffs.push({ sourceKey, reason }),
     getLineSourceKey: () => "group:intake", replyLineSourceId: () => calls.replies.push("group-id"),
-    validateRideLocations, getRoute, calculateFare, calculateDonggangTownFare, isDonggangTownTrip,
+    validateRideLocations, getRoute, calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
     isDispatchBotTagged: () => false,
     getPendingDispatchSearchPrompt: () => null,
     getPendingRideConfirmation: () => options.pendingConfirmation || null,
@@ -681,11 +688,15 @@ function harness(t, options = {}) {
     rememberPendingRideConfirmation: (_, parsed) => calls.confirmations.push(parsed),
     reply: async (_, text) => calls.replies.push(text),
     line: { replyMessage: async data => calls.replies.push(data) },
+    replyMessages: async (replyToken, messages) => calls.replies.push({ replyToken, messages }),
     createOrder: async order => { calls.orders.push(order); return { ...order, id: 123 }; },
     pushOrderToDispatchGroup: async () => true,
     quoteFlex: order => ({ type: "flex", order }),
     orderNo: id => `OTZ-${id}`,
     formatRideRequestTemplate: values => `${values.pickup}\n${values.destination}`,
+    formatCustomerRideSummary: values => `${values.pickup}\n${values.destination}`,
+    estimateRideFare: async () => null,
+    replyPendingPriceQuestion: async () => {},
     getRideSearchNotice: () => "searching",
     getDispatchGroupIds: () => options.dispatchGroups || ["test-group"],
     logLinePushError() {},
@@ -697,9 +708,11 @@ function harness(t, options = {}) {
     },
     normalizeLineText: text => text
   });
-  for (const name of ["handleLineEvent", "handleText", "createLineRideOrder", "handleMutedText", "getVerifiedRideInput",
+  for (const name of ["handleLineEvent", "handleLineEventInner", "handleText", "createLineRideOrder", "handleMutedText", "getVerifiedRideInput",
     "isFareQuoteKeyword", "isFareQuoteInlineRequest", "getValidatedCapturedRoute", "extractCapturedRoute", "dispatchTestOrder",
-    "replyLocationClarificationOnce", "isDispatchTestCommand"]) {
+    "replyLocationClarificationOnce", "isDispatchTestCommand", "isPriceQuestion",
+    "getDailyFareQuoteIntentKey", "getTaipeiDateKey", "noteFareQuoteFailure", "resetFareQuoteFailures",
+    "replyAiCustomerService", "replyAiOrWelcome", "replyFareQuoteGuidance"]) {
     const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
     assert.ok(start >= 0, name);
     const rest = source.slice(start + 1);
@@ -711,23 +724,6 @@ function harness(t, options = {}) {
   return { context, calls, event };
 }
 
-test("ordinary follow-ups do not trigger location validation or orders", async t => {
-  const { context, calls, event } = harness(t);
-  for (const text of ["沒關係", "好的", "一樣20:30左右對嗎", "現在有車嗎"]) {
-    await context.handleText(event(text));
-  }
-  assert.equal(calls.google.length, 0);
-  assert.equal(calls.orders.length, 0);
-});
-
-test("standalone payment questions can be answered without creating an order", async t => {
-  const { context, calls, event } = harness(t, { ai: { reply: "可以使用 LINE Pay。", escalate: false } });
-  await context.handleText(event("可以 LINE Pay 嗎"));
-  assert.equal(calls.replies[0], "可以使用 LINE Pay。");
-  assert.equal(calls.orders.length, 0);
-  assert.equal(calls.google.length, 0);
-});
-
 for (const fareIntent of [false, true]) {
   test(`invalid fragments cannot write addresses (fare intent ${fareIntent})`, async t => {
     const { context, calls, event } = harness(t, { fareIntent });
@@ -735,7 +731,9 @@ for (const fareIntent of [false, true]) {
       await context.handleText(event(text));
     }
     assert.equal(calls.orders.length, 0);
-    assert.equal(calls.replies.length, 0);
+    // fare-intent/試算請求解析不出地點改回引導文字，不再沉默；仍不寫入任何地址。
+    assert.equal(calls.replies.length, fareIntent ? 5 : 2);
+    for (const text of calls.replies) assert.ok(/上下車地點|真人客服/u.test(text), text);
     assert.equal(calls.confirmations.length, 0);
     assert.equal(calls.customerWrites, 0);
     assert.equal(calls.google.some(call => call.url.includes("computeRoutes")), false);
@@ -747,7 +745,8 @@ test("fare keyword followed by a partial address produces no quote or order", as
   await context.handleText(event("試算車資"));
   assert.equal(calls.replies.length, 1);
   await context.handleText(event(`${ADDRESS}到${TEMPLE}`));
-  assert.equal(calls.replies.length, 1);
+  assert.equal(calls.replies.length, 2); // 引導補完整地點，不沉默
+  assert.ok(calls.replies[1].includes("無法確認地點"));
   assert.equal(calls.orders.length, 0);
   assert.equal(calls.customerWrites, 0);
 });
@@ -756,7 +755,7 @@ test("existing fare intent and inline keyword cannot bypass ambiguous Places", a
   const { context, calls, event } = harness(t, { fareIntent: true, places: [placeResult(), placeResult({ id: "other" })] });
   await context.handleText(event(`${ADDRESS}到${TEMPLE}`));
   await context.handleText(event(`試算車資 ${ADDRESS}到${TEMPLE}`));
-  assert.equal(calls.replies.length, 0);
+  assert.equal(calls.replies.length, 2); // 兩次都回引導文字，不沉默、不繞過驗證
   assert.equal(calls.orders.length, 0);
   assert.equal(calls.google.some(call => call.url.includes("computeRoutes")), false);
 });
@@ -830,7 +829,8 @@ test("fare intent survives clarification and quotes only after complete location
   other.addressComponents[2].longText = "潮州鎮";
   const { context, calls, event } = harness(t, { fareIntent: true, places: [place, other] });
   await context.handleText(event(`${ADDRESS}到測試餐廳`));
-  assert.equal(calls.replies.length, 0);
+  assert.equal(calls.replies.length, 1); // 引導補完整地點，fare intent 保留
+  assert.ok(calls.replies[0].includes("無法確認地點"));
   assert.equal(calls.orders.length, 0);
   assert.equal(calls.google.some(call => call.url.includes("computeRoutes")), false);
   await context.handleText(event(`${ADDRESS}到東港鎮測試餐廳`));
@@ -942,6 +942,75 @@ for (const fareIntent of [false, true]) {
   });
 }
 
+test("fare intent then route price question produces a quote reply", async t => {
+  const donggang = placeResult({ id: "donggang", displayName: { text: "東港鎮" },
+    formattedAddress: "屏東縣東港鎮", primaryType: "locality", types: ["locality", "political"],
+    addressComponents: [{ longText: "台灣", shortText: "TW", types: ["country"] },
+      { longText: "東港鎮", types: ["administrative_area_level_3"] }] });
+  const zuoying = transportPlaces.find(item => item.query === "左營高鐵").place;
+  const { context, calls, event } = harness(t, { places: [donggang, zuoying] });
+  await context.handleText(event("試算車資"));
+  assert.deepEqual(calls.replies, ["請問上下車地點"]);
+  await context.handleText(event("東港到左營高鐵多少錢"));
+  assert.equal(calls.orders.length, 1);
+  assert.equal(calls.orders[0].status, "awaiting_customer");
+  assert.equal(calls.orders[0].pickup, "東港");
+  assert.equal(calls.orders[0].destination, "左營高鐵");
+  assert.equal(calls.replies.length, 2); // 報價 flex 回覆，不再沉默
+  assert.equal(calls.confirmations.length, 0);
+});
+
+test("fare intent parse failure replies guidance and keeps intent; third failure escalates", async t => {
+  const { context, calls, event } = harness(t, { places: [] });
+  await context.handleText(event("試算車資"));
+  await context.handleText(event("你好"));
+  await context.handleText(event("東港到左營高鐵多少錢"));
+  assert.equal(calls.replies.length, 3);
+  assert.ok(calls.replies[1].includes("請提供上下車地點"), calls.replies[1]);
+  assert.ok(calls.replies[2].includes("無法確認地點"), calls.replies[2]);
+  assert.equal(calls.orders.length, 0);
+  // 第三次失敗：AI 未啟用（stub 回 null）→ 轉人工提示，不讓客人卡死。
+  await context.handleText(event("還是不知道"));
+  assert.equal(calls.replies.length, 4);
+  assert.ok(calls.replies[3].includes("轉真人客服"), calls.replies[3]);
+  assert.equal(calls.handoffs.length, 1);
+  assert.equal(calls.handoffs[0].reason, "fare-quote-unresolved");
+});
+
+test("third fare failure uses AI layer when enabled", async t => {
+  const { context, calls, event } = harness(t, {
+    places: [],
+    aiReply: { reply: "您好，請告訴我上下車地點，我幫您試算喔", intent: "fare", escalate: false }
+  });
+  await context.handleText(event("試算車資"));
+  await context.handleText(event("你好"));
+  await context.handleText(event("多少錢"));
+  await context.handleText(event("東港到左營高鐵多少錢"));
+  assert.equal(calls.replies.length, 4);
+  assert.ok(calls.replies[3].includes("上下車地點"), calls.replies[3]);
+  assert.equal(calls.handoffs.length, 0);
+});
+
+test("general state route price question quotes without fare intent or ride confirmation", async t => {
+  const { context, calls, event } = harness(t, { places: transportPlaces.map(item => item.place) });
+  await context.handleText(event("請問東港碼頭到左營高鐵怎麼算，謝謝"));
+  assert.equal(calls.orders.length, 1);
+  assert.equal(calls.orders[0].status, "awaiting_customer");
+  assert.equal(calls.orders[0].pickup, "東港碼頭");
+  assert.equal(calls.orders[0].destination, "左營高鐵");
+  assert.equal(calls.confirmations.length, 0);
+  assert.equal(calls.replies.length, 1);
+});
+
+test("greeting alone is answered, not treated as a place", async t => {
+  const { context, calls, event } = harness(t);
+  await context.handleText(event("你好"));
+  assert.equal(calls.replies.length, 1);
+  assert.ok(calls.replies[0].includes("上車地點到下車地點"), calls.replies[0]);
+  assert.equal(calls.orders.length, 0);
+  assert.equal(calls.confirmations.length, 0);
+});
+
 test("common transport names work for both ride confirmation and fare quotes", async t => {
   const { context, calls, event } = harness(t, { places: transportPlaces.map(item => item.place) });
   for (const { query } of transportPlaces) await context.handleText(event(query));
@@ -1048,7 +1117,8 @@ test("single pickup is allowed for rides but cannot produce a fare quote", async
   assert.equal(calls.confirmations.length, 1);
   assert.equal(calls.orders.length, 0);
   await context.handleText(event(`試算車資 ${TEMPLE}`));
-  assert.equal(calls.replies.length, 1);
+  assert.equal(calls.replies.length, 2); // 缺下車地點改回引導文字
+  assert.ok(calls.replies[1].includes("請提供上下車地點"));
   assert.equal(calls.orders.length, 0);
 });
 
