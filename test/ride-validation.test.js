@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode } from "../src/parser.js";
-import { validateRideLocations } from "../src/locations.js";
+import { validateRideLocations, validateLocation, validateCoordinates } from "../src/locations.js";
+import { extractMapsLink, resolveMapsLink } from "../src/maps-link.js";
 import { isIntakeGroup, parseIntakeMention, formatIntakeDispatch } from "../src/group-intake.js";
-import { getRoute } from "../src/maps.js";
+import { getRoute, getRouteBetweenLocations } from "../src/maps.js";
 import { calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip } from "../src/fare.js";
 import { ADDRESS, TEMPLE, geocodeResult, placeResult, mapsFetch, transportPlaces } from "./fixtures/locations.js";
 
@@ -664,11 +665,14 @@ function harness(t, options = {}) {
     logOutgoingMessages() {},
     askAiCustomerService: async () => options.aiReply || null,
     listRecentMessages: async () => [],
-    fareQuoteFailureCounts: new Map(),
+    fareQuoteFailureCounts: new Map(), pendingMapsPickups: new Map(),
+    locationDiagnosticsByEvent: new WeakMap(), getRideConfirmationKey: () => "test-key",
+    RIDE_CONFIRMATION_TTL_MS: 5 * 60 * 1000,
     dailyFareQuoteIntents: new Map(),
     startHumanHandoff: async (sourceKey, reason) => calls.handoffs.push({ sourceKey, reason }),
     getLineSourceKey: () => "group:intake", replyLineSourceId: () => calls.replies.push("group-id"),
-    validateRideLocations, getRoute, calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
+    validateRideLocations, validateLocation, validateCoordinates, extractMapsLink, resolveMapsLink,
+    getRoute, getRouteBetweenLocations, calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
     isDispatchBotTagged: () => false,
     getPendingDispatchSearchPrompt: () => null,
     getPendingRideConfirmation: () => options.pendingConfirmation || null,
@@ -712,7 +716,8 @@ function harness(t, options = {}) {
     "isFareQuoteKeyword", "isFareQuoteInlineRequest", "getValidatedCapturedRoute", "extractCapturedRoute", "dispatchTestOrder",
     "replyLocationClarificationOnce", "isDispatchTestCommand", "isPriceQuestion",
     "getDailyFareQuoteIntentKey", "getTaipeiDateKey", "noteFareQuoteFailure", "resetFareQuoteFailures",
-    "replyAiCustomerService", "replyAiOrWelcome", "replyFareQuoteGuidance"]) {
+    "replyAiCustomerService", "replyAiOrWelcome", "replyFareQuoteGuidance",
+    "getPendingMapsPickup", "clearPendingMapsPickup", "handleMapsLinkText", "handleMapsPickupDestination"]) {
     const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
     assert.ok(start >= 0, name);
     const rest = source.slice(start + 1);

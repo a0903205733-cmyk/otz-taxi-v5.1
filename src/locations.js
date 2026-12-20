@@ -78,10 +78,13 @@ const LANDMARK_ALIASES = [
     }))
 ];
 
-function unverified(reason, allowAreaRetry = false) {
+function unverified(reason, allowAreaRetry = false, diagnostics = null) {
   const error = new Error(`Location not verified: ${reason}`);
   error.code = "LOCATION_UNVERIFIED";
   error.allowAreaRetry = allowAreaRetry;
+  // 診斷資訊只含原因代碼與候選統計，不含 API key、完整地址或客人資料，
+  // 供 console 與 messages meta 記錄，讓每日檢討能看到失敗原因。
+  error.diagnostics = { reason, ...(diagnostics || {}) };
   return error;
 }
 
@@ -120,8 +123,8 @@ export function extractLocationCandidate(value) {
 
 export async function validateLocation(value, apiKey) {
   const candidate = extractLocationCandidate(value);
-  if (!candidate) throw unverified("not a location fragment");
-  if (!apiKey) throw unverified("API key missing");
+  if (!candidate) throw unverified("not a location fragment", false, { query_kind: "unknown" });
+  if (!apiKey) throw unverified("API key missing", false, { query_kind: candidate.kind });
   try {
     const lookup = candidate.kind === "address" ? geocodeAddress : searchPlace;
     try {
@@ -144,13 +147,18 @@ export async function validateLocation(value, apiKey) {
     }
   } catch (error) {
     if (error.code === "LOCATION_UNVERIFIED") {
+      error.diagnostics = { query_kind: candidate.kind, ...(error.diagnostics || {}) };
+      console.warn("Location validation failed:", JSON.stringify(error.diagnostics));
       if (!/HTTP|provider/u.test(error.message)) {
         error.confirmationMessage = `請確認地點「${candidate.query}」。目前無法唯一確認符合的地址。\n請重新提供上下車地點，包含鄉鎮市區、完整路名與門牌；景點或店家請提供鄉鎮市區及完整名稱。\n確認前不會建立派車單或試算車資。`;
       }
       throw error;
     }
     // Do not leak URLs containing API keys or provider error payloads into logs.
-    throw unverified("provider unavailable or malformed response");
+    const wrapped = unverified("provider unavailable or malformed response", false,
+      { query_kind: candidate.kind });
+    console.warn("Location validation failed:", JSON.stringify(wrapped.diagnostics));
+    throw wrapped;
   }
 }
 
@@ -350,47 +358,125 @@ function landmarkAlias(query) {
     aliasInputNames(alias).some(name => normalize(name) === text));
 }
 
-function landmarkAliasScore(alias, place) {
-  const typeIndex = alias.types.findIndex(type => place.primaryType ? type === place.primaryType : place.types?.includes(type));
+// 別名候選逐項比對。真實 Google 回應與 mock 常有出入，逐項放寬但不放棄把關：
+// - types：primaryType 可能是泛型（point_of_interest/establishment），此時改看
+//   types 陣列交集；primaryType 是具體但不符的類型（bus_stop、restaurant）仍拒絕。
+// - 地區：formattedAddress 可能省略縣市，改以 addressComponents 佐證；但地址
+//   明寫的縣市/鄉鎮與別名衝突時，以地址為準拒絕（components 可能殘留舊值）。
+// - 名稱：維持精確別名比對，避免「高鐵左營站租車店」這類周邊商家混入。
+// - 街道門牌：同區同名靠它消歧義（高鐵左營站 vs 台鐵新左營），維持硬性門檻。
+function landmarkAliasMatch(alias, place) {
   const address = normalize(place.formattedAddress);
-  if (typeIndex < 0 || !address.includes(normalize(alias.city)) || !address.includes(normalize(alias.district)) ||
-      (alias.streetAddress && !address.includes(normalize(alias.streetAddress))) ||
-      ![...aliasInputNames(alias), ...(alias.resultNames || [])].some(name => normalize(name) === normalize(place.displayName?.text))) return 0;
-  // Prefer a railway station over a generic transit entry for the same name.
-  return 1 - typeIndex * 0.05;
+  const componentText = (place.addressComponents || []).flatMap(componentNames).join(" ");
+  const cleanAddress = address.replace(/^\d{3,6}/u, "").replace(/^台灣/u, "");
+  const explicitCity = cleanAddress.match(/^([\p{Script=Han}]{2}[縣市])/u)?.[1];
+  const explicitDistrict = cleanAddress.slice(explicitCity?.length || 0)
+    .match(/^([\p{Script=Han}]{1,3}?[區鄉鎮市])/u)?.[1];
+  const areaConflict = (explicitCity && explicitCity !== normalize(alias.city)) ||
+    (explicitDistrict && explicitDistrict !== normalize(alias.district) &&
+      // 地址以路名開頭時 explicitDistrict 可能是誤判，只在地址含縣市時才採信鄉鎮衝突。
+      Boolean(explicitCity));
+  const areaMatch = !areaConflict &&
+    (address.includes(normalize(alias.city)) || componentText.includes(normalize(alias.city))) &&
+    (address.includes(normalize(alias.district)) || componentText.includes(normalize(alias.district)));
+  const primaryIndex = alias.types.indexOf(place.primaryType);
+  const genericPrimary = ["point_of_interest", "establishment", "premise", undefined, null]
+    .includes(place.primaryType);
+  const typesIndex = alias.types.findIndex(type => place.types?.includes(type));
+  const typeMatch = primaryIndex >= 0 || (genericPrimary && typesIndex >= 0);
+  const typeIndex = primaryIndex >= 0 ? primaryIndex : typesIndex;
+  const displayName = normalize(place.displayName?.text);
+  const nameMatch = [...aliasInputNames(alias), ...(alias.resultNames || [])]
+    .some(name => normalize(name) === displayName);
+  const streetMatch = !alias.streetAddress || address.includes(normalize(alias.streetAddress));
+  let score = 0;
+  if (areaMatch && typeMatch && nameMatch && streetMatch) {
+    // Prefer a railway station over a generic transit entry for the same name.
+    // 步距要小：別名 types 清單後段（如鎮海宮 primaryType=place_of_worship，
+    // index 3）仍須高於 NAME_THRESHOLD，否則地區/名稱/類型全符合也被擋下。
+    score = 1 - typeIndex * 0.02 - (primaryIndex < 0 ? 0.01 : 0);
+  }
+  return { score, areaMatch, typeMatch, nameMatch, streetMatch };
+}
+
+function landmarkAliasScore(alias, place) {
+  return landmarkAliasMatch(alias, place).score;
 }
 
 async function searchPlace(candidate, apiKey) {
   const alias = landmarkAlias(candidate.query);
-  const response = await fetch("https://places.googleapis.com/v1/places:searchText", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json", "X-Goog-Api-Key": apiKey,
-      "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location,places.types,places.primaryType,places.addressComponents,nextPageToken"
-    },
-    body: JSON.stringify({ textQuery: alias ? `${alias.city}${alias.district}${alias.name}` : candidate.query,
-      languageCode: "zh-TW", regionCode: "TW", pageSize: 20 }),
-    signal: AbortSignal.timeout(TIMEOUT_MS)
+  // 別名查詢帶縣市＋鄉鎮消歧義（屏東縣東港鎮鎮海宮），不要用裸地標名查，
+  // 否則全台同名地標（各縣市的鎮海宮）會一起回來干擾篩選。
+  const textQuery = alias ? `${alias.city}${alias.district}${alias.name}` : candidate.query;
+  // 跟隨分頁把候選看完再判唯一性：真實查詢常回 nextPageToken，
+  // 只看第一頁就拒絕會讓明明唯一的地標也過不了。最多 3 頁。
+  const places = [];
+  let pageToken = null;
+  let payload = null;
+  for (let page = 0; page < 3; page += 1) {
+    const response = await fetch("https://places.googleapis.com/v1/places:searchText", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json", "X-Goog-Api-Key": apiKey,
+        "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location,places.types,places.primaryType,places.addressComponents,nextPageToken"
+      },
+      body: JSON.stringify({ textQuery,
+        languageCode: "zh-TW", regionCode: "TW", pageSize: 20,
+        ...(pageToken ? { pageToken } : {}) }),
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+    if (!response.ok) throw unverified(`places HTTP ${response.status}`, false, { alias: Boolean(alias) });
+    payload = await response.json();
+    if (payload.error) throw unverified("provider places rejected", false, { alias: Boolean(alias) });
+    const pagePlaces = payload.places === undefined && !payload.error ? [] : payload.places;
+    if (!Array.isArray(pagePlaces)) throw unverified("incomplete place candidates", false, { alias: Boolean(alias) });
+    places.push(...pagePlaces);
+    pageToken = payload.nextPageToken || null;
+    if (!pageToken) break;
+  }
+
+  const evaluated = places.map(place => {
+    if (alias) {
+      const match = landmarkAliasMatch(alias, place);
+      return { place, ...match };
+    }
+    return { place, score: placeNameScore(candidate.query, place),
+      areaMatch: false, typeMatch: false, nameMatch: false, streetMatch: false };
   });
-  if (!response.ok) throw unverified(`places HTTP ${response.status}`);
-  const payload = await response.json();
-  if (payload.error) throw unverified("provider places rejected");
-  // Additional pages mean uniqueness cannot be established from this response.
-  const places = payload.places === undefined && !payload.error ? [] : payload.places;
-  if (payload.nextPageToken || !Array.isArray(places)) throw unverified("incomplete place candidates", Boolean(payload.nextPageToken));
-  const ranked = places.map(place => ({ place,
-    score: alias ? landmarkAliasScore(alias, place) : placeNameScore(candidate.query, place) }))
-    .filter(item => item.score >= NAME_THRESHOLD - NAME_TIE_MARGIN).sort((a, b) => b.score - a.score);
+  const diagnostics = {
+    alias: Boolean(alias),
+    candidate_count: places.length,
+    area_match_count: evaluated.filter(item => item.areaMatch).length,
+    name_match_count: evaluated.filter(item => item.nameMatch).length,
+    type_match_count: evaluated.filter(item => item.typeMatch).length,
+    has_next_page: Boolean(pageToken)
+  };
+  // 多候選時以地區＋名稱＋類型全符合者為準；其他縣市同名地標 score 為 0，
+  // 不會因平手把正確候選一起拒絕。只有符合地區的候選不唯一時才拒絕。
+  const ranked = [...new Map(evaluated
+    .filter(item => item.score >= NAME_THRESHOLD - NAME_TIE_MARGIN)
+    .sort((a, b) => b.score - a.score)
+    .map(item => [item.place.id || Symbol(), item])).values()];
+  diagnostics.qualified_count = ranked.filter(item => item.score >= NAME_THRESHOLD).length;
+  diagnostics.best_score = ranked[0] ? Number(ranked[0].score.toFixed(3)) : 0;
+
+  // 三頁後仍有下一頁：別名查詢已帶縣市鄉鎮消歧義且合格候選恰一筆時接受；
+  // 其餘情況唯一性無法證明，拒絕並留下診斷供檢討。
+  if (pageToken && !(alias && diagnostics.qualified_count === 1)) {
+    throw unverified("incomplete place candidates", true, diagnostics);
+  }
   const best = ranked[0];
-  if (!best || best.score < NAME_THRESHOLD) throw unverified("place name mismatch", true);
-  if (ranked.some(item => item !== best && item.place.id !== best.place.id &&
-      best.score - item.score <= (alias ? 0.02 : NAME_TIE_MARGIN))) throw unverified("ambiguous place name", true);
+  if (!best || best.score < NAME_THRESHOLD) throw unverified("place name mismatch", true, diagnostics);
+  if (ranked.some(item => item !== best &&
+      best.score - item.score <= (alias ? 0.01 : NAME_TIE_MARGIN))) {
+    throw unverified("ambiguous place name", true, diagnostics);
+  }
   const place = best.place;
-  const allowedType = alias ? landmarkAliasScore(alias, place) > 0 : (place.primaryType ? PLACE_TYPES.has(place.primaryType) :
+  const allowedType = alias ? best.score > 0 : (place.primaryType ? PLACE_TYPES.has(place.primaryType) :
     place.types?.some(type => PLACE_TYPES.has(type)));
   if (!hasText(place.id) || !hasText(place.formattedAddress) || !allowedType ||
       !inServiceArea(place.addressComponents || [], place.formattedAddress, place.location)) {
-    throw unverified("place metadata, type or service area rejected");
+    throw unverified("place metadata, type or service area rejected", false, diagnostics);
   }
   if (!alias) {
     const district = (place.addressComponents || []).find(isDistrict);
@@ -410,7 +496,74 @@ async function searchPlace(candidate, apiKey) {
 
 export async function validateRideLocations(parsed, apiKey) {
   if (!parsed?.pickup) throw unverified("pickup missing");
-  const pickup = await validateLocation(parsed.pickup, apiKey);
-  const destination = parsed.destination ? await validateLocation(parsed.destination, apiKey) : null;
-  return { ...parsed, pickup: pickup.query, destination: destination?.query || "", verifiedLocations: { pickup, destination } };
+  // 已驗證過的地點（含 Maps 連結座標）不重複驗證，避免格式化地址二次比對失敗。
+  const preVerified = parsed.verifiedLocations;
+  let pickup;
+  let destination = null;
+  try {
+    pickup = preVerified?.pickup?.location
+      ? preVerified.pickup
+      : await validateLocation(parsed.pickup, apiKey);
+  } catch (error) {
+    if (error.diagnostics) error.diagnostics.side = "pickup";
+    throw error;
+  }
+  try {
+    destination = parsed.destination
+      ? (preVerified?.destination?.location
+        ? preVerified.destination
+        : await validateLocation(parsed.destination, apiKey))
+      : null;
+  } catch (error) {
+    if (error.diagnostics) error.diagnostics.side = "destination";
+    throw error;
+  }
+  return { ...parsed, pickup: pickup.query || parsed.pickup,
+    destination: destination?.query || parsed.destination || "",
+    verifiedLocations: { pickup, destination } };
+}
+
+// Google Maps 連結座標驗證：先確認在台灣本島服務範圍，再 reverse geocode
+// 取得可讀地址；geocode 失敗時仍接受座標本身（客人已明確指定位置）。
+export async function validateCoordinates(latitude, longitude, apiKey, label = "") {
+  const lat = Number(latitude);
+  const lng = Number(longitude);
+  const diagnostics = { query_kind: "coordinates" };
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) ||
+      lat < 21.75 || lat > 25.35 || lng < 120 || lng > 122) {
+    throw unverified("coordinates outside service area", false, diagnostics);
+  }
+  const location = { latitude: lat, longitude: lng };
+  const fallback = {
+    query: label || `${lat.toFixed(6)},${lng.toFixed(6)}`,
+    kind: "coordinates", placeId: null,
+    formattedAddress: label || `${lat.toFixed(6)},${lng.toFixed(6)}`,
+    location
+  };
+  if (!apiKey) return fallback;
+  try {
+    const params = new URLSearchParams({
+      latlng: `${lat},${lng}`, language: "zh-TW", key: apiKey
+    });
+    const response = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?${params}`, {
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+    if (!response.ok) return fallback;
+    const payload = await response.json();
+    const first = payload.status === "OK" ? payload.results?.[0] : null;
+    if (!first?.formatted_address) return fallback;
+    if (!inServiceArea(first.address_components || [], first.formatted_address, location)) {
+      throw unverified("coordinates outside service area", false, diagnostics);
+    }
+    return {
+      query: label || first.formatted_address,
+      kind: "coordinates",
+      placeId: first.place_id || null,
+      formattedAddress: first.formatted_address,
+      location
+    };
+  } catch (error) {
+    if (error.code === "LOCATION_UNVERIFIED") throw error;
+    return fallback;
+  }
 }

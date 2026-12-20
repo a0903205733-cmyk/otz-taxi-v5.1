@@ -26,6 +26,8 @@ function baseContext(extra = {}) {
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
     calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
     getRoute: async () => ({ distanceKm: 10, durationMin: 15 }),
+    extractMapsLink: () => null,
+    getPendingMapsPickup: () => null,
     listSettings: async () => ({}),
     reply: async (_token, text, options) => replies.push({ text, options }),
     ...extra

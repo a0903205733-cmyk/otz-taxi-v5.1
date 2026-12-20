@@ -5,6 +5,16 @@ export async function getRoute(origin, destination, apiKey, fareSettings = {}) {
     validateLocation(origin, apiKey),
     validateLocation(destination, apiKey)
   ]);
+  return getRouteBetweenLocations(
+    validatedOrigin.location, validatedDestination.location, apiKey, fareSettings,
+    { originAddress: validatedOrigin.formattedAddress,
+      destinationAddress: validatedDestination.formattedAddress });
+}
+
+// 已有驗證座標時直接算路線（Maps 連結上車地點），不以名稱二次驗證。
+export async function getRouteBetweenLocations(originLocation, destinationLocation, apiKey, fareSettings = {}, addresses = {}) {
+  const validatedOrigin = { location: originLocation, formattedAddress: addresses.originAddress || "" };
+  const validatedDestination = { location: destinationLocation, formattedAddress: addresses.destinationAddress || "" };
 
   const response = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
     method: "POST",

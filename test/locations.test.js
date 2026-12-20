@@ -253,6 +253,9 @@ test("village retry allows omitted county but never omits the supplied district"
 test("bare place names still reject duplicate and near-name candidates", async t => {
   const place = placeResult({ displayName: { text: "測試餐廳" }, primaryType: "restaurant" });
   stub(t, { places: [place, { ...place, id: "second" }] });
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    places: [placeResult({ displayName: { text: "測試餐廳" }, primaryType: "restaurant" })],
+    nextPageToken: "more" }));
   await assert.rejects(validateLocation("測試餐廳", "test-key"), { code: "LOCATION_UNVERIFIED" });
 });
 
@@ -534,8 +537,16 @@ test("county retries do not override explicit counties or retry API outages", as
 });
 
 test("unread pages, provider errors, missing key and malformed responses fail closed", async t => {
+  // v5.4.4：別名查詢會跟隨分頁看完候選；三頁後仍有下一頁且合格候選恰一筆時接受
+  // （查詢已帶縣市鄉鎮消歧義）。非別名查詢有未讀分頁仍 fail closed。
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ places: [placeResult()], nextPageToken: "more" }));
+  assert.equal((await validateLocation(TEMPLE, "test-key")).placeId, "temple");
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    places: [placeResult({ displayName: { text: "測試餐廳" }, primaryType: "restaurant" })],
+    nextPageToken: "more" }));
+  await assert.rejects(validateLocation("測試餐廳", "test-key"), { code: "LOCATION_UNVERIFIED" });
   for (const response of [
-    Response.json({ places: [placeResult()], nextPageToken: "more" }),
     Response.json({ error: { message: "denied" } }, { status: 403 }),
     Response.json({ places: null }), new Response("not-json")
   ]) {

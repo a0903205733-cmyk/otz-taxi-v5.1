@@ -344,7 +344,9 @@ export function toReviewMessage(row) {
     sender_type: row.sender_type,
     message_type: row.message_type,
     content: row.content,
-    order_id: row.order_id
+    order_id: row.order_id,
+    // 只露出診斷資訊（失敗原因代碼/候選統計），不回傳 message_id 等原始 meta。
+    ...(row.meta?.diagnostics ? { meta: { diagnostics: row.meta.diagnostics } } : {})
   };
 }
 
@@ -355,7 +357,7 @@ export async function listMessagesSince({ since, limit } = {}) {
     ? Math.min(Math.floor(parsedLimit), 2000)
     : 500;
   const { data, error } = await db.from("messages")
-    .select("id, created_at, source_type, source_id, direction, sender_type, message_type, content, order_id")
+    .select("id, created_at, source_type, source_id, direction, sender_type, message_type, content, order_id, meta")
     .gte("created_at", sinceIso)
     .order("created_at", { ascending: true })
     .limit(cappedLimit);
