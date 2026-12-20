@@ -271,3 +271,34 @@ export function fleetReservationCancelReminder(fareSettings = {}) {
     ? `取消提醒：預約如需取消請在出發前 ${notice} 分鐘告知，${notice} 分鐘內取消或未告知會酌收取消費 ${fee} 元。`
     : `取消提醒：取消會酌收取消費 ${fee} 元。`;
 }
+
+// 派單群組司機端參數（與客人報價參數不同）：參數行 + 回程加給。
+// 使用者 2026-12-20 提供 SYD：50/20/2、+40回；OTZ 現行：一般群組 60/20/2、
+// 專用群組 C72bb… 50/20/2、+20回（維持不變）；NTR 待提供，先沿用 OTZ。
+// 可覆寫：settings fleet_dispatch JSON（{ "syd": { "rate": "50/20/2",
+// "group_rate": "50/20/2", "return_bonus": 40 } }）或環境變數
+// DISPATCH_<車隊>_RATE / _GROUP_RATE / _RETURN_BONUS。
+const FLEET_DISPATCH_DEFAULTS = {
+  otz: { rate: "60/20/2", group_rate: "50/20/2", return_bonus: 20 },
+  syd: { rate: "50/20/2", group_rate: "50/20/2", return_bonus: 40 },
+  ntr: { rate: "50/20/2", group_rate: "50/20/2", return_bonus: 50 }
+};
+
+export function fleetDispatchSettings(settings = {}, fleet = "otz", env = process.env) {
+  const id = normalizeFleet(fleet);
+  const source = settings || {};
+  const all = parseMaybeJson(source.fleet_dispatch) || {};
+  const perFleet = parseMaybeJson(all[id]) || {};
+  const defaults = FLEET_DISPATCH_DEFAULTS[id];
+  const pick = (key, envName) => {
+    const value = perFleet[key] ?? cleanEnvValue(env[envName]) ?? defaults[key];
+    return value === "" || value === undefined || value === null ? defaults[key] : value;
+  };
+  const bonus = Number(pick("return_bonus", `DISPATCH_${id.toUpperCase()}_RETURN_BONUS`));
+  return {
+    fleet: id,
+    rate: String(pick("rate", `DISPATCH_${id.toUpperCase()}_RATE`)),
+    group_rate: String(pick("group_rate", `DISPATCH_${id.toUpperCase()}_GROUP_RATE`)),
+    return_bonus: Number.isFinite(bonus) ? bonus : defaults.return_bonus
+  };
+}

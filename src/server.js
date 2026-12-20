@@ -21,7 +21,8 @@ import {
   normalizeFleet, fleetBrand, fleetCode, getFleetChannelConfig,
   fleetChannelStatus, fleetFareSettings, fleetSurchargeAmounts,
   fleetCustomerLineId, fleetScopedKey, applyFleetBrand,
-  fleetCancellationPolicyText, fleetWaitingPolicyText, fleetReservationCancelReminder
+  fleetCancellationPolicyText, fleetWaitingPolicyText, fleetReservationCancelReminder,
+  fleetDispatchSettings
 } from "./fleets.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
@@ -132,11 +133,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.3 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.4 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.5.3",
+    version: "5.5.4",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -1052,7 +1053,7 @@ async function replyAiCustomerService(event, incomingText, options = {}) {
   });
   const ai = rawAi && typeof sanitizeAiResult === "function"
     ? sanitizeAiResult(rawAi, incomingText, {
-        fleet: (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
+        fleet,
         allowedAmounts: typeof currentFareSettings === "function"
           ? Object.values(currentFareSettings(null, (typeof currentFleet === "function" ? currentFleet : () => "otz")(event)))
           : [],
@@ -3415,7 +3416,7 @@ function extractMessageContent(message) {
 function logIncomingMessage(event) {
   if (event?.type !== "message" || event.message?.type !== "text") return;
   void logMessage({
-    fleet: (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
+    fleet,
     ...getEventSourceInfo(event),
     direction: "in",
     sender_type: isManualChatMessageEvent(event) ? "human" : "customer",
@@ -3719,11 +3720,29 @@ async function recordOrderDispatch(order, groupIds, results, error = null) {
   }
 }
 
-function formatDispatchOrderText(order) {
+function dispatchFleetHeader(order, options = {}) {
+  const brand = typeof fleetBrand === "function" ? fleetBrand(order?.fleet) : "OTZ車隊";
+  const isTest = options.isTest || order?.is_test || order?.ride_details === "測試單";
+  return `【${brand}】${isTest ? "測試單" : ""}`;
+}
+
+// 派單參數行是司機端參數，與客人報價費率不同（SYD 客人起跳90、派單50/20/2）。
+function dispatchSettings(order) {
+  return typeof fleetDispatchSettings === "function"
+    ? fleetDispatchSettings(typeof cachedSettings !== "undefined" ? cachedSettings : {}, order?.fleet || "otz")
+    : { rate: "60/20/2", group_rate: "50/20/2", return_bonus: 20 };
+}
+
+function dispatchRateLine(order, dedicatedGroup = false) {
+  const cfg = dispatchSettings(order);
+  return dedicatedGroup ? cfg.group_rate : cfg.rate;
+}
+
+function formatDispatchOrderText(order, options = {}) {
   const reservationLine = order.is_reservation && order.scheduled_at
     ? `預約時間:${formatTaipeiScheduleLabel(order.scheduled_at)}`
     : (order.ride_time ? `時間:${order.ride_time}` : "");
-  const sourceLine = `來源車隊:${typeof fleetCode === "function" ? fleetCode(order.fleet) : "OTZ"}`;
+  const sourceLine = dispatchFleetHeader(order, options);
   // NTR/SYD 等待/取消費無自動扣款：派單備註規則，供司機/真人客服收取依據。
   const policyCfg = typeof currentFareSettings === "function"
     ? currentFareSettings(null, order.fleet || "otz") : {};
@@ -3733,8 +3752,8 @@ function formatDispatchOrderText(order) {
   const intakeText = formatIntakeDispatch(order);
   if (intakeText) return normalizeLineText(`${sourceLine}\n${intakeText}`);
   return normalizeLineText([
-    `訂單:${orderNo(order.id)}`,
     sourceLine,
+    `訂單:${orderNo(order.id)}`,
     reservationLine,
     policyLine,
     formatRideRequestTemplate({
@@ -3744,21 +3763,21 @@ function formatDispatchOrderText(order) {
       luggage: "",
       specialNeeds: "",
       rideDetails: order.ride_details,
-      fareSettings: typeof currentFareSettings === "function"
-        ? currentFareSettings(null, order.fleet || "otz") : null
+      rateLine: dispatchRateLine(order)
     })
   ].filter(Boolean).join("\n"));
 }
 
-function formatDispatchGroupOrderText(order, groupId, defaultText) {
+function formatDispatchGroupOrderText(order, groupId, defaultText, options = {}) {
   if (groupId !== "C72bb1066c19a12f1655218370fb7f30a") return defaultText;
   const number = order.ride_details === "百回+30" ? `01-${String(order.id).padStart(5, "0")}` : orderNo(order.id);
   return normalizeLineText([
+    dispatchFleetHeader(order, options),
     number,
-    "50/20/2",
+    dispatchRateLine(order, true),
     `上車地點 : ${order.pickup || "尚未提供"}`,
     `下車地點 : ${order.destination || "尚未提供"}`,
-    "+20回"
+    `+${dispatchSettings(order).return_bonus}回`
   ].join("\n"));
 }
 
@@ -3779,9 +3798,11 @@ async function dispatchTestOrder(event, incomingText = "") {
   const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
   const pickup = parsed.pickup;
   const destination = parsed.destination || "尚未提供";
-  const fare = calculateFare(0, 0, 0, settings);
+  const fleet = (typeof currentFleet === "function" ? currentFleet : () => "otz")(event);
+  const fare = calculateFare(0, 0, 0,
+    typeof currentFareSettings === "function" ? currentFareSettings(settings, fleet) : settings);
   const order = await createOrder({
-    fleet: (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
+    fleet,
     customer_line_id: customerLineId,
     pickup,
     destination,
@@ -3803,15 +3824,15 @@ async function dispatchTestOrder(event, incomingText = "") {
     status: "pending"
   });
   const text = normalizeLineText([
-    "測試單",
+    dispatchFleetHeader(order, { isTest: true }),
     `訂單:${orderNo(order.id)}`,
-    "60/20/2",
+    dispatchRateLine(order),
     `上車地點:${pickup}`,
     `下車地點:${destination}`
   ].join("\n"));
 
   try {
-    const results = await pushDispatchLineMessages(groupIds, text, { order });
+    const results = await pushDispatchLineMessages(groupIds, text, { order, isTest: true });
     if (!results.length) throw new Error("No dispatch message was delivered");
     await recordOrderDispatch(order, groupIds, results);
     console.log(`Test order pushed to ${results.length} groups`);
@@ -3831,7 +3852,7 @@ async function pushDispatchLineMessages(groupIds, text, options = {}) {
 
   for (const groupId of ids) {
     try {
-      const groupText = options.order ? formatDispatchGroupOrderText(options.order, groupId, text) : text;
+      const groupText = options.order ? formatDispatchGroupOrderText(options.order, groupId, text, options) : text;
       const mentionUserId = options.mentionGroupId === groupId ? options.mentionUserId : null;
       const mentionAll = groupId !== "C72bb1066c19a12f1655218370fb7f30a";
       const result = await pushDispatchLineMessage(groupId, mentionUserId || !mentionAll ? groupText : withDispatchMentionAll(groupText), { ...options, mentionUserId });
@@ -4434,7 +4455,7 @@ async function replyQuoteVehicleChange(event, signal) {
 function formatRideRequestTemplate(values) {
   const cfg = values.fareSettings || {};
   return [
-    `${cfg.base_fare ?? 60}/${cfg.per_km ?? 20}/${cfg.per_minute ?? 2}`,
+    values.rateLine || `${cfg.base_fare ?? 60}/${cfg.per_km ?? 20}/${cfg.per_minute ?? 2}`,
     `上車地點:${values.pickup || ""}`,
     `下車地點:${values.destination || ""}`,
     values.rideDetails || ""
@@ -4580,5 +4601,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.5.3 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.5.4 listening on ${port}`);
 });

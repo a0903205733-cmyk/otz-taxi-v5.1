@@ -6,7 +6,7 @@ import crypto from "crypto";
 import {
   normalizeFleet, fleetBrand, getFleetChannelConfig, fleetChannelStatus,
   fleetFareSettings, fleetSurchargeAmounts, fleetCustomerLineId,
-  fleetScopedKey, applyFleetBrand
+  fleetScopedKey, applyFleetBrand, fleetDispatchSettings
 } from "../src/fleets.js";
 import { calculateFare, calculateDonggangTownFare } from "../src/fare.js";
 import { computeVehicleSurcharge } from "../src/vehicle-surcharge.js";
@@ -172,21 +172,25 @@ test("dispatch text marks source fleet and fleet fare params", () => {
     formatIntakeDispatch: () => null,
     formatTaipeiScheduleLabel: () => "12月21日 04:30",
     orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
-    fleetCode: fleet => String(fleet || "otz").toUpperCase(),
+    fleetBrand,
     currentFareSettings: (_settings, fleet) =>
-      fleetFareSettings({ fleet_fares: { ntr: { base_fare: 70, per_km: 22, per_minute: 3 } } }, fleet, {})
+      fleetFareSettings({ fleet_fares: { ntr: { base_fare: 70, per_km: 22, per_minute: 3 } } }, fleet, {}),
+    fleetDispatchSettings: (settings, fleet) => fleetDispatchSettings(settings || {}, fleet, {})
   });
   loadFunction(serverSource, context, "formatRideRequestTemplate");
+  loadFunction(serverSource, context, "dispatchFleetHeader");
+  loadFunction(serverSource, context, "dispatchSettings");
+  loadFunction(serverSource, context, "dispatchRateLine");
   loadFunction(serverSource, context, "formatDispatchOrderText");
   const text = context.formatDispatchOrderText({
     id: 42, fleet: "ntr", pickup: "東港碼頭", destination: "左營高鐵",
     passengers: 2, ride_details: "來源車隊：NTR"
   });
-  assert.match(text, /來源車隊:NTR/);
-  assert.match(text, /70\/22\/3/);
+  assert.match(text, /^【NTR車隊】\n訂單:OTZ-000042/u);
+  assert.match(text, /\n50\/20\/2\n/); // 派單司機端參數，非客人報價 70/22/3
   const otzText = context.formatDispatchOrderText({
     id: 43, fleet: "otz", pickup: "東港碼頭", destination: "左營高鐵", passengers: 2
   });
-  assert.match(otzText, /來源車隊:OTZ/);
+  assert.match(otzText, /^【OTZ車隊】\n訂單:OTZ-000043/u);
   assert.match(otzText, /60\/20\/2/);
 });

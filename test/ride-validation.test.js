@@ -734,10 +734,14 @@ function harness(t, options = {}) {
       if (options.dispatchError) throw new Error("LINE push rejected");
       return options.emptyDispatchResult ? [] : groups.map(groupId => ({ groupId, account: "OTZ" }));
     },
-    normalizeLineText: text => text
+    normalizeLineText: text => text,
+    fleetBrand: fleet => `${String(fleet || "otz").toUpperCase()}車隊`,
+    fleetDispatchSettings: (_settings, fleet) => fleet === "syd"
+      ? { rate: "50/20/2", group_rate: "50/20/2", return_bonus: 40 }
+      : { rate: "60/20/2", group_rate: "50/20/2", return_bonus: 20 }
   });
   for (const name of ["handleLineEvent", "handleLineEventInner", "handleText", "createLineRideOrder", "handleMutedText", "classifyMutedText", "getVerifiedRideInput",
-    "isFareQuoteKeyword", "isFareQuoteInlineRequest", "getValidatedCapturedRoute", "extractCapturedRoute", "dispatchTestOrder",
+    "isFareQuoteKeyword", "isFareQuoteInlineRequest", "getValidatedCapturedRoute", "extractCapturedRoute", "dispatchTestOrder", "dispatchFleetHeader", "dispatchSettings", "dispatchRateLine",
     "replyLocationClarificationOnce", "isDispatchTestCommand", "isPriceQuestion",
     "getDailyFareQuoteIntentKey", "getTaipeiDateKey", "noteFareQuoteFailure", "resetFareQuoteFailures",
     "replyAiCustomerService", "replyAiOrWelcome", "replyFareQuoteGuidance",
@@ -1217,7 +1221,7 @@ test("explicit test dispatch runs in a group with automatic ride detection disab
   assert.equal(calls.orders.length, 1);
   assert.equal(calls.dispatches.length, 1);
   assert.equal(calls.dispatches[0].groups.join(","), "test-group");
-  assert.match(calls.dispatches[0].text, /測試單\n訂單:OTZ-123/u);
+  assert.match(calls.dispatches[0].text, /【OTZ車隊】測試單\n訂單:OTZ-123/u);
   assert.match(calls.replies[0], /測試單已派出/u);
 });
 
@@ -1293,9 +1297,12 @@ test("formal orders use the dedicated new-group format while keeping the origina
   const sent = [];
   const context = vm.createContext({ normalizeLineText: text => text,
     orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
+    fleetBrand: fleet => `${String(fleet || "otz").toUpperCase()}車隊`,
+    fleetDispatchSettings: () => ({ rate: "60/20/2", group_rate: "50/20/2", return_bonus: 20 }),
+    getLinePushErrorDetails: error => ({ message: error.message }),
     pushDispatchLineMessage: async (groupId, text) => { sent.push({ groupId, text }); return { name: "OTZ" }; }
   });
-  loadFunctions(context, ["pushDispatchLineMessages", "formatDispatchGroupOrderText", "withDispatchMentionAll"]);
+  loadFunctions(context, ["pushDispatchLineMessages", "formatDispatchGroupOrderText", "dispatchFleetHeader", "dispatchSettings", "dispatchRateLine", "withDispatchMentionAll"]);
   for (const rideDetails of [null, "百回+30"]) {
     const order = { id: 343, pickup: "東港碼頭", destination: "左營高鐵", ride_details: rideDetails };
     sent.length = 0;
@@ -1303,7 +1310,7 @@ test("formal orders use the dedicated new-group format while keeping the origina
     assert.equal(result.length, 2);
     assert.equal(sent[0].text, "@All\n原群組單訊");
     const code = rideDetails ? "01-00343" : "OTZ-000343";
-    assert.equal(sent[1].text, `${code}\n50/20/2\n上車地點 : 東港碼頭\n下車地點 : 左營高鐵\n+20回`);
+    assert.equal(sent[1].text, `【OTZ車隊】\n${code}\n50/20/2\n上車地點 : 東港碼頭\n下車地點 : 左營高鐵\n+20回`);
     assert.equal(order.ride_details, rideDetails);
   }
   assert.match(context.formatDispatchGroupOrderText({ id: 343, pickup: "東港碼頭" }, added, "unused"), /下車地點 : 尚未提供\n\+20回$/u);
@@ -1322,19 +1329,19 @@ test("test orders reach LINE in the fixed new-group format without any all menti
     pushMessage: async request => { requests.push(request); return { sentMessages: [{ id: `sent-${request.to}` }] }; }
   } }];
   context.dispatchTokenCursor = 0;
-  loadFunctions(context, ["pushDispatchLineMessages", "pushDispatchLineMessage", "formatDispatchGroupOrderText",
+  loadFunctions(context, ["pushDispatchLineMessages", "pushDispatchLineMessage", "formatDispatchGroupOrderText", "dispatchFleetHeader", "dispatchSettings", "dispatchRateLine",
     "withDispatchMentionAll", "createDispatchTextMessage", "createDispatchPlainTextMessage", "getLinePushErrorDetails"]);
   await context.dispatchTestOrder(event("測試派單"), `測試派單 ${ADDRESS}到${TEMPLE}`);
   assert.equal(calls.orders.length, 1);
   assert.equal(requests.length, 2);
   const oldMessage = requests[0].messages[0];
   assert.equal(oldMessage.type, "textV2");
-  assert.match(oldMessage.text, /測試單\n訂單:OTZ-123\n60\/20\/2/u);
+  assert.match(oldMessage.text, /【OTZ車隊】測試單\n訂單:OTZ-123\n60\/20\/2/u);
   assert.equal(oldMessage.substitution.all.mentionee.type, "all");
   const newMessage = requests[1].messages[0];
   assert.equal(requests[1].to, added);
   assert.equal(newMessage.type, "text");
-  assert.equal(newMessage.text, `OTZ-123\n50/20/2\n上車地點 : ${ADDRESS}\n下車地點 : ${TEMPLE}\n+20回`);
+  assert.equal(newMessage.text, `【OTZ車隊】測試單\nOTZ-123\n50/20/2\n上車地點 : ${ADDRESS}\n下車地點 : ${TEMPLE}\n+20回`);
   assert.equal(newMessage.substitution, undefined);
   assert.doesNotMatch(newMessage.text, /@all|\{all\}/iu);
   assert.equal(calls.dispatchAudits.length, 1);

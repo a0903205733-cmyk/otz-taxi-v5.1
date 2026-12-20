@@ -217,6 +217,9 @@ test("confirm creates order with ride_time, scheduled_at and reservation dispatc
     replyLocationClarificationOnce: async () => {}
   });
   loadFunction(context, "createLineRideOrder");
+  loadFunction(context, "dispatchFleetHeader");
+  loadFunction(context, "dispatchSettings");
+  loadFunction(context, "dispatchRateLine");
   loadFunction(context, "formatDispatchOrderText");
   loadFunction(context, "formatRideRequestTemplate");
   context.formatIntakeDispatch = () => null;

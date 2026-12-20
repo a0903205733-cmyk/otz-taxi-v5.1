@@ -1,11 +1,11 @@
 {
   "name": "otz-taxi-v5",
-  "version": "5.5.3",
+  "version": "5.5.4",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
-    "test": "OTZ_API_CACHE=off node --test test/locations.test.js test/ride-validation.test.js test/ai.test.js test/review.test.js test/v542-fixes.test.js test/v543-fixes.test.js test/v544-fixes.test.js test/v545-fixes.test.js test/v546-fixes.test.js test/v547-fixes.test.js test/v548-cache.test.js test/v549-fixes.test.js test/v5410-fixes.test.js test/v5411-learning.test.js test/v5412-fixes.test.js test/v5413-fixes.test.js test/v5415-fixes.test.js test/v5416-replay.test.js test/v550-fleets.test.js test/v551-webhook-verify.test.js test/v552-syd-fares.test.js test/v553-ntr-fares.test.js"
+    "test": "OTZ_API_CACHE=off node --test test/locations.test.js test/ride-validation.test.js test/ai.test.js test/review.test.js test/v542-fixes.test.js test/v543-fixes.test.js test/v544-fixes.test.js test/v545-fixes.test.js test/v546-fixes.test.js test/v547-fixes.test.js test/v548-cache.test.js test/v549-fixes.test.js test/v5410-fixes.test.js test/v5411-learning.test.js test/v5412-fixes.test.js test/v5413-fixes.test.js test/v5415-fixes.test.js test/v5416-replay.test.js test/v550-fleets.test.js test/v551-webhook-verify.test.js test/v552-syd-fares.test.js test/v553-ntr-fares.test.js test/v554-dispatch-header.test.js"
   },
   "dependencies": {
     "@line/bot-sdk": "^9.5.0",
