@@ -514,7 +514,9 @@ test("unresolved township place retries with Pingtung without accepting conflict
     return Response.json(calls.length === 1 ? {} : { places: [place] });
   });
   assert.equal((await validateLocation("長治鄉", "test-key")).query, "長治鄉");
-  assert.deepEqual(calls, ["長治鄉", "屏東縣長治鄉"]);
+  // v5.4.11：長治鄉已是裸鄉鎮別名，查詢直接帶縣市消歧義；第一次空結果後
+  // 仍走既有縣市重試路徑（同查詢再打一次），不接受衝突縣市。
+  assert.deepEqual(calls, ["屏東縣長治鄉", "屏東縣長治鄉"]);
   calls.length = 0;
   place.formattedAddress = "台北市長治鄉";
   place.addressComponents[1].longText = "台北市";

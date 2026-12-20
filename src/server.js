@@ -84,11 +84,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.4.10 is running"));
+app.get("/", (_req, res) => res.send("OTZ V5.4.11 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.4.10",
+    version: "5.4.11",
     line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
@@ -861,11 +861,14 @@ async function replyAiOrWelcome(event, incomingText, settings) {
 function isGeneralQuestionText(text) {
   const input = String(text || "").trim();
   if (!input || input.length > 60) return false;
-  return /[?？]|嗎|請問|怎麼|如何|可以|有沒有|是不是|營業|24\s*小時|付款|支付|取消|保證|寵物|輪椅|兒童座椅|抽煙|抽菸|服務範圍|有車|多久/u
+  return /[?？]|嗎|請問|怎麼|如何|可以|有沒有|是不是|營業|24\s*小時|付款|支付|取消|保證|寵物|輪椅|兒童座椅|抽煙|抽菸|禁菸|服務範圍|有車|多久|出口|集合|行李|司機電話|改時間|小琉球|船班|接機|哪裡等|哪邊等/u
     .test(input);
 }
 
 // 規則 FAQ：常見問題直接回，不必等 AI；回 null 表示交 AI/引導文字。
+// 問法與回法來自 2026-12-20 歷史對話學習（243 檔、16,756 則去識別化統計）。
+// 來回/包車/客訴/遺失物/收據等轉真人情境由 shouldEscalateByRule 先攔，
+// 不在這裡回答；金額一律不寫死（加價規則除外，皆使用者已確認）。
 function generalFaqReplyText(text) {
   const input = String(text || "");
   if (/24\s*小時|營業|半夜|凌晨.*(?:有車|叫車)|幾點.*(?:開始|營業)/u.test(input)) {
@@ -879,6 +882,49 @@ function generalFaqReplyText(text) {
   }
   if (/保證.*有車|一定有車|預約.*保證/u.test(input)) {
     return "預約不保證一定有車喔，我們會提早媒合，有司機接單會馬上告知。";
+  }
+  // 機場接機集合（歷史 66 則）：出口接機，客人報幾號出口司機直接過去。
+  if (/(?:機場|接機).*(?:出口|集合|哪裡等|哪邊等)|(?:出口|集合).*(?:機場|接機)|國內線|國際線/u.test(input)) {
+    return "機場接機在出口接喔，您跟我們說國內線或國際線、幾號出口，司機會直接過去；落地拿完行李再跟我們說一聲就可以。";
+  }
+  // 高鐵集合（歷史問法少，依機場模式回答，不編造專用接送區）。
+  if (/高鐵.*(?:出口|集合|哪裡等|哪邊等)|(?:出口|集合).*高鐵/u.test(input)) {
+    return "高鐵站接送您跟我們說在哪個出口等，司機會直接過去喔。";
+  }
+  // 東港碼頭/小琉球（歷史 94 則）：載到東港碼頭搭船，不載到島上。
+  if (/小琉球|碼頭.*(?:集合|搭船|船班)|船班/u.test(input)) {
+    return "去小琉球是載到東港碼頭搭船喔，您提供上車地點和船班時間，我幫您安排；回程下船也可以先預約。";
+  }
+  // 司機聯絡（歷史 24 則）：不提供司機電話，統一客服聯絡，給車牌顏色。
+  if (/司機.*(?:電話|聯絡|打給)|(?:電話|聯絡).*司機/u.test(input)) {
+    return "聯絡都由我們這邊統一聯絡喔，司機電話不另外提供；配到車會給您車牌和顏色，司機到了也會打電話給您。";
+  }
+  // 行李（歷史 232 則，多為件數告知）：大件/多件先確認車型，不保證一台載得下。
+  if (/行李/u.test(input)) {
+    return "行李可以載喔，請告訴我們幾個人、幾件行李（大行李箱請註明尺寸），人多行李多會幫您確認大車，七人座 +350 元、五人以上 +100 元。";
+  }
+  // 寵物/兒童座椅/輪椅（歷史寵物 9 則、兒童座椅無明確紀錄、輪椅 0 則）：
+  // 只收集需求確認司機意願，不承諾一定有座椅或一定載。
+  if (/寵物|帶狗|帶貓|毛孩/u.test(input)) {
+    return "帶寵物請提前告知喔（種類、大小、是否有籠子），我們幫您確認願意載的司機。";
+  }
+  if (/兒童座椅|安全座椅|嬰兒座椅/u.test(input)) {
+    return "兒童座椅需求先幫您記下喔，請告訴我們小朋友年齡，我們確認有座椅的司機後回覆您，不敢先跟您保證。";
+  }
+  if (/輪椅/u.test(input)) {
+    return "帶輪椅可以先幫您確認喔，請告訴我們輪椅能不能摺疊、需不需要協助上下車，我們找合適的司機。";
+  }
+  // 改時間（歷史 45 則）：直接配合，提醒提早說；航班改時間重新確認落地。
+  if (/改時間|提早.*(?:出發|叫車|到)|延後|航班.*改|飛機.*(?:改|延後|提早)/u.test(input)) {
+    return "可以改時間喔，您告訴我們新的時間就可以；機場接送請給新的落地時間，我們會預留拿行李的時間。";
+  }
+  // 等車時間（歷史 19 則）：派單需等待，不保證抵達分鐘數。
+  if (/等多久|還要等|多久.*(?:到|來)|幾分鐘.*(?:到|來)/u.test(input)) {
+    return "派單需要等待一下喔，配到車會馬上給您車牌、顏色和預計抵達時間；久候也可以跟我們說取消，不收取消費。";
+  }
+  // 抽煙/禁菸（歷史 4 則）：有抽煙需求先告知；要禁菸車可排除抽菸司機。
+  if (/抽煙|抽菸|禁菸/u.test(input)) {
+    return "有抽煙需求請先告知喔；如果要禁菸車也跟我們說，我們會幫您排除抽菸的司機。";
   }
   if (/服務範圍|有到|跑.*嗎/u.test(input)) {
     return "我們以東港、潮州、林邊、佳冬、枋寮及南高屏接送為主，您提供上下車地點我幫您確認。";
@@ -3766,5 +3812,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.4.10 listening on ${port}`);
+  console.log(`OTZ V5.4.11 listening on ${port}`);
 });

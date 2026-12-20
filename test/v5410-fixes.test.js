@@ -186,8 +186,13 @@ test("pending: unclassifiable message and AI question both get replies", async (
 
   await context.handleText(event("可以帶寵物嗎"));
   assert.equal(replies.length, 2);
-  assert.ok(replies[1].text.includes("可以帶寵物"), replies[1].text);
+  // v5.4.11：寵物改由規則 FAQ 直接回（歷史學習），不再等 AI；pending 提醒保留。
+  assert.ok(replies[1].text.includes("帶寵物請提前告知"), replies[1].text);
   assert.ok(replies[1].text.includes("要叫車請輸入\"1\""), replies[1].text);
+
+  await context.handleText(event("請問附近有便利商店嗎"));
+  assert.equal(replies.length, 3);
+  assert.ok(replies[2].text.includes("要叫車請輸入\"1\""), replies[2].text);
   // AI 有收到 pending 上下文。
   assert.ok(calls.aiTexts[0].includes("待確認叫車"), calls.aiTexts[0]);
   assert.equal(calls.cleared, 0);

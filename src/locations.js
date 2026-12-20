@@ -103,18 +103,103 @@ const LANDMARK_ALIASES = [
     name: `${name}車站`, city: "屏東縣", district, types: ["train_station", "transit_station"],
     names: [`${name}火車站`, `${name}車站`, `${name}站`, `台鐵${name}車站`, `台鐵${name}站`]
   })),
+  // 以下別名來自 2026-12-20 歷史對話學習（243 檔去識別化統計）：只加公共
+  // 地標（車站/醫院/學校/廟宇/碼頭/景點），附縣市鄉鎮消歧義；客人住家
+  // 地址與門牌不進別名表。
+  {
+    // 客人常寫「南洲」（歷史 7 次），台鐵站名為南州車站，兩種寫法都收。
+    name: "南州車站", city: "屏東縣", district: "南州鄉", types: ["train_station", "transit_station"],
+    names: ["南州火車站", "南州車站", "南州站", "南洲火車站", "南洲車站", "南洲站", "台鐵南州站"]
+  },
+  {
+    name: "西勢車站", city: "屏東縣", district: "竹田鄉", types: ["train_station", "transit_station"],
+    names: ["西勢火車站", "西勢車站", "西勢站", "台鐵西勢站"]
+  },
+  {
+    name: "佳冬車站", city: "屏東縣", district: "佳冬鄉", types: ["train_station", "transit_station"],
+    names: ["佳冬火車站", "佳冬車站", "佳冬站", "台鐵佳冬站"]
+  },
+  {
+    name: "東港藍白航運碼頭", city: "屏東縣", district: "東港鎮", types: ["ferry_terminal"],
+    names: ["藍白航運碼頭", "東港藍白航運碼頭", "藍白航運", "東港藍白航運"]
+  },
+  {
+    name: "濱灣碼頭", city: "屏東縣", district: "東港鎮", types: ["ferry_terminal", "tourist_attraction"],
+    names: ["濱灣碼頭", "大鵬灣濱灣碼頭"]
+  },
+  {
+    name: "大鵬灣", city: "屏東縣", district: "東港鎮",
+    types: ["tourist_attraction", "park", "national_park"],
+    names: ["大鵬灣", "大鵬灣國家風景區"]
+  },
+  {
+    name: "東港夜市", city: "屏東縣", district: "東港鎮",
+    types: ["tourist_attraction", "market", "point_of_interest"],
+    names: ["東港夜市"]
+  },
+  {
+    name: "輔英科技大學附設醫院", city: "屏東縣", district: "東港鎮", types: ["hospital"],
+    names: ["輔英醫院", "東港輔英醫院", "輔英科技大學附設醫院", "東港輔英"]
+  },
+  {
+    name: "安泰醫療社團法人安泰醫院", city: "屏東縣", district: "東港鎮", types: ["hospital"],
+    names: ["安泰醫院", "東港安泰醫院"], resultNames: ["安泰醫院"]
+  },
+  {
+    name: "枋寮醫院", city: "屏東縣", district: "枋寮鄉", types: ["hospital"],
+    names: ["枋寮醫院"]
+  },
+  {
+    name: "福安宮", city: "屏東縣", district: "東港鎮",
+    types: ["place_of_worship", "buddhist_temple", "hindu_temple", "association_or_organization"],
+    names: ["船頭里福安宮", "東港福安宮"]
+  },
+  {
+    name: "竹惠宮", city: "屏東縣", district: "萬丹鄉",
+    types: ["place_of_worship", "buddhist_temple", "hindu_temple", "association_or_organization"],
+    names: ["萬丹竹惠宮"]
+  },
+  {
+    name: "嘉蓮宮", city: "屏東縣", district: "東港鎮",
+    types: ["place_of_worship", "buddhist_temple", "hindu_temple", "association_or_organization"],
+    names: ["東港嘉蓮宮"]
+  },
+  {
+    name: "國立東港高級中學", city: "屏東縣", district: "東港鎮",
+    types: ["secondary_school", "school", "educational_institution"],
+    names: ["東港高中", "國立東港高中", "國立東港高級中學"]
+  },
+  ...[
+    ["東港國小", "東港鎮"], ["東港國中", "東港鎮"], ["東光國小", "東港鎮"],
+    ["歸來國小", "屏東市"], ["至正國中", "屏東市"],
+    ["大同國中", "屏東市"]
+  ].map(([name, district]) => ({
+    name, city: "屏東縣", district,
+    types: ["primary_school", "secondary_school", "school", "educational_institution"],
+    names: [name]
+  })),
   // 客人常用裸鄉鎮名問價（例：東港到左營高鐵多少錢）；以鄉鎮 locality 驗證，
   // 否則「東港」與「東港鎮」名稱相似度不足會被擋下而無回覆。
   // 真實 Google 對鄉鎮的 primaryType/types 變體很多（political、
   // administrative_area_level_2/3、sublocality…），areaOnly 別名在地區＋名稱
   // 已確認時，types 只排除商家/車站等具體錯誤類型，不要求命中特定行政類型。
-  ...[["東港", "東港鎮"], ["潮州", "潮州鎮"], ["林邊", "林邊鄉"], ["佳冬", "佳冬鄉"], ["枋寮", "枋寮鄉"]]
+  // 歷史對話鄉鎮提及頻率（客人側）：東港700、屏東589、潮州239、林邊98、
+  // 新園83、萬丹63、枋寮60、南州51、竹田50、內埔41、佳冬36、鹽埔28、
+  // 長治28、麟洛24、九如16、萬巒15、恆春14。裸鄉鎮名全收，問價不沉默。
+  ...[["東港", "東港鎮"], ["潮州", "潮州鎮"], ["林邊", "林邊鄉"], ["佳冬", "佳冬鄉"],
+    ["枋寮", "枋寮鄉"], ["南州", "南州鄉"], ["新園", "新園鄉"], ["萬丹", "萬丹鄉"],
+    ["竹田", "竹田鄉"], ["內埔", "內埔鄉"], ["鹽埔", "鹽埔鄉"], ["長治", "長治鄉"],
+    ["麟洛", "麟洛鄉"], ["九如", "九如鄉"], ["萬巒", "萬巒鄉"], ["恆春", "恆春鎮"],
+    ["枋山", "枋山鄉"], ["車城", "車城鄉"], ["里港", "里港鄉"], ["高樹", "高樹鄉"],
+    ["屏東市", "屏東市"]]
     .map(([name, district]) => ({
       name: "", city: "屏東縣", district, areaOnly: true,
       types: ["locality", "political", "administrative_area_level_2",
         "administrative_area_level_3", "sublocality", "sublocality_level_1",
         "sublocality_level_2", "neighborhood"],
-      names: [name, district], resultNames: [district]
+      // 南州客人常寫「南洲」，一併收為輸入別名（resultNames 維持南州鄉）。
+      names: district === "南州鄉" ? [name, district, "南洲"] : [name, district],
+      resultNames: [district]
     }))
 ];
 
