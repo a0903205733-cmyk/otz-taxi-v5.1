@@ -46,7 +46,11 @@ export function parseRideRequest(text) {
 
   let routeText = normalized;
   if (rideTime) routeText = routeText.replace(rideTime, " ");
-  routeText = removePassengerText(routeText)
+  // 車型詞不是地點也不是人數（七人座≠7位乘客），解析路線前先剝除，
+  // 否則 removePassengerText 會把「七人座」剝成「座」黏在下車地點。
+  routeText = removePassengerText(
+    routeText.replace(/(?:指定)?(?:七人座|7人座|七座|7座|休旅車|休旅|SUV)/giu, " "))
+    .replace(/(?:我要|我想要|想要|需要|指定)\s*(?=[,，、\s]|$)/gu, " ")
     .replace(/(?:要\s*)?[一二兩三四五六七八九十\d]+\s*台車/gu, " ")
     .replace(/^我要叫車\s*[,：:]*/u, "")
     .replace(/^叫車\s*[,：:]*/u, "")
@@ -271,7 +275,7 @@ function cleanFormPlace(value, stopPattern) {
 }
 
 function extractPassengerCount(text) {
-  const source = String(text || "");
+  const source = String(text || "").replace(/(?:七人座|7人座|七座|7座)/gu, " ");
   let match = source.match(/([零〇一二兩三四五六七八九十\d]+)\s*大\s*([零〇一二兩三四五六七八九十\d]+)\s*小/u);
   if (match) return toCount(match[1]) + toCount(match[2]);
   match = source.match(/(?:人數|乘客)[：:\s]*([零〇一二兩三四五六七八九十\d]+)\s*(?:位|個人|人)?/u);

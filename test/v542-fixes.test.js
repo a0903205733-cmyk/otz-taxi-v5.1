@@ -8,6 +8,10 @@ import {
 } from "../src/fare.js";
 import { quoteFlex } from "../src/messages.js";
 import { parseRideRequest, stripRouteFareQuestion } from "../src/parser.js";
+import {
+  parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
+  vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
+} from "../src/vehicle-surcharge.js";
 
 const source = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 
@@ -25,6 +29,11 @@ function baseContext(extra = {}) {
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
     calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
+    parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
+    vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
+    getPendingQuoteOrder: () => null, replyQuoteVehicleChange: async () => {},
+    replyPendingVehicleChange: async () => {}, rememberPendingVehicleRequirement() {},
+    vehicleGuidanceText: () => "車型加價引導",
     getRoute: async () => ({ distanceKm: 10, durationMin: 15 }),
     extractMapsLink: () => null,
     getPendingMapsPickup: () => null,

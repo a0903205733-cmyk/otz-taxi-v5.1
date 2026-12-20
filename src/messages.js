@@ -78,6 +78,10 @@ export function quoteFlex(order) {
           row("時間", `${order.time_fare} 元`),
           row("高速費", `${order.toll || 0} 元（預估）`),
           row("夜間加成", `${order.night_surcharge || 0} 元`),
+          ...(order.vehicle_label ? [row("車型", order.vehicle_label)] : []),
+          ...(Number(order.vehicle_surcharge) > 0
+            ? [row("車型加價", `${order.vehicle_surcharge} 元`)]
+            : []),
           {
             type: "text",
             text: `預估車資：約 ${order.estimated_fare} 元`,

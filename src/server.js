@@ -16,6 +16,10 @@ import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDo
 import { askAiCustomerService } from "./ai.js";
 import { quoteFlex, orderNo } from "./messages.js";
 import {
+  parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
+  vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
+} from "./vehicle-surcharge.js";
+import {
   createOrder, listOrders, getOrder, updateOrder, claimOrder,
   listDrivers, createDriver, updateDriver,
   getDriverByUsername, getDriverById,
@@ -44,6 +48,8 @@ const humanHandoffTimers = new Map();
 const dailyFareQuoteIntents = new Map();
 const fareQuoteFailureCounts = new Map();
 const pendingRideConfirmations = new Map();
+const pendingQuoteOrders = new Map();
+const pendingVehicleRequirements = new Map();
 const pendingMapsPickups = new Map();
 const locationDiagnosticsByEvent = new WeakMap();
 const pendingRideFormReplies = new Map();
@@ -76,11 +82,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.4.5 is running"));
+app.get("/", (_req, res) => res.send("OTZ V5.4.6 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.4.5",
+    version: "5.4.6",
     line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
@@ -342,10 +348,27 @@ async function handleText(event) {
     clearPendingRideConfirmation(event);
     return reply(event.replyToken, "已取消叫車。");
   }
+  const vehicleSignal = parseVehicleRequirement(incomingText);
+  if (rideConfirmation && vehicleSignal) {
+    // 待確認時指定/詢問車型或人數：更新加價後總價，pending 狀態保留。
+    rideConfirmation.createdAt = Date.now();
+    return replyPendingVehicleChange(event, rideConfirmation, vehicleSignal);
+  }
   if (rideConfirmation && isPriceQuestion(incomingText)) {
     // 待確認時問價：回答預估車資，pending 狀態保留（並延長效期），不清除。
     rideConfirmation.createdAt = Date.now();
     return replyPendingPriceQuestion(event, rideConfirmation);
+  }
+  if (vehicleSignal && getPendingQuoteOrder(event)) {
+    // 報價卡已出、等客人按確認叫車時問車型：更新該報價單總價並重發報價卡。
+    return replyQuoteVehicleChange(event, vehicleSignal);
+  }
+  if (vehicleSignal && event.source?.type === "user" && !parseRideRequest(incomingText).destination) {
+    // 無路線問車型（例：「七人座多少錢」）：說明加價並引導提供上下車地點，
+    // 需求先記下，客人接著給路線時自動套用，不要沉默。
+    rememberPendingVehicleRequirement(event, vehicleSignal);
+    rememberFareQuoteIntent(event);
+    return reply(event.replyToken, vehicleGuidanceText(vehicleSignal));
   }
 
   if (getPendingMapsPickup(event) && !/^[12]$/u.test(incomingText)) {
@@ -473,6 +496,7 @@ async function handleText(event) {
 
     const estimate = parsed.destination ? await estimateRideFare(parsed, settings) : null;
     if (estimate) parsed = { ...parsed, ...estimate };
+    parsed = attachVehicleRequirement(event, parsed, incomingText);
     rememberPendingRideConfirmation(event, parsed);
     return reply(
       event.replyToken,
@@ -535,6 +559,13 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       `${parsed.pickup} ${destination}`.includes(area.trim())
     );
 
+    // 車型/人數加價：七人座+350、休旅+100、五人以上+100（七人座不疊加五人）。
+    const requirement = resolveVehicleRequirement(event, parsed);
+    const surcharge = computeVehicleSurcharge(requirement);
+    const baseEstimatedFare = fare.estimatedFare;
+    const totalEstimatedFare = baseEstimatedFare + surcharge.total;
+    const rideDetails = mergeRideDetailsWithVehicle(parsed.rideDetails, requirement, surcharge);
+
     const order = await createOrder({
       customer_line_id: event.source?.userId || null,
       pickup: parsed.pickup,
@@ -542,8 +573,8 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       ride_time: parsed.rideTime || null,
       is_reservation: schedule.isReservation,
       scheduled_at: schedule.scheduledAt,
-      passengers: parsed.passengers,
-      ride_details: parsed.rideDetails || null,
+      passengers: requirement.passengers ?? parsed.passengers,
+      ride_details: rideDetails,
       pickup_latitude: route.originLocation?.latitude ?? null,
       pickup_longitude: route.originLocation?.longitude ?? null,
       distance_km: Number(route.distanceKm.toFixed(2)),
@@ -553,7 +584,7 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       time_fare: fare.timeFare,
       toll,
       night_surcharge: fare.nightSurcharge,
-      estimated_fare: fare.estimatedFare,
+      estimated_fare: totalEstimatedFare,
       in_service_area: inServiceArea,
       status: isFareQuoteRequest ? "awaiting_customer" : "pending"
     });
@@ -572,12 +603,19 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       return reply(
         event.replyToken,
         `✅ 已建立叫車單\n訂單：${orderNo(order.id)}\n` +
-          `${formatCustomerRideSummary({ pickup: parsed.pickup, destination, rideDetails: parsed.rideDetails, estimatedFare: hasDestination ? fare.estimatedFare : null })}\n` +
+          `${formatCustomerRideSummary({ pickup: parsed.pickup, destination, rideDetails, estimatedFare: hasDestination ? baseEstimatedFare : null, vehicleRequirement: requirement, vehicleSurcharge: surcharge })}\n` +
           getRideSearchNotice()
       );
     }
 
-    return replyMessages(event.replyToken, [quoteFlex(order)], { event, orderId: order.id });
+    rememberPendingQuoteOrder(event, {
+      orderId: order.id, baseEstimatedFare, requirement, createdAt: Date.now()
+    });
+    return replyMessages(event.replyToken, [quoteFlex({
+      ...order,
+      vehicle_label: vehicleRequirementLabel(requirement) || null,
+      vehicle_surcharge: surcharge.total
+    })], { event, orderId: order.id });
   } catch (error) {
     if (error.code === "LOCATION_UNVERIFIED") {
       if (error.confirmationMessage) return replyLocationClarificationOnce(event, error.confirmationMessage);
@@ -809,7 +847,9 @@ async function handleMapsLinkText(event, incomingText, link) {
       { event, meta: { diagnostics } }
     );
   }
-  const label = resolved.placeName || verified.formattedAddress || verified.query;
+  // 顯示時去掉郵遞區號與「台灣」前綴，地址較乾淨（例：912屏東縣…→屏東縣…）。
+  const label = String(resolved.placeName || verified.formattedAddress || verified.query || "")
+    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, "");
   verified = { ...verified, query: label };
   const key = getRideConfirmationKey(event);
   if (key) {
@@ -833,10 +873,33 @@ async function handleMapsPickupDestination(event, incomingText) {
   const pending = getPendingMapsPickup(event);
   if (!pending) return;
   pending.createdAt = Date.now();
+  // 價格詢問不是下車地點：請先提供下車地點才能試算，狀態保留。
+  const priceOnlyText = String(incomingText || "")
+    .replace(/(?:多少錢|幾多錢|幾錢|車資|費用|價格|價錢|收費|要多少|多少元|怎麼算|如何算|請問|謝謝)/gu, "")
+    .replace(/[，,、:：\s?？。!！~～]/gu, "");
+  if (isPriceQuestion(incomingText) && priceOnlyText.length < 2) {
+    return reply(event.replyToken,
+      `上車地點是「${pending.label}」。\n請先提供下車地點，例如「左營高鐵站」，我才能幫您試算車資。`);
+  }
   const parsedText = parseRideRequest(incomingText);
-  const destinationCandidate = stripRouteFareQuestion(
-    parsedText.destination || parsedText.pickup || incomingText.replace(/^(?:到|去|前往)\s*/u, "")
-  ).trim();
+  // 剝除句首目的地 前綴：「下東港」→東港、「下東港鎮海宮」→東港鎮海宮、
+  // 「到/去/前往/目的地：X」→X。「下」只在後面還剩至少 2 字時剝，
+  // 避免誤傷「下營」這類本身以「下」開頭的地名。
+  const stripDestinationPrefix = value => {
+    let text = String(value || "").trim();
+    let previous;
+    do {
+      previous = text;
+      text = text
+        .replace(/^(?:下車地點|下車地址|目的地|下車|到|去|前往)\s*[：:,，]?\s*/u, "")
+        .replace(/^下(?=.{2,})/u, "")
+        .trim();
+    } while (text !== previous);
+    return text;
+  };
+  const destinationCandidate = stripDestinationPrefix(stripRouteFareQuestion(
+    parsedText.destination || parsedText.pickup || incomingText
+  )).trim();
   if (!destinationCandidate) {
     return reply(event.replyToken,
       `上車地點是「${pending.label}」。\n請提供下車地點，例如「左營高鐵站」，我幫您試算車資。`);
@@ -1160,6 +1223,7 @@ async function handlePostback(event) {
         return reply(event.replyToken, "這筆訂單已處理。");
       }
 
+      clearPendingQuoteOrder(event);
       const updatedOrder = await updateOrder(id, { status: "pending" });
       createAuditLog({
         actor_type: "customer",
@@ -1183,6 +1247,7 @@ async function handlePostback(event) {
     }
 
     if (action === "cancel") {
+      clearPendingQuoteOrder(event);
       clearDispatchSearchPromptForOrder(id);
       await updateOrder(id, {
         status: "cancelled",
@@ -2926,12 +2991,20 @@ function isRideDetectionDisabledSource(event) {
 
 // 客人端叫車摘要：絕不包含 60/20/2 等計費參數（那是派單群組格式）。
 function formatCustomerRideSummary(values) {
-  const fareLine = Number.isFinite(values.estimatedFare) && values.estimatedFare > 0
-    ? `預估車資：約 ${values.estimatedFare} 元`
+  const surcharge = values.vehicleSurcharge ||
+    computeVehicleSurcharge(values.vehicleRequirement);
+  const hasFare = Number.isFinite(values.estimatedFare) && values.estimatedFare > 0;
+  const fareLine = hasFare
+    ? `預估車資：約 ${values.estimatedFare + surcharge.total} 元`
     : "車資依里程試算，確認後提供";
+  const surchargeLines = hasFare && surcharge.total > 0
+    ? [`基本車資：約 ${values.estimatedFare} 元`,
+       ...formatSurchargeLines(values.vehicleRequirement, surcharge)]
+    : [];
   return [
     `上車地點:${values.pickup || ""}`,
     `下車地點:${values.destination || "尚未提供"}`,
+    ...surchargeLines,
     fareLine,
     values.rideDetails || ""
   ].filter(Boolean).join("\n");
@@ -2979,8 +3052,12 @@ async function replyPendingPriceQuestion(event, rideConfirmation) {
       rideConfirmation.parsed = { ...parsed, ...estimate };
     }
   }
+  const surcharge = computeVehicleSurcharge(parsed.vehicleRequirement);
   const fareText = estimatedFare !== null
-    ? `這趟預估車資約 ${estimatedFare} 元（依里程試算，實際以跳表為主）。`
+    ? `這趟預估車資約 ${estimatedFare + surcharge.total} 元（依里程試算，實際以跳表為主）。` +
+      (surcharge.total > 0
+        ? `\n基本車資：約 ${estimatedFare} 元\n${formatSurchargeLines(parsed.vehicleRequirement, surcharge).join("\n")}`
+        : "")
     : "車資以起步價加里程計費，確認叫車後會提供試算金額。";
   return reply(
     event.replyToken,
@@ -2989,6 +3066,165 @@ async function replyPendingPriceQuestion(event, rideConfirmation) {
       `下車地點:${parsed.destination || "尚未提供"}\n` +
       "要叫車請輸入\"1\"，不要叫車請輸入\"2\""
   );
+}
+
+// 車型/人數需求記憶：客人先問車型、再給路線時自動套用（5 分鐘效期）。
+function rememberPendingVehicleRequirement(event, signal) {
+  const key = getRideConfirmationKey(event);
+  if (!key) return;
+  const previous = pendingVehicleRequirements.get(key)?.requirement;
+  pendingVehicleRequirements.set(key, {
+    requirement: mergeVehicleRequirement(previous, signal),
+    createdAt: Date.now()
+  });
+}
+
+function getPendingVehicleRequirement(event) {
+  const key = getRideConfirmationKey(event);
+  if (!key) return null;
+  const pending = pendingVehicleRequirements.get(key);
+  if (!pending) return null;
+  if (Date.now() - pending.createdAt > RIDE_CONFIRMATION_TTL_MS) {
+    pendingVehicleRequirements.delete(key);
+    return null;
+  }
+  return pending.requirement;
+}
+
+// 依序取：parsed 已帶的需求、本則訊息車型訊號、先前記下的需求、人數欄位。
+function resolveVehicleRequirement(event, parsed) {
+  const fromText = parseVehicleRequirement(event?.message?.text || "");
+  let requirement = mergeVehicleRequirement(
+    getPendingVehicleRequirement(event), parsed?.vehicleRequirement || null);
+  requirement = mergeVehicleRequirement(requirement, fromText);
+  if (requirement.passengers === null && Number.isInteger(parsed?.passengers)) {
+    requirement = { ...requirement, passengers: parsed.passengers };
+  }
+  return requirement;
+}
+
+function attachVehicleRequirement(event, parsed, incomingText) {
+  const requirement = resolveVehicleRequirement(
+    { ...event, message: { text: incomingText } }, parsed);
+  return {
+    ...parsed,
+    vehicleRequirement: requirement,
+    passengers: requirement.passengers ?? parsed.passengers,
+    rideDetails: mergeRideDetailsWithVehicle(
+      parsed.rideDetails, requirement, computeVehicleSurcharge(requirement))
+  };
+}
+
+function vehicleGuidanceText(signal) {
+  const requirement = mergeVehicleRequirement(null, signal);
+  const surcharge = computeVehicleSurcharge(requirement);
+  const label = vehicleRequirementLabel(requirement);
+  const lines = [];
+  if (requirement.vehicleType === "seven_seater") {
+    lines.push("七人座加價 350 元（已含大車，五人以上不另收）。");
+  } else if (requirement.vehicleType === "suv") {
+    lines.push("指定休旅車加價 100 元。");
+  }
+  if (surcharge.items.some(item => item.key === "extra_passengers")) {
+    lines.push(`五人以上加價 100 元（您是 ${requirement.passengers} 人）。`);
+  }
+  if (!lines.length) lines.push("車型加價：七人座 +350 元、指定休旅車 +100 元、五人以上 +100 元。");
+  return `${lines.join("\n")}\n` +
+    `已記下您的需求${label ? `（${label}）` : ""}，請提供上下車地點，例如「東港到左營高鐵」，我幫您試算含加價的總價。`;
+}
+
+// 待確認（回 1/2）狀態下變更車型/人數：更新 pending 需求並回更新後總價。
+async function replyPendingVehicleChange(event, rideConfirmation, signal) {
+  const parsed = rideConfirmation.parsed || {};
+  const requirement = mergeVehicleRequirement(parsed.vehicleRequirement, signal);
+  let estimatedFare = Number.isFinite(parsed.estimatedFare) ? parsed.estimatedFare : null;
+  if (estimatedFare === null && parsed.destination) {
+    const settings = await listSettings();
+    const estimate = await estimateRideFare(parsed, settings);
+    if (estimate) estimatedFare = estimate.estimatedFare;
+  }
+  const surcharge = computeVehicleSurcharge(requirement);
+  rideConfirmation.parsed = {
+    ...parsed,
+    ...(estimatedFare !== null ? { estimatedFare } : {}),
+    vehicleRequirement: requirement,
+    passengers: requirement.passengers ?? parsed.passengers,
+    rideDetails: mergeRideDetailsWithVehicle(parsed.rideDetails, requirement, surcharge)
+  };
+  const label = vehicleRequirementLabel(requirement);
+  const fareLines = estimatedFare !== null
+    ? [`基本車資：約 ${estimatedFare} 元`,
+       ...formatSurchargeLines(requirement, surcharge),
+       `更新後預估總價：約 ${estimatedFare + surcharge.total} 元（實際以跳表為主）`]
+    : [...formatSurchargeLines(requirement, surcharge),
+       "車資依里程試算，確認叫車後會提供含加價的試算金額。"];
+  return reply(
+    event.replyToken,
+    `${label ? `已記下車型需求：${label}。` : "已改回一般車型，不收車型加價。"}\n` +
+      `${fareLines.join("\n")}\n` +
+      `上車地點:${parsed.pickup || ""}\n` +
+      `下車地點:${parsed.destination || "尚未提供"}\n` +
+      "要叫車請輸入\"1\"，不要叫車請輸入\"2\""
+  );
+}
+
+// 報價卡待確認訂單追蹤：客人按確認前問車型時更新同一張單，不重複建單/疊加。
+function rememberPendingQuoteOrder(event, pending) {
+  const key = getRideConfirmationKey(event);
+  if (!key) return;
+  pendingQuoteOrders.set(key, pending);
+}
+
+function getPendingQuoteOrder(event) {
+  const key = getRideConfirmationKey(event);
+  if (!key) return null;
+  const pending = pendingQuoteOrders.get(key);
+  if (!pending) return null;
+  if (Date.now() - pending.createdAt > RIDE_CONFIRMATION_TTL_MS) {
+    pendingQuoteOrders.delete(key);
+    return null;
+  }
+  return pending;
+}
+
+function clearPendingQuoteOrder(event) {
+  const key = getRideConfirmationKey(event);
+  if (key) pendingQuoteOrders.delete(key);
+}
+
+async function replyQuoteVehicleChange(event, signal) {
+  const pending = getPendingQuoteOrder(event);
+  const order = pending ? await getOrder(pending.orderId) : null;
+  if (!pending || !order || order.status !== "awaiting_customer") {
+    clearPendingQuoteOrder(event);
+    rememberPendingVehicleRequirement(event, signal);
+    rememberFareQuoteIntent(event);
+    return reply(event.replyToken, vehicleGuidanceText(signal));
+  }
+  const requirement = mergeVehicleRequirement(pending.requirement, signal);
+  const surcharge = computeVehicleSurcharge(requirement);
+  const totalEstimatedFare = pending.baseEstimatedFare + surcharge.total;
+  const updatedOrder = await updateOrder(order.id, {
+    estimated_fare: totalEstimatedFare,
+    passengers: requirement.passengers ?? order.passengers,
+    ride_details: mergeRideDetailsWithVehicle(order.ride_details, requirement, surcharge)
+  });
+  pending.requirement = requirement;
+  pending.createdAt = Date.now();
+  const label = vehicleRequirementLabel(requirement);
+  const text = `${label ? `已記下車型需求：${label}。` : "已改回一般車型，不收車型加價。"}\n` +
+    `基本車資：約 ${pending.baseEstimatedFare} 元\n` +
+    (surcharge.total > 0 ? `${formatSurchargeLines(requirement, surcharge).join("\n")}\n` : "") +
+    `更新後預估總價：約 ${totalEstimatedFare} 元（實際以跳表為主）\n` +
+    "確認沒問題請按下方「確認叫車」。";
+  return replyMessages(event.replyToken, [
+    { type: "text", text },
+    quoteFlex({
+      ...updatedOrder,
+      vehicle_label: label || null,
+      vehicle_surcharge: surcharge.total
+    })
+  ], { event, orderId: order.id });
 }
 
 function formatRideRequestTemplate(values) {
@@ -3133,5 +3369,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.4.5 listening on ${port}`);
+  console.log(`OTZ V5.4.6 listening on ${port}`);
 });

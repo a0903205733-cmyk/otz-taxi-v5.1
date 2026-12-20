@@ -213,6 +213,7 @@ function mapsHarness(t, { resolved } = {}) {
     parseRideRequest: text => ({ pickup: text, destination: "", passengers: null, rideTime: "" }),
     stripRouteFareQuestion: text => text.replace(/多少錢$/u, ""),
     isFareQuoteInlineRequest: () => false,
+    isPriceQuestion: () => false,
     hasFareQuoteIntentToday: () => false,
     rememberFareQuoteIntent() {},
     listSettings: async () => ({}),

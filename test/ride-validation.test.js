@@ -5,6 +5,10 @@ import vm from "node:vm";
 import { parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode } from "../src/parser.js";
 import { validateRideLocations, validateLocation, validateCoordinates } from "../src/locations.js";
 import { extractMapsLink, resolveMapsLink } from "../src/maps-link.js";
+import {
+  parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
+  vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
+} from "../src/vehicle-surcharge.js";
 import { isIntakeGroup, parseIntakeMention, formatIntakeDispatch } from "../src/group-intake.js";
 import { getRoute, getRouteBetweenLocations } from "../src/maps.js";
 import { calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip } from "../src/fare.js";
@@ -672,6 +676,17 @@ function harness(t, options = {}) {
     startHumanHandoff: async (sourceKey, reason) => calls.handoffs.push({ sourceKey, reason }),
     getLineSourceKey: () => "group:intake", replyLineSourceId: () => calls.replies.push("group-id"),
     validateRideLocations, validateLocation, validateCoordinates, extractMapsLink, resolveMapsLink,
+    parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
+    vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
+    getPendingQuoteOrder: () => null, clearPendingQuoteOrder() {},
+    rememberPendingQuoteOrder() {}, rememberPendingVehicleRequirement() {},
+    getPendingVehicleRequirement: () => null,
+    replyQuoteVehicleChange: async () => {}, replyPendingVehicleChange: async () => {},
+    vehicleGuidanceText: () => "車型加價引導",
+    resolveVehicleRequirement: (event, parsed) => mergeVehicleRequirement(
+      parsed?.vehicleRequirement || null,
+      parseVehicleRequirement(event?.message?.text || "")),
+    attachVehicleRequirement: (event, parsed) => parsed,
     getRoute, getRouteBetweenLocations, calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
     isDispatchBotTagged: () => false,
     getPendingDispatchSearchPrompt: () => null,
