@@ -46,6 +46,10 @@ let dispatchTokenCursor = 0;
 const realtimeClients = new Set();
 const pickupEtaCache = new Map();
 const humanHandoffTimers = new Map();
+// 主題式靜音（v5.4.12）：真人接手期間叫車/FAQ 照常處理，只有需真人主題
+// 與閒聊靜音；連續未回應計數與「已通知真人」提醒（同一靜音期只回一次）。
+const humanHandoffUnanswered = new Map();
+const handoffNoteEvents = new WeakSet();
 const dailyFareQuoteIntents = new Map();
 const fareQuoteFailureCounts = new Map();
 const pendingRideConfirmations = new Map();
@@ -84,11 +88,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.4.11 is running"));
+app.get("/", (_req, res) => res.send("OTZ V5.4.12 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.4.11",
+    version: "5.4.12",
     line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
@@ -276,7 +280,7 @@ async function handleLineEventInner(event) {
 
     if (HUMAN_HANDOFF_KEYWORDS.has(incomingText)) {
       await startHumanHandoff(sourceKey, "keyword");
-      return reply(event.replyToken, "已切換人工處理，此聊天窗口的機器人自動回覆已關閉，3 分鐘無真人客服回應後會自動恢復。");
+      return reply(event.replyToken, "已切換人工處理；叫車與常見問題機器人仍會協助回覆，真人客服也會一併確認，3 分鐘無真人客服回應後會自動恢復。");
     }
 
     if (isDispatchBotTagged(event, incomingText)) {
@@ -312,8 +316,14 @@ async function handleLineEventInner(event) {
   }
 
   if (await isLineSourceMuted(sourceKey)) {
+    // 主題式靜音：真人接手期間，明確叫車意圖與 FAQ 照常由機器人處理
+    // （回覆尾註真人一併確認），只有需真人主題/閒聊靜音等真人。
     if (event.type === "message" && event.message.type === "text") {
       return handleMutedText(event);
+    }
+    if (event.type === "postback") {
+      handoffNoteEvents.add(event);
+      return handlePostback(event);
     }
     console.log(`Muted LINE source skipped: ${sourceKey}`);
     return;
@@ -355,7 +365,7 @@ async function handleText(event) {
   if (event.source?.type === "user" && !hasLabeledForm &&
       typeof shouldEscalateByRule === "function" && shouldEscalateByRule(incomingText)) {
     // 來回/包車/客訴/議價等依規則轉真人：先回覆客人再觸發 handoff，不要沉默。
-    // 待確認叫車先保留，真人一併確認（handoff 期間回 1/2 不會被機器人處理）。
+    // 待確認叫車先保留，真人一併確認（handoff 期間回 1/2 仍由機器人處理）。
     if (rideConfirmation) rideConfirmation.createdAt = Date.now();
     return replyEscalationByRule(event, incomingText, rideConfirmation);
   }
@@ -419,7 +429,8 @@ async function handleText(event) {
   }
 
   if (!rideConfirmation && !hasLabeledForm && event.source?.type === "user" &&
-      !getPendingMapsPickup(event) && isGeneralQuestionText(incomingText) &&
+      isGeneralQuestionText(incomingText) &&
+      (!getPendingMapsPickup(event) || generalFaqReplyText(incomingText)) &&
       !parseRideRequest(incomingText).destination) {
     // 一般狀態的明確問題（營業時間、付款、取消等）也要回覆，不要把整句
     // 當地點驗證失敗後沉默。
@@ -715,56 +726,72 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
   }
 }
 
+// 真人接手期間主題式靜音（v5.4.12）：
+// - 明確叫車意圖（標籤表單、Maps 連結、A到B路線/問價、預約時間、
+//   車型加價、待確認回 1/2、補下車地點）與規則 FAQ 照常處理，
+//   回覆尾註「真人客服也會一併確認」（replyMessages 統一加）。
+// - 來回/包車/客訴等需真人主題、閒聊、無法歸類維持靜音等真人；
+//   連續 2 則無回應時回一句「已通知真人客服，請稍等」，同一靜音期只回一次。
 async function handleMutedText(event) {
   const incomingText = String(event.message.text || "").trim();
-  if (isFareQuoteKeyword(incomingText)) {
-    rememberFareQuoteIntent(event);
-    return reply(event.replyToken, "請問上下車地點");
-  }
-
-  if (isFareQuoteInlineRequest(incomingText)) rememberFareQuoteIntent(event);
-  const quoteText = incomingText.replace(/^(?:試算車資|我(?:想|想要|要)試算車資)[，,、:：\s]*/u, "");
-  const parsed = parseRideRequest(quoteText);
-  if (!parsed.pickup || !parsed.destination) {
-    console.log("Muted LINE source ignored non-quote message");
+  const sourceKey = getLineSourceKey(event);
+  if (classifyMutedText(event, incomingText) === "human") {
+    const state = humanHandoffUnanswered.get(sourceKey) || { count: 0, reminded: false };
+    state.count += 1;
+    humanHandoffUnanswered.set(sourceKey, state);
+    console.log(`Muted LINE source topic held for human (${state.count} unanswered)`);
+    if (state.count >= 2 && !state.reminded) {
+      state.reminded = true;
+      return reply(event.replyToken,
+        "已通知真人客服，請稍等喔。\n" +
+        "叫車可以直接傳上下車地點（例：「東港到左營高鐵」），我會先幫您試算車資，真人客服也會一併確認。",
+        { event, meta: { diagnostics: { reason: "handoff_unanswered_reminder" } } });
+    }
     return;
   }
+  const state = humanHandoffUnanswered.get(sourceKey);
+  if (state) state.count = 0;
+  handoffNoteEvents.add(event);
+  return handleText(event);
+}
 
-  try {
-    const settings = await listSettings();
-    const route = parsed.verifiedLocations?.pickup?.location &&
-        parsed.verifiedLocations?.destination?.location
-      ? await getRouteBetweenLocations(
-        parsed.verifiedLocations.pickup.location,
-        parsed.verifiedLocations.destination.location,
-        process.env.GOOGLE_MAPS_API_KEY,
-        settings
-      )
-      : await getRoute(
-        parsed.pickup,
-        parsed.destination,
-        process.env.GOOGLE_MAPS_API_KEY,
-        settings
-      );
-    const toll = Number(settings.default_toll ?? process.env.DEFAULT_TOLL ?? 0);
-    const fare = isDonggangTownTrip(parsed.pickup, parsed.destination, route) && isDonggangNightFareTime()
-      ? calculateDonggangTownFare()
-      : calculateFare(route.distanceKm, route.durationMin, toll, settings);
-
-    return reply(
-      event.replyToken,
-      "試算車資如下：\n" +
-        `上車：${parsed.pickup}\n` +
-        `下車：${parsed.destination}\n` +
-        `距離：約 ${Number(route.distanceKm).toFixed(1)} 公里\n` +
-        `車程：約 ${Math.ceil(Number(route.durationMin))} 分鐘\n` +
-        `預估車資：約 ${fare.estimatedFare} 元`
-    );
-  } catch (error) {
-    if (error.confirmationMessage) return replyLocationClarificationOnce(event, error.confirmationMessage);
-    console.error("Muted quote error:", error);
-    return;
+// 靜音期間訊息分類："ride"/"faq" 機器人照常處理，"human" 靜音等真人。
+function classifyMutedText(event, incomingText) {
+  const input = String(incomingText || "").trim();
+  if (!input) return "human";
+  // 來回/包車/客訴/議價/遺失物/收據等需真人主題優先靜音，不搶答。
+  if (typeof shouldEscalateByRule === "function" && shouldEscalateByRule(input)) {
+    return "human";
   }
+  if (extractMapsLink(input)) return "ride";
+  const form = parseRideFormSubmission(input);
+  if (form.pickup || form.destination) return "ride";
+  if (input === "我想叫車" || input === "我要叫車") return "ride";
+  if (isFareQuoteKeyword(input) || isFareQuoteInlineRequest(input)) return "ride";
+  const rideConfirmation = getPendingRideConfirmation(event);
+  const vehicleSignal = parseVehicleRequirement(input);
+  const reservation = parseReservationText(input);
+  if (rideConfirmation &&
+      (/^[12]$/u.test(input) || vehicleSignal || reservation || isPriceQuestion(input))) {
+    return "ride";
+  }
+  if (getPendingQuoteOrder(event) && (vehicleSignal || reservation)) return "ride";
+  const dispatchSearchPrompt = getPendingDispatchSearchPrompt(event);
+  if (dispatchSearchPrompt && /^[12]$/u.test(input)) return "ride";
+  // 車型/人數加價詢問或指定（例：「七人座多少錢」）照常回覆。
+  if (vehicleSignal) return "ride";
+  // 預約時間（例：「想預約明天早上4:30」「2:30幫我到上車地點」）照常記下。
+  if (reservation && isReservationOnlyText(input, reservation)) return "ride";
+  const parsed = parseRideRequest(input);
+  if (parsed.pickup && parsed.destination) return "ride";
+  // 已給 Maps 連結上車、等補下車地點：補地點照常處理（FAQ 先攔，見下）。
+  if (getPendingMapsPickup(event) && !generalFaqReplyText(input)) return "ride";
+  // 試算車資流程中補地點/問價照常處理。
+  if (hasFareQuoteIntentToday(event) && (parsed.pickup || isPriceQuestion(input))) {
+    return "ride";
+  }
+  if (generalFaqReplyText(input)) return "faq";
+  return "human";
 }
 
 function isFareQuoteKeyword(text) {
@@ -861,7 +888,7 @@ async function replyAiOrWelcome(event, incomingText, settings) {
 function isGeneralQuestionText(text) {
   const input = String(text || "").trim();
   if (!input || input.length > 60) return false;
-  return /[?？]|嗎|請問|怎麼|如何|可以|有沒有|是不是|營業|24\s*小時|付款|支付|取消|保證|寵物|輪椅|兒童座椅|抽煙|抽菸|禁菸|服務範圍|有車|多久|出口|集合|行李|司機電話|改時間|小琉球|船班|接機|哪裡等|哪邊等/u
+  return /[?？]|嗎|請問|怎麼|如何|可以|有沒有|是不是|營業|24\s*小時|付款|支付|取消|保證|寵物|輪椅|兒童座椅|抽煙|抽菸|禁菸|服務範圍|有車|多久|出口|集合|行李|司機電話|改時間|小琉球|船班|接機|哪裡等|哪邊等|哪裡上車|哪邊上車/u
     .test(input);
 }
 
@@ -887,9 +914,9 @@ function generalFaqReplyText(text) {
   if (/(?:機場|接機).*(?:出口|集合|哪裡等|哪邊等)|(?:出口|集合).*(?:機場|接機)|國內線|國際線/u.test(input)) {
     return "機場接機在出口接喔，您跟我們說國內線或國際線、幾號出口，司機會直接過去；落地拿完行李再跟我們說一聲就可以。";
   }
-  // 高鐵集合（歷史問法少，依機場模式回答，不編造專用接送區）。
-  if (/高鐵.*(?:出口|集合|哪裡等|哪邊等)|(?:出口|集合).*高鐵/u.test(input)) {
-    return "高鐵站接送您跟我們說在哪個出口等，司機會直接過去喔。";
+  // 左營高鐵集合（使用者 2026-12-20 確認）：慣用集合點是高鐵四樓。
+  if (/高鐵.*(?:出口|集合|哪裡等|哪邊等|哪裡上車|哪邊上車|上車地點)|(?:出口|集合).*高鐵/u.test(input)) {
+    return "左營高鐵請到高鐵四樓集合上車喔，司機會到四樓接您；到了跟我們說一聲就可以。";
   }
   // 東港碼頭/小琉球（歷史 94 則）：載到東港碼頭搭船，不載到島上。
   if (/小琉球|碼頭.*(?:集合|搭船|船班)|船班/u.test(input)) {
@@ -971,7 +998,7 @@ async function replyEscalationByRule(event, incomingText, rideConfirmation) {
     ? `${topic}由專人為您確認，已轉真人客服，請稍等喔。`
     : "已轉真人客服協助，請稍等喔。";
   const tail = rideConfirmation
-    ? "\n您待確認的叫車先保留，真人客服會一併跟您確認。"
+    ? "\n您待確認的叫車先保留，真人客服會一併跟您確認；要先確認叫車也可以輸入\"1\"，不要叫車輸入\"2\"。"
     : "";
   return reply(event.replyToken, `${head}${tail}`,
     { event, meta: { diagnostics: { reason: "rule_escalate" } } });
@@ -2836,6 +2863,21 @@ function createLegacyUserMentionMessage(userId, label, body) {
 
 async function replyMessages(replyToken, messages, options = {}) {
   const errors = [];
+  // 真人接手期間機器人代回（叫車/FAQ）統一尾註，讓客人知道真人也會確認；
+  // 已含轉真人字樣的回覆不重複加。flex 報價卡後補一則文字。
+  const noteEvent = options.event ||
+    (typeof lineEventContext !== "undefined" ? lineEventContext.getStore() : null);
+  if (noteEvent && typeof handoffNoteEvents !== "undefined" &&
+      handoffNoteEvents.has(noteEvent)) {
+    const note = "真人客服也會一併確認喔。";
+    const texts = messages.filter(message => message?.type === "text");
+    if (!texts.some(message => /真人客服也會一併確認|已轉真人客服/u.test(message.text || ""))) {
+      messages = texts.length
+        ? messages.map(message => message === texts[texts.length - 1]
+            ? { ...message, text: `${message.text}\n${note}` } : message)
+        : [...messages, { type: "text", text: note }];
+    }
+  }
 
   for (const account of getReplyLineAccounts()) {
     try {
@@ -3711,6 +3753,7 @@ async function isLineSourceMuted(sourceKey) {
 async function startHumanHandoff(sourceKey, reason) {
   if (!sourceKey) return;
   await setLineSourceMuted(sourceKey, true);
+  humanHandoffUnanswered.set(sourceKey, { count: 0, reminded: false });
 
   if (humanHandoffTimers.has(sourceKey)) {
     clearTimeout(humanHandoffTimers.get(sourceKey));
@@ -3724,6 +3767,7 @@ async function startHumanHandoff(sourceKey, reason) {
       console.error(`Human handoff auto-resume failed for ${sourceKey}:`, error);
     } finally {
       humanHandoffTimers.delete(sourceKey);
+      humanHandoffUnanswered.delete(sourceKey);
     }
   }, HUMAN_HANDOFF_AUTO_RESUME_MS);
 
@@ -3737,6 +3781,7 @@ async function stopHumanHandoff(sourceKey) {
     clearTimeout(humanHandoffTimers.get(sourceKey));
     humanHandoffTimers.delete(sourceKey);
   }
+  humanHandoffUnanswered.delete(sourceKey);
   await setLineSourceMuted(sourceKey, false);
 }
 
@@ -3812,5 +3857,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.4.11 listening on ${port}`);
+  console.log(`OTZ V5.4.12 listening on ${port}`);
 });

@@ -678,6 +678,7 @@ function harness(t, options = {}) {
     askAiCustomerService: async () => options.aiReply || null,
     listRecentMessages: async () => [],
     fareQuoteFailureCounts: new Map(), pendingMapsPickups: new Map(),
+    humanHandoffUnanswered: new Map(), handoffNoteEvents: new WeakSet(),
     locationDiagnosticsByEvent: new WeakMap(), getRideConfirmationKey: () => "test-key",
     RIDE_CONFIRMATION_TTL_MS: 5 * 60 * 1000,
     dailyFareQuoteIntents: new Map(),
@@ -735,7 +736,7 @@ function harness(t, options = {}) {
     },
     normalizeLineText: text => text
   });
-  for (const name of ["handleLineEvent", "handleLineEventInner", "handleText", "createLineRideOrder", "handleMutedText", "getVerifiedRideInput",
+  for (const name of ["handleLineEvent", "handleLineEventInner", "handleText", "createLineRideOrder", "handleMutedText", "classifyMutedText", "getVerifiedRideInput",
     "isFareQuoteKeyword", "isFareQuoteInlineRequest", "getValidatedCapturedRoute", "extractCapturedRoute", "dispatchTestOrder",
     "replyLocationClarificationOnce", "isDispatchTestCommand", "isPriceQuestion",
     "getDailyFareQuoteIntentKey", "getTaipeiDateKey", "noteFareQuoteFailure", "resetFareQuoteFailures",
@@ -1184,7 +1185,9 @@ test("valid single-pickup confirmation writes verified coordinates", async t => 
 test("muted quote handler applies the same strict validation", async t => {
   const { context, calls, event } = harness(t, { geocode: [geocodeResult({ partial_match: true })] });
   await context.handleMutedText(event(`試算車資 ${ADDRESS}到${TEMPLE}`));
-  assert.equal(calls.replies.length, 0);
+  // v5.4.12 主題式靜音：驗證不過回引導文字不沉默，但仍不建單、不算路線。
+  assert.equal(calls.replies.length, 1);
+  assert.match(calls.replies[0], /無法確認地點/u);
   assert.equal(calls.orders.length, 0);
   assert.equal(calls.google.some(call => call.url.includes("computeRoutes")), false);
 });
