@@ -9,8 +9,16 @@ const db = createClient(
 
 export async function createOrder(values) {
   const { data, error } = await db.from("orders").insert(values).select("*").single();
-  if (error) throw error;
-  return data;
+  if (!error) return data;
+  // v5.5 fleet 欄位 migration 未跑時退回相容寫法（來源另記在 ride_details），
+  // 不讓訂單因欄位未建而失敗；migration 跑完後自動寫入 fleet 欄位。
+  if (values?.fleet && /fleet/iu.test(error.message || "")) {
+    const { fleet, ...rest } = values;
+    const retry = await db.from("orders").insert(rest).select("*").single();
+    if (retry.error) throw retry.error;
+    return { ...retry.data, fleet };
+  }
+  throw error;
 }
 
 export async function listOrders() {
@@ -296,7 +304,9 @@ export async function finishDispatchArrival(id, source, status) {
 // 對話紀錄：失敗只記 log，絕不影響回覆流程（messages 表未建時也只是記不進去）。
 export async function logMessage(values) {
   try {
-    const { error } = await db.from("messages").insert({
+    const fleet = values.fleet || values.meta?.fleet || "otz";
+    const row = {
+      fleet,
       source_type: values.source_type || "user",
       source_id: values.source_id || null,
       line_user_id: values.line_user_id || null,
@@ -305,8 +315,14 @@ export async function logMessage(values) {
       message_type: values.message_type || "text",
       content: values.content ?? null,
       order_id: values.order_id ?? null,
-      meta: values.meta || {}
-    });
+      meta: { ...(values.meta || {}), fleet }
+    };
+    let { error } = await db.from("messages").insert(row);
+    if (error && /fleet/iu.test(error.message || "")) {
+      // migration 未跑：fleet 先只存 meta，檢討接口照樣讀得到。
+      const { fleet: _fleet, ...rest } = row;
+      ({ error } = await db.from("messages").insert(rest));
+    }
     if (error) throw error;
   } catch (error) {
     console.error("logMessage failed:", error?.message || error);
@@ -314,16 +330,20 @@ export async function logMessage(values) {
 }
 
 // AI 客服上下文：取同一來源最近的對話（舊到新）。失敗回空陣列，不影響回覆。
-export async function listRecentMessages(sourceId, limit = 10) {
+export async function listRecentMessages(sourceId, limit = 10, fleet = "otz") {
   if (!sourceId) return [];
   try {
     const { data, error } = await db.from("messages")
-      .select("direction, sender_type, content, created_at")
+      .select("direction, sender_type, content, created_at, meta")
       .eq("source_id", sourceId)
       .order("created_at", { ascending: false })
-      .limit(limit);
+      .limit(Math.max(limit * 3, limit));
     if (error) throw error;
-    return (data || []).reverse();
+    // 同一客人加三個車隊時 AI 上下文只取本車隊對話（舊紀錄無 fleet 視為 OTZ）。
+    return (data || [])
+      .filter(row => (row.meta?.fleet || "otz") === fleet)
+      .slice(0, limit)
+      .reverse();
   } catch (error) {
     console.error("listRecentMessages failed:", error?.message || error);
     return [];
@@ -338,13 +358,18 @@ export function toReviewMessage(row) {
     created_at: row.created_at,
     source_type: row.source_type,
     conversation_key: row.source_id
-      ? crypto.createHash("sha256").update(String(row.source_id)).digest("hex").slice(0, 8)
+      ? crypto.createHash("sha256")
+        .update((row.fleet || row.meta?.fleet || "otz") === "otz"
+          ? String(row.source_id)
+          : `${row.fleet || row.meta?.fleet}:${row.source_id}`)
+        .digest("hex").slice(0, 8)
       : null,
     direction: row.direction,
     sender_type: row.sender_type,
     message_type: row.message_type,
     content: row.content,
     order_id: row.order_id,
+    fleet: row.fleet || row.meta?.fleet || "otz",
     // 只露出診斷資訊（失敗原因代碼/候選統計），不回傳 message_id 等原始 meta。
     ...(row.meta?.diagnostics ? { meta: { diagnostics: row.meta.diagnostics } } : {})
   };

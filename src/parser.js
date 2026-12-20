@@ -62,7 +62,7 @@ export function parseRideRequest(text) {
 
   let pickup = "";
   let destination = "";
-  const labeled = routeText.match(/(?:從|上車(?:地點)?)[：:\s]*(.+?)\s*(?:到|至|前往|下車(?:地點)?)[：:\s]*(.+)$/u);
+  const labeled = routeText.match(/(?:從|上車(?:地點|點)?)[：:\s]*(.+?)\s*(?:到|至|前往|回|下車(?:地點|點)?)[：:\s]*(.+)$/u);
   const route = labeled || routeText.match(/^(.+?)\s*(?:到|至|前往)\s*(.+)$/u);
   if (route) {
     pickup = cleanPlace(route[1]);
@@ -220,7 +220,7 @@ function isLikelyLocation(value) {
 }
 
 const PERIOD_WORD = "(?:凌晨|半夜|清晨|早上|上午|中午|下午|傍晚|晚上|晚間)";
-const CLOCK_WORD = "(?:\\d{1,2}(?::\\d{1,2}|點(?:半|\\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)";
+const CLOCK_WORD = "(?:\\d{1,2}(?:[:.]\\d{1,2}|點(?:半|\\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)";
 
 function extractRideTime(text) {
   const patterns = [
@@ -242,7 +242,7 @@ function extractRideTime(text) {
 }
 
 function parseClock(text) {
-  let match = String(text).match(/(\d{1,2}):(\d{2})/);
+  let match = String(text).match(/(\d{1,2})[:.](\d{2})(?!\d)/);
   if (match) return validClock(Number(match[1]), Number(match[2]));
   match = String(text).match(/(\d{1,2})點(?:\s*(半|\d{1,2})分?)?/);
   if (match) return validClock(Number(match[1]), match[2] === "半" ? 30 : Number(match[2] || 0));
@@ -292,11 +292,11 @@ function cleanPlace(value) {
     .trim());
 }
 
-const PICKUP_LABEL = "(?:上車(?:地點|地址)?|起點|出發(?:地點|地)?)";
-const DESTINATION_LABEL = "(?:下車(?:地點|地址)?|目的地|終點|到達(?:地點|地)?)";
+const PICKUP_LABEL = "(?:上車(?:地點|地址|點)?|起點|出發(?:地點|地)?)";
+const DESTINATION_LABEL = "(?:下車(?:地點|地址|點)?|目的地|終點|到達(?:地點|地)?)";
 // 標籤後必須有冒號或空白才算表單，避免「上車地點由 Google Maps 連結提供」
 // 這類摘要文字被誤判成表單值。
-const LABEL_SEPARATOR = "(?:\\s*[：:;；]\\s*|\\s+)";
+const LABEL_SEPARATOR = "(?:\\s*[：:;；是]\\s*|\\s+)";
 
 function labeledLineValue(line, labelPattern, shortLabel) {
   return line.match(new RegExp(
@@ -322,6 +322,16 @@ function extractLabeledRideForm(value) {
       `${DESTINATION_LABEL}(?:（[^）]*）|\\([^)]*\\))?${LABEL_SEPARATOR}([^\\n]+)`, "u"))?.[1];
     pickup = pickup || inlinePickup;
     destination = destination || inlineDestination;
+  }
+
+  // 「下車林邊火車站」「下車是枋寮新海岸」：標籤後無分隔符也認（排除下車地點/下車了）。
+  if (!destination) {
+    destination = lines.map(line =>
+      line.match(/^下車(?!地點|地址|點|了)(?:是)?(.{2,})$/u)?.[1]).find(Boolean);
+  }
+  if (!pickup) {
+    pickup = lines.map(line =>
+      line.match(/^上車(?!地點|地址|點|了)(?:是)?(.{2,})$/u)?.[1]).find(Boolean);
   }
 
   const stopPickup = new RegExp(
@@ -414,7 +424,7 @@ export function extractSingleAddressPickup(value) {
 // 不要交給 AI 自由發揮（AI 無法建單，更不可宣稱已安排尋車）。
 export function isRideRequestOnlyText(value) {
   const text = String(value || "").trim();
-  return /^(?:請問|請|麻煩(?:你|您)?)?\s*(?:幫我|替我)?\s*(?:我想|我想要|想要|想|我要|要|需要)?\s*叫車(?:喔|哦|啊|呀|啦|了|謝謝(?:你|您)?|麻煩了)?[。!！~～\s]*$/u.test(text) ||
+  return /^(?:哈嘍|哈囉|你好|您好|早安|午安|晚安)?[，,\s]*(?:請問|請|麻煩(?:你|您)?)?\s*(?:幫我|替我)?\s*(?:我想|我想要|想要|想|我要|要|需要)?\s*叫車(?:喔|哦|啊|呀|啦|了|謝謝(?:你|您)?|麻煩了)?[。!！~～\s]*$/u.test(text) ||
     /^(?:請問)?(?:可以|能)叫車嗎[?？。!！~～\s]*$/u.test(text);
 }
 
@@ -435,7 +445,7 @@ export function extractSinglePickupCandidate(value, options = {}) {
   const parsed = parseRideRequest(withoutPrice);
   if (parsed.destination) return null;
   let pickup = String(parsed.pickup || "").trim()
-    .replace(/^(?:請問|麻煩(?:你|您)?|請)?\s*(?:幫我叫車|我想叫車|我要叫車|叫車|我現在在|我在|位置在|地址是|上車地點|上車地址|上車|起點)\s*[：:,，]?\s*/u, "")
+    .replace(/^(?:請問|麻煩(?:你|您)?|請)?\s*(?:幫我叫車|我想叫車|我要叫車|叫車|我現在在|我在|位置在|地址是|地址重新給你一次|上車地點|上車地址|上車|起點|我要從|我想從|從)\s*[：:,，]?\s*/u, "")
     .replace(/[，,、\s]*(?:上車地點|上車地址|上車)$/u, "")
     .trim();
   if (!pickup || pickup.length < 2 || pickup.length > 60) return null;
@@ -444,7 +454,7 @@ export function extractSinglePickupCandidate(value, options = {}) {
   if (/[。；;]/u.test(pickup)) return null;
 
   const explicit = Boolean(extractSingleAddressPickup(pickup)) ||
-    /(?:火車站|車站|高鐵站|機場|碼頭|港口|漁港|醫院|診所|學校|大學|高中|國中|國小|宮|廟|寺|教堂|市場|夜市|飯店|旅館|民宿|公園|圖書館|體育館|文化中心|活動中心|服務中心|轉運站)$/u.test(pickup) ||
+    /(?:火車站|車站|高鐵站|機場|碼頭|港口|漁港|醫院|診所|學校|大學|高中|國中|國小|宮|廟|寺|教堂|市場|夜市|飯店|旅館|民宿|公園|圖書館|體育館|文化中心|活動中心|服務中心|轉運站|便利商店|門市|全家|萊爾富|KTV|ktv)$/iu.test(pickup) ||
     /^[\p{Script=Han}]{2,4}(?:區|鄉|鎮|市)$/u.test(pickup);
   if (!options.formPending && !explicit) {
     return { pickup, explicit: false, passengers: parsed.passengers, rideTime: parsed.rideTime };

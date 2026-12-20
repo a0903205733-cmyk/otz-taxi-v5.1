@@ -1,0 +1,160 @@
+// 三車隊多租戶設定（v5.5.0）：OTZ / NTR / SYD 共用同一程式與司機池，
+// 各自 LINE channel、品牌與報價參數。報價設定來源（優先序）：
+// 1. settings 表 fleet_fares（JSON：{ "ntr": { "base_fare": 70, ... } }）
+//    或 fare_ntr / fare_syd / fare_otz（JSON 物件）
+// 2. 環境變數 FARE_<車隊>_<參數>（例 FARE_NTR_BASE_FARE）
+// 3. settings 表既有全域費率（base_fare/per_km/...，即 OTZ 現行規則）
+// 4. 程式預設（起跳60/每公里20/每分鐘2/低消100/七人座350/休旅100/五人100）
+// 未設定 NTR/SYD 報價時，預設沿用 OTZ 現行規則（使用者之後提供再改設定）。
+
+export const FLEET_IDS = ["otz", "ntr", "syd"];
+
+export const FLEETS = {
+  otz: { id: "otz", code: "OTZ", brand: "OTZ車隊", webhookPath: "/webhook/otz" },
+  ntr: { id: "ntr", code: "NTR", brand: "NTR車隊", webhookPath: "/webhook/ntr" },
+  syd: { id: "syd", code: "SYD", brand: "SYD車隊", webhookPath: "/webhook/syd" }
+};
+
+export function normalizeFleet(value) {
+  const fleet = String(value || "").trim().toLowerCase();
+  return FLEET_IDS.includes(fleet) ? fleet : "otz";
+}
+
+export function fleetBrand(fleet) {
+  return FLEETS[normalizeFleet(fleet)].brand;
+}
+
+export function fleetCode(fleet) {
+  return FLEETS[normalizeFleet(fleet)].code;
+}
+
+// 每車隊 LINE channel 金鑰。OTZ 相容既有變數名
+// （LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN），
+// 新命名 LINE_CHANNEL_SECRET_OTZ / LINE_CHANNEL_ACCESS_TOKEN_OTZ 亦可，
+// NTR/SYD 用 _NTR / _SYD 後綴。只回傳值給程式使用，不可寫入 log。
+export function getFleetChannelConfig(fleet, env = process.env) {
+  const id = normalizeFleet(fleet);
+  const suffix = id.toUpperCase();
+  const secret = String(
+    env[`LINE_CHANNEL_SECRET_${suffix}`] ||
+    (id === "otz" ? env.LINE_CHANNEL_SECRET : "") || ""
+  ).trim();
+  const accessToken = String(
+    env[`LINE_CHANNEL_ACCESS_TOKEN_${suffix}`] ||
+    (id === "otz" ? env.LINE_CHANNEL_ACCESS_TOKEN : "") || ""
+  ).trim();
+  return { fleet: id, secret, accessToken, configured: Boolean(secret && accessToken) };
+}
+
+export function fleetChannelStatus(env = process.env) {
+  return Object.fromEntries(FLEET_IDS.map(id => {
+    const config = getFleetChannelConfig(id, env);
+    return [id, {
+      brand: FLEETS[id].brand,
+      webhook_path: FLEETS[id].webhookPath,
+      configured: config.configured,
+      has_secret: Boolean(config.secret),
+      has_access_token: Boolean(config.accessToken)
+    }];
+  }));
+}
+
+const FARE_KEYS = [
+  "base_fare", "per_km", "per_minute", "min_fare", "night_surcharge",
+  "default_toll", "seven_seater_surcharge", "suv_surcharge",
+  "extra_passengers_surcharge", "donggang_night_fare",
+  "donggang_night_fare_enabled"
+];
+
+const FARE_DEFAULTS = {
+  base_fare: 60,
+  per_km: 20,
+  per_minute: 2,
+  min_fare: 100,
+  night_surcharge: 0,
+  default_toll: 0,
+  seven_seater_surcharge: 350,
+  suv_surcharge: 100,
+  extra_passengers_surcharge: 100,
+  donggang_night_fare: 150,
+  donggang_night_fare_enabled: true
+};
+
+function parseMaybeJson(value) {
+  if (!value) return null;
+  if (typeof value === "object") return value;
+  try {
+    const parsed = JSON.parse(String(value));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function toFareValue(key, value) {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (key === "donggang_night_fare_enabled") {
+    if (typeof value === "boolean") return value;
+    return !["0", "false", "off", "no"].includes(String(value).trim().toLowerCase());
+  }
+  const number = Number(value);
+  return Number.isFinite(number) ? number : undefined;
+}
+
+// 回傳該車隊完整報價參數（settings 形狀與既有 fare.js 相容，另含加價欄位）。
+export function fleetFareSettings(settings = {}, fleet = "otz", env = process.env) {
+  const id = normalizeFleet(fleet);
+  const source = settings || {};
+  const fleetFares = parseMaybeJson(source.fleet_fares) || {};
+  const perFleet = parseMaybeJson(fleetFares[id]) ||
+    parseMaybeJson(source[`fare_${id}`]) || {};
+  const result = { ...source };
+  for (const key of FARE_KEYS) {
+    const envValue = toFareValue(key, env[`FARE_${id.toUpperCase()}_${key.toUpperCase()}`]);
+    const value = toFareValue(key, perFleet[key]) ??
+      envValue ??
+      toFareValue(key, source[key]) ??
+      (id === "otz" ? undefined : toFareValue(key, env[key.toUpperCase()])) ??
+      FARE_DEFAULTS[key];
+    result[key] = value;
+  }
+  result.fleet = id;
+  return result;
+}
+
+export function fleetSurchargeAmounts(fareSettings = {}) {
+  return {
+    seven_seater: Number(fareSettings.seven_seater_surcharge ?? 350),
+    suv: Number(fareSettings.suv_surcharge ?? 100),
+    extra_passengers: Number(fareSettings.extra_passengers_surcharge ?? 100)
+  };
+}
+
+// 客人識別以（車隊 + line_user_id）區分：OTZ 沿用原始 ID（相容既有
+// customers 資料），NTR/SYD 加前綴存 customers.line_user_id，
+// 同一個人加三個車隊互不干擾（黑名單/人工接手各自獨立）。
+export function fleetCustomerLineId(fleet, lineUserId) {
+  const id = normalizeFleet(fleet);
+  const userId = String(lineUserId || "").trim();
+  if (!userId) return null;
+  return id === "otz" ? userId : `${id}:${userId}`;
+}
+
+// 狀態 key 隔離：OTZ 沿用舊格式，NTR/SYD 加車隊前綴。
+export function fleetScopedKey(fleet, key) {
+  const id = normalizeFleet(fleet);
+  return id === "otz" ? key : `${id}:${key}`;
+}
+
+// 品牌替換：知識庫/FAQ/範本以 OTZ 撰寫，回覆 NTR/SYD 客人時換成該車隊品牌。
+// 訂單編號 OTZ-000123 是共用派單編號，不替換。
+export function applyFleetBrand(text, fleet) {
+  const id = normalizeFleet(fleet);
+  if (id === "otz" || typeof text !== "string") return text;
+  const brand = FLEETS[id].brand;
+  const code = FLEETS[id].code;
+  return text
+    .replace(/OTZ\s*優質多元車隊/gu, brand)
+    .replace(/OTZ\s*車隊/gu, brand)
+    .replace(/OTZ(?![-\w])/gu, code);
+}

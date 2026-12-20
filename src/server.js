@@ -18,6 +18,11 @@ import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDo
 import { askAiCustomerService, shouldEscalateByRule, sanitizeAiResult } from "./ai.js";
 import { quoteFlex, orderNo } from "./messages.js";
 import {
+  normalizeFleet, fleetBrand, fleetCode, getFleetChannelConfig,
+  fleetChannelStatus, fleetFareSettings, fleetSurchargeAmounts,
+  fleetCustomerLineId, fleetScopedKey, applyFleetBrand
+} from "./fleets.js";
+import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
 } from "./vehicle-surcharge.js";
@@ -39,9 +44,46 @@ dotenv.config();
 const app = express();
 const port = Number(process.env.PORT || 8080);
 
-const line = new messagingApi.MessagingApiClient({
+// 三車隊多租戶（v5.5.0）：每車隊各自 LINE channel client，
+// 派單群組共用、由 OTZ 主帳號推送（司機池共用）。
+const fleetLineClients = new Map();
+function getFleetLineClient(fleet) {
+  const id = typeof normalizeFleet === "function" ? normalizeFleet(fleet) : "otz";
+  const config = typeof getFleetChannelConfig === "function"
+    ? getFleetChannelConfig(id)
+    : { accessToken: process.env.LINE_CHANNEL_ACCESS_TOKEN };
+  if (!config.accessToken) return null;
+  const cached = fleetLineClients.get(id);
+  if (cached?.token === config.accessToken) return cached.client;
+  const client = new messagingApi.MessagingApiClient({
+    channelAccessToken: config.accessToken
+  });
+  fleetLineClients.set(id, { token: config.accessToken, client });
+  return client;
+}
+const line = getFleetLineClient("otz") || new messagingApi.MessagingApiClient({
   channelAccessToken: process.env.LINE_CHANNEL_ACCESS_TOKEN
 });
+let cachedSettings = {};
+async function loadSettings() {
+  cachedSettings = await listSettings();
+  return cachedSettings;
+}
+function currentFleet(event) {
+  return typeof normalizeFleet === "function"
+    ? normalizeFleet(event?.fleet || lineEventContext.getStore()?.fleet)
+    : "otz";
+}
+function currentFareSettings(settings, fleet) {
+  return typeof fleetFareSettings === "function"
+    ? fleetFareSettings(settings || cachedSettings || {}, fleet || (typeof currentFleet === "function" ? currentFleet : () => "otz")())
+    : (settings || {});
+}
+function fleetSurcharge(requirement, fareSettings) {
+  return typeof fleetSurchargeAmounts === "function"
+    ? computeVehicleSurcharge(requirement, fleetSurchargeAmounts(fareSettings || currentFareSettings()))
+    : computeVehicleSurcharge(requirement);
+}
 let dispatchTokenCursor = 0;
 
 const realtimeClients = new Set();
@@ -89,12 +131,13 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.4.15 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.0 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.4.15",
-    line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
+    version: "5.5.0",
+    line: Boolean(getFleetChannelConfig("otz").configured),
+    fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
     jwt: Boolean(process.env.JWT_SECRET),
@@ -102,7 +145,7 @@ app.get("/health", async (_req, res) => {
   };
 
   const healthy = Object.entries(checks)
-    .filter(([key]) => !["version"].includes(key))
+    .filter(([key]) => !["version", "fleets"].includes(key))
     .every(([, value]) => value === "ok" || value === true);
 
   res.status(healthy ? 200 : 503).json({
@@ -145,44 +188,56 @@ async function handleReviewMessages(req, res) {
 app.use("/admin", express.static("public/admin"));
 app.use("/driver", express.static("public/driver"));
 
-app.post("/webhook", express.raw({ type: "*/*" }), async (req, res) => {
-  if (!isValidLineSignature(req)) {
-    rememberLineWebhookEvent({
-      ok: false,
-      type: "signature_failed",
-      source: null,
-      message: null,
-      rawSize: Buffer.isBuffer(req.body) ? req.body.length : 0
-    });
-    console.error("LINE webhook signature verification failed.");
-    return res.status(401).end();
-  }
+// 多租戶 webhook：/webhook 與 /webhook/otz 為 OTZ（相容既有設定），
+// /webhook/ntr、/webhook/syd 各自驗證該車隊 channel secret。
+// 缺該車隊金鑰回 503，不影響其他車隊。
+function lineWebhookHandler(fleet) {
+  return async (req, res) => {
+    const config = getFleetChannelConfig(fleet);
+    if (!config.configured) {
+      return res.status(503).json({ ok: false, error: `${fleetCode(fleet)} LINE channel not configured` });
+    }
+    if (!isValidLineSignature(req, fleet)) {
+      rememberLineWebhookEvent({
+        ok: false,
+        type: "signature_failed",
+        fleet,
+        source: null,
+        message: null,
+        rawSize: Buffer.isBuffer(req.body) ? req.body.length : 0
+      });
+      console.error(`LINE webhook signature verification failed (${fleet}).`);
+      return res.status(401).end();
+    }
+    let body;
+    try {
+      body = JSON.parse(req.body.toString("utf8") || "{}");
+    } catch (error) {
+      console.error("LINE webhook JSON parse failed:", error);
+      return res.status(400).end();
+    }
+    rememberLineWebhookEvents(body.events || [], body.destination, fleet);
+    res.status(200).end();
+    try {
+      await Promise.all((body.events || []).map(event =>
+        handleLineEvent({ ...event, destination: body.destination }, fleet)));
+    } catch (error) {
+      rememberLineWebhookEvent({ ok: false, type: "handler_error", fleet, error: error.message,
+        status: error.statusCode || error.status || null });
+      console.error("Webhook error:", error);
+    }
+  };
+}
+app.post("/webhook", express.raw({ type: "*/*" }), lineWebhookHandler("otz"));
+app.post("/webhook/otz", express.raw({ type: "*/*" }), lineWebhookHandler("otz"));
+app.post("/webhook/ntr", express.raw({ type: "*/*" }), lineWebhookHandler("ntr"));
+app.post("/webhook/syd", express.raw({ type: "*/*" }), lineWebhookHandler("syd"));
 
-  let body;
-  try {
-    body = JSON.parse(req.body.toString("utf8") || "{}");
-  } catch (error) {
-    console.error("LINE webhook JSON parse failed:", error);
-    return res.status(400).end();
-  }
-
-  rememberLineWebhookEvents(body.events || [], body.destination);
-
-  res.status(200).end();
-
-  try {
-    await Promise.all((body.events || []).map(event => handleLineEvent({ ...event, destination: body.destination })));
-  } catch (error) {
-    rememberLineWebhookEvent({ ok: false, type: "handler_error", error: error.message,
-      status: error.statusCode || error.status || null });
-    console.error("Webhook error:", error);
-  }
-});
-
-function rememberLineWebhookEvents(events, destination) {
+function rememberLineWebhookEvents(events, destination, fleet = "otz") {
   for (const event of events) {
     rememberLineWebhookEvent({
       ok: true,
+      fleet,
       type: event?.type || "",
       source: event?.source || null,
       destination: destination || null,
@@ -212,20 +267,22 @@ function summarizeLineEventMessage(event) {
   };
 }
 
-function getLineChannelSecrets() {
-  return [
-    process.env.LINE_CHANNEL_SECRET
-  ]
+function getLineChannelSecrets(fleet = "otz") {
+  if (typeof getFleetChannelConfig === "function") {
+    const secret = getFleetChannelConfig(fleet).secret;
+    return secret ? [secret] : [];
+  }
+  return [process.env.LINE_CHANNEL_SECRET]
     .map(secret => String(secret || "").trim())
     .filter(Boolean);
 }
 
-function isValidLineSignature(req) {
+function isValidLineSignature(req, fleet = "otz") {
   const signature = String(req.get("x-line-signature") || "");
   if (!signature) return false;
 
   const body = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body || ""));
-  return getLineChannelSecrets().some(secret => {
+  return getLineChannelSecrets(fleet).some(secret => {
     const expected = crypto
       .createHmac("sha256", secret)
       .update(body)
@@ -238,13 +295,20 @@ function isValidLineSignature(req) {
   });
 }
 
-async function handleLineEvent(event) {
-  return lineEventContext.run(event, () => handleLineEventInner(event));
+async function handleLineEvent(event, fleet) {
+  const fleetEvent = {
+    ...event,
+    fleet: typeof normalizeFleet === "function"
+      ? normalizeFleet(fleet || event?.fleet) : "otz"
+  };
+  return lineEventContext.run(fleetEvent, () => handleLineEventInner(fleetEvent));
 }
 
 async function handleLineEventInner(event) {
   // Old A1-A4 webhooks must not create duplicate orders or consume reply tokens.
-  if (event.destination && event.destination !== await getMainBotId()) {
+  // destination 檢查與接單/派單群組只屬 OTZ 主帳號；NTR/SYD 各自 channel 不套用。
+  const fleet = (typeof currentFleet === "function" ? currentFleet : () => "otz")(event);
+  if (fleet === "otz" && event.destination && event.destination !== await getMainBotId()) {
     rememberLineWebhookEvent({ ok: false, type: "routing_skipped", reason: "different_bot_destination", source: event.source });
     return;
   }
@@ -258,9 +322,9 @@ async function handleLineEventInner(event) {
       return replyLineSourceId(event);
     }
 
-    if (isDispatchTestCommand(incomingText)) return dispatchTestOrder(event, incomingText);
+    if (fleet === "otz" && isDispatchTestCommand(incomingText)) return dispatchTestOrder(event, incomingText);
 
-    if (isIntakeGroup(event)) {
+    if (fleet === "otz" && isIntakeGroup(event)) {
       if (isDispatchBotTagged(event, incomingText) && !incomingText.includes("取消") &&
           (/(?:01-\d+|OTZ-\d+)/iu.test(incomingText) || isOnlyDispatchBotMention(normalizeMainBotMention(event, incomingText)))) {
         return handleDispatchBotTagged(event, incomingText);
@@ -271,7 +335,7 @@ async function handleLineEventInner(event) {
         return;
       }
       if (parsed.intakeCommand === "cancel") return cancelIntakeRide(event, parsed);
-      return createLineRideOrder(event, parsed, false, await listSettings(), { intake: true });
+      return createLineRideOrder(event, parsed, false, await (typeof loadSettings === "function" ? loadSettings : listSettings)(), { intake: true });
     }
 
     if (BOT_RESUME_KEYWORDS.has(incomingText)) {
@@ -284,11 +348,11 @@ async function handleLineEventInner(event) {
       return reply(event.replyToken, "已切換人工處理；叫車與常見問題機器人仍會協助回覆，真人客服也會一併確認，3 分鐘無真人客服回應後會自動恢復。");
     }
 
-    if (isDispatchBotTagged(event, incomingText)) {
+    if (fleet === "otz" && isDispatchBotTagged(event, incomingText)) {
       return handleDispatchBotTagged(event, incomingText);
     }
 
-    if (isRideDetectionDisabledSource(event)) {
+    if (fleet === "otz" && isRideDetectionDisabledSource(event)) {
       console.log(`Ride detection disabled for LINE source: ${sourceKey}`);
       return;
     }
@@ -336,7 +400,7 @@ async function handleLineEventInner(event) {
 
 async function handleText(event) {
   const incomingText = String(event.message.text || "").trim();
-  if (isDispatchBotTagged(event, incomingText)) {
+  if ((typeof currentFleet === "function" ? currentFleet : () => "otz")(event) === "otz" && isDispatchBotTagged(event, incomingText)) {
     return handleDispatchBotTagged(event, incomingText);
   }
 
@@ -354,7 +418,7 @@ async function handleText(event) {
   const rideConfirmation = getPendingRideConfirmation(event);
   if (rideConfirmation && incomingText === "1") {
     clearPendingRideConfirmation(event);
-    const settings = await listSettings();
+    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
     return createLineRideOrder(event, rideConfirmation.parsed, false, settings);
   }
   if (rideConfirmation && incomingText === "2") {
@@ -425,7 +489,7 @@ async function handleText(event) {
     /[^\s，,。]+上車(?:[。!！~～\s]*)$/u.test(incomingText) ||
     /(?:我現在在|我在|這裡上車)/u.test(incomingText);
   const hasExplicitDestinationMarker = Boolean(earlyForm.destination && !earlyForm.pickup) ||
-    new RegExp(`(?:^|[\\s，,、])(?:下車地點|下車地址|下車|目的地|終點|到|去|前往)\\s*[：:,，]?\\s*${singlePickupCandidate?.pickup || ""}`, "u")
+    new RegExp(`(?:^|[\\s，,、])(?:下車地點|下車地址|下車|目的地|終點|到|去|前往)\\s*[：:,，]?\\s*${String(singlePickupCandidate?.pickup || "").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`, "u")
       .test(incomingText);
   const awaitingDestination = Boolean(pickupFormPending && !pickupFormPending.step);
   if (singlePickupCandidate && (!awaitingDestination || labeledPickupOnly) &&
@@ -588,8 +652,10 @@ async function handleText(event) {
       return replyFareQuoteGuidance(event, incomingText);
     }
     if (/^(?:你好|您好|哈囉|哈嘍|早安|午安|晚安)[，,、:：\s。!！~～]*$/u.test(incomingText)) {
-      const greetingSettings = await listSettings();
-      const greetingCustomer = await upsertCustomerByLineId(event.source?.userId || null);
+      const greetingSettings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
+      const greetingCustomer = await upsertCustomerByLineId(typeof fleetCustomerLineId === "function"
+        ? fleetCustomerLineId((typeof currentFleet === "function" ? currentFleet : () => "otz")(event), event.source?.userId)
+        : event.source?.userId || null);
       if (greetingCustomer?.customer_type === "blacklist") {
         return reply(event.replyToken, "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。");
       }
@@ -627,7 +693,7 @@ async function handleText(event) {
   }
   if (isPendingRideFormReply) clearPendingRideFormReply(event);
 
-  const settings = await listSettings();
+  const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
 
   // 這些文字通常來自 LINE 圖文選單或其他官方帳號功能。
   // 命中時不由自訂 Bot 回覆，避免和 LINE 內建回應重複。
@@ -642,7 +708,9 @@ async function handleText(event) {
     return;
   }
 
-  const customer = await upsertCustomerByLineId(event.source?.userId || null);
+  const customer = await upsertCustomerByLineId(typeof fleetCustomerLineId === "function"
+        ? fleetCustomerLineId((typeof currentFleet === "function" ? currentFleet : () => "otz")(event), event.source?.userId)
+        : event.source?.userId || null);
   if (customer?.customer_type === "blacklist") {
     return reply(event.replyToken, "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。");
   }
@@ -689,7 +757,9 @@ async function handleText(event) {
 }
 
 async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, options = {}) {
-  const directIntake = options.intake === true && isIntakeGroup(event) && !isFareQuoteRequest;
+  const fleet = (typeof currentFleet === "function" ? currentFleet : () => "otz")(event);
+  settings = typeof currentFareSettings === "function" ? currentFareSettings(settings, fleet) : settings;
+  const directIntake = options.intake === true && fleet === "otz" && isIntakeGroup(event) && !isFareQuoteRequest;
   if (!directIntake) parsed = await getVerifiedRideInput(parsed, event);
   if (directIntake && !String(parsed?.pickup || "").trim()) return;
   if (!parsed || (isFareQuoteRequest && !parsed.destination)) {
@@ -726,8 +796,9 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       };
 
     const toll = Number(settings.default_toll ?? process.env.DEFAULT_TOLL ?? 0);
-    const fare = hasDestination && isDonggangTownTrip(parsed.pickup, destination, route) && isDonggangNightFareTime()
-      ? calculateDonggangTownFare()
+    const fare = hasDestination && settings.donggang_night_fare_enabled !== false &&
+        isDonggangTownTrip(parsed.pickup, destination, route) && isDonggangNightFareTime()
+      ? calculateDonggangTownFare(settings)
       : hasDestination
         ? calculateFare(route.distanceKm, route.durationMin, toll, settings)
         : calculateFare(0, 0, 0, settings);
@@ -738,12 +809,19 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
 
     // 車型/人數加價：七人座+350、休旅+100、五人以上+100（七人座不疊加五人）。
     const requirement = resolveVehicleRequirement(event, parsed);
-    const surcharge = computeVehicleSurcharge(requirement);
+    const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
     const baseEstimatedFare = fare.estimatedFare;
     const totalEstimatedFare = baseEstimatedFare + surcharge.total;
-    const rideDetails = mergeRideDetailsWithVehicle(parsed.rideDetails, requirement, surcharge);
+    // 來源車隊：fleet 欄位為主；NTR/SYD 另記 ride_details（migration 未跑時
+    // 仍可辨識），OTZ 不加標記以免破壞既有派單格式比對（如「百回+30」）。
+    const rideDetails = [
+      mergeRideDetailsWithVehicle(parsed.rideDetails, requirement, surcharge),
+      fleet === "otz" ? null
+        : `來源車隊：${typeof fleetCode === "function" ? fleetCode(fleet) : fleet.toUpperCase()}`
+    ].filter(Boolean).join("\n") || null;
 
     const order = await createOrder({
+      fleet,
       customer_line_id: event.source?.userId || null,
       pickup: parsed.pickup,
       destination,
@@ -887,6 +965,7 @@ function classifyMutedText(event, incomingText) {
   if (hasFareQuoteIntentToday(event) && (parsed.pickup || isPriceQuestion(input))) {
     return "ride";
   }
+  if (isPriceQuestion(input)) return "ride";
   if (generalFaqReplyText(input)) return "faq";
   return "human";
 }
@@ -942,7 +1021,7 @@ function resetFareQuoteFailures(event) {
 async function replyAiCustomerService(event, incomingText, options = {}) {
   if (event.source?.type !== "user" || typeof askAiCustomerService !== "function") return false;
   const history = typeof listRecentMessages === "function"
-    ? await listRecentMessages(event.source.userId, 10)
+    ? await listRecentMessages(event.source.userId, 10, (typeof currentFleet === "function" ? currentFleet : () => "otz")(event))
     : [];
   // 來訊已先記錄，history 最後一筆若就是本則訊息要去掉，避免重複送給 AI。
   if (history.length && history[history.length - 1].direction === "in" &&
@@ -951,9 +1030,18 @@ async function replyAiCustomerService(event, incomingText, options = {}) {
   }
   const aiText = options.contextNote
     ? `${incomingText}\n（系統提示：${options.contextNote}）` : incomingText;
-  const rawAi = await askAiCustomerService({ text: aiText, history });
+  const rawAi = await askAiCustomerService({
+    text: aiText, history, fleet: (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
+    fareSettings: typeof currentFareSettings === "function"
+      ? currentFareSettings(null, (typeof currentFleet === "function" ? currentFleet : () => "otz")(event)) : null
+  });
   const ai = rawAi && typeof sanitizeAiResult === "function"
-    ? sanitizeAiResult(rawAi, incomingText) : rawAi;
+    ? sanitizeAiResult(rawAi, incomingText, {
+        fleet: (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
+        allowedAmounts: typeof currentFareSettings === "function"
+          ? Object.values(currentFareSettings(null, (typeof currentFleet === "function" ? currentFleet : () => "otz")(event)))
+          : []
+      }) : rawAi;
   if (!ai) return false;
   if (ai.escalate) {
     try {
@@ -1000,8 +1088,18 @@ function generalFaqReplyText(text) {
   if (/24\s*小時|營業|半夜|凌晨.*(?:有車|叫車)|幾點.*(?:開始|營業)/u.test(input)) {
     return "有喔，我們是 24 小時服務，半夜也可以叫車或預約。";
   }
+  const fareCfg = typeof currentFareSettings === "function"
+    ? currentFareSettings() : { base_fare: 60, per_km: 20, per_minute: 2, min_fare: 100, donggang_night_fare: 150, donggang_night_fare_enabled: true };
+  if (/(?:深夜|夜間|半夜|凌晨).*(?:加價|加成|多少)|加價|加成/u.test(input)) {
+    return fareCfg.donggang_night_fare_enabled
+      ? `東港鎮內 00:00–06:00 單趟 ${fareCfg.donggang_night_fare} 元，其他地區夜間不另外加價，依里程試算喔。`
+      : "夜間不另外加價，依里程試算喔。";
+  }
   if (/付款|支付|刷卡|line\s*pay|街口|轉帳/iu.test(input)) {
     return "付款收現金、轉帳、LINE Pay、街口支付喔。";
+  }
+  if (/收費方式|怎麼收費|價格|價錢|費用怎麼算/u.test(input)) {
+    return `起跳 ${fareCfg.base_fare} 元、每公里 ${fareCfg.per_km} 元、每分鐘 ${fareCfg.per_minute} 元，低消 ${fareCfg.min_fare} 元${fareCfg.donggang_night_fare_enabled ? `；東港鎮內 00:00–06:00 單趟 ${fareCfg.donggang_night_fare} 元` : ""}。提供上下車地點我直接幫您試算喔。`;
   }
   if (/取消/u.test(input)) {
     return "取消叫車不收取消費喔，直接跟我們說一聲就可以。";
@@ -1092,7 +1190,8 @@ async function replyEscalationByRule(event, incomingText, rideConfirmation) {
     console.error("Rule escalation human handoff failed:", error);
   }
   const topic = /來回/u.test(incomingText) ? "來回"
-    : /包車/u.test(incomingText) ? "包車" : "";
+    : /包車/u.test(incomingText) ? "包車"
+    : /應徵|地區[：:]/u.test(incomingText) ? "應徵資料" : "";
   const head = topic
     ? `${topic}由專人為您確認，已轉真人客服，請稍等喔。`
     : "已轉真人客服協助，請稍等喔。";
@@ -1343,8 +1442,10 @@ function reservationLocationReminder(pending) {
 }
 
 async function completeReservationRoute(event, pending, parsedInput, incomingText) {
-  const settings = await listSettings();
-  const customer = await upsertCustomerByLineId(event.source?.userId || null);
+  const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
+  const customer = await upsertCustomerByLineId(typeof fleetCustomerLineId === "function"
+        ? fleetCustomerLineId((typeof currentFleet === "function" ? currentFleet : () => "otz")(event), event.source?.userId)
+        : event.source?.userId || null);
   if (customer?.customer_type === "blacklist") {
     clearPendingMapsPickup(event);
     return reply(event.replyToken, "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。");
@@ -1589,8 +1690,10 @@ async function handlePickupFormStep(event, pending, incomingText) {
       "請問幾個人搭車？需要七人座或休旅車嗎？（例：2人一般車、6人七人座）");
   }
   const parsed = { ...pending.parsed, passengers: passengers || pending.parsed.passengers || null };
-  const settings = await listSettings();
-  const customer = await upsertCustomerByLineId(event.source?.userId || null);
+  const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
+  const customer = await upsertCustomerByLineId(typeof fleetCustomerLineId === "function"
+        ? fleetCustomerLineId((typeof currentFleet === "function" ? currentFleet : () => "otz")(event), event.source?.userId)
+        : event.source?.userId || null);
   if (customer?.customer_type === "blacklist") {
     clearPendingMapsPickup(event);
     return reply(event.replyToken, "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。");
@@ -1676,8 +1779,10 @@ async function handleMapsPickupDestination(event, incomingText) {
       { event, meta: { diagnostics } }
     );
   }
-  const settings = await listSettings();
-  const customer = await upsertCustomerByLineId(event.source?.userId || null);
+  const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
+  const customer = await upsertCustomerByLineId(typeof fleetCustomerLineId === "function"
+        ? fleetCustomerLineId((typeof currentFleet === "function" ? currentFleet : () => "otz")(event), event.source?.userId)
+        : event.source?.userId || null);
   if (customer?.customer_type === "blacklist") {
     clearPendingMapsPickup(event);
     return reply(event.replyToken, "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。");
@@ -1896,7 +2001,7 @@ function scheduleDispatchSearchNotice(order) {
 }
 
 function rememberPendingDispatchSearchPrompt(order) {
-  const key = getLineCustomerKey(order.customer_line_id);
+  const key = getLineCustomerKey(order.customer_line_id, order.fleet);
   if (!key || !order?.id) return;
   cleanupPendingDispatchSearchPrompts();
   pendingDispatchSearchPrompts.set(key, {
@@ -1906,7 +2011,7 @@ function rememberPendingDispatchSearchPrompt(order) {
 }
 
 function getPendingDispatchSearchPrompt(event) {
-  const key = getLineCustomerKey(event?.source?.userId);
+  const key = getLineCustomerKey(event?.source?.userId, (typeof currentFleet === "function" ? currentFleet : () => "otz")(event));
   if (!key) return null;
   cleanupPendingDispatchSearchPrompts();
   const pending = pendingDispatchSearchPrompts.get(key);
@@ -1919,7 +2024,7 @@ function getPendingDispatchSearchPrompt(event) {
 }
 
 function clearPendingDispatchSearchPrompt(event) {
-  const key = getLineCustomerKey(event?.source?.userId);
+  const key = getLineCustomerKey(event?.source?.userId, (typeof currentFleet === "function" ? currentFleet : () => "otz")(event));
   if (key) pendingDispatchSearchPrompts.delete(key);
 }
 
@@ -1942,9 +2047,11 @@ function cleanupPendingDispatchSearchPrompts() {
   }
 }
 
-function getLineCustomerKey(userId) {
+function getLineCustomerKey(userId, fleet = "otz") {
   const value = String(userId || "").trim();
-  return value ? `user:${value}` : "";
+  if (!value) return "";
+  const base = `user:${value}`;
+  return typeof fleetScopedKey === "function" ? fleetScopedKey(fleet, base) : base;
 }
 
 async function continueDispatchSearch(event, pending) {
@@ -2727,7 +2834,7 @@ app.put("/api/admin/orders/:id/fare", adminAuth, async (req, res) => {
 
 app.get("/api/admin/settings", adminAuth, async (_req, res) => {
   try {
-    res.json(await listSettings());
+    res.json(await (typeof loadSettings === "function" ? loadSettings : listSettings)());
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -2748,7 +2855,7 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
       actor_type: "admin", action: "settings.update", entity_type: "settings",
       details: Object.fromEntries(entries)
     });
-    res.json(await listSettings());
+    res.json(await (typeof loadSettings === "function" ? loadSettings : listSettings)());
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -2811,8 +2918,11 @@ app.get("/api/admin/line/dispatch-status", adminAuth, async (req, res) => {
 
 async function getLineDispatchStatus(orderId = null) {
   const groupIds = getDispatchGroupIds();
-  const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
-  if (!token) return { configured: false, groupIds };
+  const token = typeof getFleetChannelConfig === "function"
+    ? getFleetChannelConfig("otz").accessToken
+    : process.env.LINE_CHANNEL_ACCESS_TOKEN;
+  if (!token) return { configured: false, groupIds,
+    fleets: typeof fleetChannelStatus === "function" ? fleetChannelStatus() : {} };
   const read = async (path, body) => {
     try {
       const response = await fetch(`https://api.line.me/v2/bot/${path}`, {
@@ -2838,6 +2948,7 @@ async function getLineDispatchStatus(orderId = null) {
   }
   return {
     configured: true, groupIds, intakeGroupIds: getIntakeGroupIds(), validation,
+    fleets: typeof fleetChannelStatus === "function" ? fleetChannelStatus() : {},
     bot: { status: bot.status, userId: bot.data?.userId ?? null, displayName: bot.data?.displayName ?? null },
     groups: groups.map((result, index) => ({ groupId: groupIds[index], status: result.status,
       accessible: result.status === 200 && result.data?.groupId === groupIds[index] })),
@@ -2884,7 +2995,7 @@ app.post("/api/admin/orders/:id/payment", adminAuth, async (req, res) => {
     const amount = Number(req.body.amount || order.final_fare || order.estimated_fare || 0);
     const payment = await createPayment({ order_id: order.id, method, amount, status: "paid", transaction_ref: req.body.transactionRef || null, recorded_by: "admin" });
     await updateOrder(order.id, { payment_method: method, payment_status: "paid", paid_at: new Date().toISOString() });
-    const settings = await listSettings();
+    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
     const receipt = await createReceipt({
       order_id: order.id,
       receipt_no: `${settings.receipt_prefix || "OTZR"}-${String(order.id).padStart(8, "0")}`,
@@ -3188,7 +3299,7 @@ async function notifyCustomer(order, action, options = {}) {
     return pushLineMessage(source.groupId, [{ type: "text", text:
         `提供司機車訊\n訂單：01-${String(order.id).padStart(5, "0")}\n` +
         `車牌/顏色/抵達時間：${completion.fourDigits}/${completion.color}/${completion.twoDigits}\n` +
-        "感謝使用 OTZ 車隊。" }], { orderId: order.id });
+        "感謝使用 OTZ 車隊。" }], { orderId: order.id, fleet: "otz" });
   }
   if (!order.customer_line_id) {
     if (options.requireDelivery) throw new Error("Customer notification recipient missing");
@@ -3233,7 +3344,8 @@ async function notifyCustomer(order, action, options = {}) {
   if (text) {
     try {
       await pushLineMessage(order.customer_line_id,
-        [{ type: "text", text: normalizeLineText(text) }], { orderId: order.id });
+        [{ type: "text", text: normalizeLineText(text) }],
+        { orderId: order.id, fleet: order.fleet || "otz" });
     } catch (error) {
       const details = getLinePushErrorDetails(error);
       if (details.status === 429) {
@@ -3273,6 +3385,7 @@ function extractMessageContent(message) {
 function logIncomingMessage(event) {
   if (event?.type !== "message" || event.message?.type !== "text") return;
   void logMessage({
+    fleet: (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
     ...getEventSourceInfo(event),
     direction: "in",
     sender_type: isManualChatMessageEvent(event) ? "human" : "customer",
@@ -3285,7 +3398,7 @@ function logIncomingMessage(event) {
   });
 }
 
-async function logOutgoingMessages({ to = null, event = null, messages = [], senderType = "bot", orderId = null, meta = {} } = {}) {
+async function logOutgoingMessages({ to = null, event = null, messages = [], senderType = "bot", orderId = null, meta = {}, fleet = null } = {}) {
   const contextEvent = event || lineEventContext.getStore() || null;
   const info = contextEvent
     ? getEventSourceInfo(contextEvent)
@@ -3298,6 +3411,7 @@ async function logOutgoingMessages({ to = null, event = null, messages = [], sen
   if (to && !contextEvent) info.source_id = to;
   for (const message of messages) {
     await logMessage({
+      fleet: fleet || (contextEvent ? (typeof currentFleet === "function" ? currentFleet : () => "otz")(contextEvent) : "otz"),
       ...info,
       direction: "out",
       sender_type: senderType,
@@ -3309,9 +3423,27 @@ async function logOutgoingMessages({ to = null, event = null, messages = [], sen
   }
 }
 
+function brandMessages(messages, fleet) {
+  if (typeof applyFleetBrand !== "function") return messages;
+  return messages.map(message => {
+    if (message?.type === "text" && typeof message.text === "string") {
+      return { ...message, text: applyFleetBrand(message.text, fleet) };
+    }
+    if (message?.type === "flex" && typeof message.altText === "string") {
+      return { ...message, altText: applyFleetBrand(message.altText, fleet) };
+    }
+    return message;
+  });
+}
+
 async function pushLineMessage(to, messages, options = {}) {
-  const result = await line.pushMessage({ to, messages });
-  await logOutgoingMessages({ to, messages, ...options });
+  const fleet = options.fleet || (typeof currentFleet === "function" ? currentFleet : () => "otz")(options.event);
+  const client = typeof getFleetLineClient === "function"
+    ? getFleetLineClient(fleet) : line;
+  if (!client) throw new Error(`${fleet} LINE channel not configured`);
+  const branded = brandMessages(messages, fleet);
+  const result = await client.pushMessage({ to, messages: branded });
+  await logOutgoingMessages({ to, messages: branded, ...options, fleet });
   return result;
 }
 
@@ -3387,10 +3519,12 @@ async function replyMessages(replyToken, messages, options = {}) {
     }
   }
 
-  for (const account of getReplyLineAccounts()) {
+  const fleet = options.fleet || (typeof currentFleet === "function" ? currentFleet : () => "otz")(noteEvent);
+  messages = typeof brandMessages === "function" ? brandMessages(messages, fleet) : messages;
+  for (const account of getReplyLineAccounts(fleet)) {
     try {
       await account.client.replyMessage({ replyToken, messages });
-      await logOutgoingMessages({ messages, ...options });
+      await logOutgoingMessages({ messages, ...options, fleet });
       return;
     } catch (error) {
       const details = getLinePushErrorDetails(error);
@@ -3423,7 +3557,7 @@ async function getLineNickname(event) {
   const userId = event.source?.userId;
   if (!userId) return "";
 
-  for (const account of getReplyLineAccounts()) {
+  for (const account of getReplyLineAccounts((typeof currentFleet === "function" ? currentFleet : () => "otz")(event))) {
     try {
       let profile;
       if (event.source?.type === "group" && event.source?.groupId) {
@@ -3443,6 +3577,8 @@ async function getLineNickname(event) {
 }
 
 async function forwardAllowedWindowMessage(event) {
+  // 訊息擷取轉發是 OTZ 主帳號專屬流程，NTR/SYD 不套用。
+  if ((typeof currentFleet === "function" ? currentFleet : () => "otz")(event) !== "otz") return;
   const groupId = String(process.env.LINE_CAPTURE_FORWARD_GROUP_ID || "Cddc86808ba9af00baf20e85a8029b379").trim();
   if (!groupId || event?.type !== "message") return;
   if (event.source?.type !== "user") return;
@@ -3557,8 +3693,12 @@ function formatDispatchOrderText(order) {
   const reservationLine = order.is_reservation && order.scheduled_at
     ? `預約時間:${formatTaipeiScheduleLabel(order.scheduled_at)}`
     : (order.ride_time ? `時間:${order.ride_time}` : "");
-  return normalizeLineText(formatIntakeDispatch(order) || [
+  const sourceLine = `來源車隊:${typeof fleetCode === "function" ? fleetCode(order.fleet) : "OTZ"}`;
+  const intakeText = formatIntakeDispatch(order);
+  if (intakeText) return normalizeLineText(`${sourceLine}\n${intakeText}`);
+  return normalizeLineText([
     `訂單:${orderNo(order.id)}`,
+    sourceLine,
     reservationLine,
     formatRideRequestTemplate({
       pickup: order.pickup,
@@ -3566,7 +3706,9 @@ function formatDispatchOrderText(order) {
       passengers: order.passengers ? `${order.passengers}` : "",
       luggage: "",
       specialNeeds: "",
-      rideDetails: order.ride_details
+      rideDetails: order.ride_details,
+      fareSettings: typeof currentFareSettings === "function"
+        ? currentFareSettings(null, order.fleet || "otz") : null
     })
   ].filter(Boolean).join("\n"));
 }
@@ -3597,11 +3739,12 @@ async function dispatchTestOrder(event, incomingText = "") {
     .trim();
   const parsed = await getVerifiedRideInput(parseRideRequest(routeText));
   if (!parsed) return reply(event.replyToken, "測試單尚未建立：請在「測試派單」後提供可辨識的上車地點，可另附下車地點。");
-  const settings = await listSettings();
+  const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
   const pickup = parsed.pickup;
   const destination = parsed.destination || "尚未提供";
   const fare = calculateFare(0, 0, 0, settings);
   const order = await createOrder({
+    fleet: (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
     customer_line_id: customerLineId,
     pickup,
     destination,
@@ -3762,12 +3905,29 @@ function createDispatchPlainTextMessage(text) {
 }
 
 function getDispatchLineAccounts() {
+  // 共用派單群組由 OTZ 主帳號推送（司機池共用）。
+  if (typeof getFleetChannelConfig === "function" &&
+      typeof getFleetLineClient === "function") {
+    const config = getFleetChannelConfig("otz");
+    const client = getFleetLineClient("otz");
+    return config.accessToken && client
+      ? [{ name: "OTZ", token: config.accessToken, client }] : [];
+  }
   const token = String(process.env.LINE_CHANNEL_ACCESS_TOKEN || "").trim();
   return token ? [{ name: "OTZ", token, client: line }] : [];
 }
 
-function getReplyLineAccounts() {
-  return getDispatchLineAccounts();
+function getReplyLineAccounts(fleet = "otz") {
+  const id = typeof normalizeFleet === "function" ? normalizeFleet(fleet) : "otz";
+  if (id === "otz") return getDispatchLineAccounts();
+  if (typeof getFleetChannelConfig === "function" &&
+      typeof getFleetLineClient === "function") {
+    const config = getFleetChannelConfig(id);
+    const client = getFleetLineClient(id);
+    return config.accessToken && client
+      ? [{ name: fleetCode(id), token: config.accessToken, client }] : [];
+  }
+  return [];
 }
 
 function logLinePushError(label, error) {
@@ -3813,7 +3973,7 @@ function isRideDetectionDisabledSource(event) {
 // 客人端叫車摘要：絕不包含 60/20/2 等計費參數（那是派單群組格式）。
 function formatCustomerRideSummary(values) {
   const surcharge = values.vehicleSurcharge ||
-    computeVehicleSurcharge(values.vehicleRequirement);
+    (typeof fleetSurcharge === "function" ? fleetSurcharge(values.vehicleRequirement) : computeVehicleSurcharge(values.vehicleRequirement));
   const hasFare = Number.isFinite(values.estimatedFare) && values.estimatedFare > 0;
   const fareLine = hasFare
     ? `預估車資：約 ${values.estimatedFare + surcharge.total} 元`
@@ -3846,7 +4006,7 @@ function formatCustomerRideSummary(values) {
 function isPriceQuestion(text) {
   const input = String(text || "").trim();
   if (!input || input.length > 30) return false;
-  return /(?:多少錢|幾多錢|幾錢|車資|費用|價格|價錢|收費|要多少|多少元)/u.test(input);
+  return /(?:多少錢|幾多錢|幾錢|車資|費用|價格|價錢|收費|要多少|多少元|大概多少|約多少|多少$)/u.test(input);
 }
 
 // 直接報價：上下車都確認就必須給預估車資。已有驗證座標（含 Maps 連結
@@ -3855,6 +4015,9 @@ function isPriceQuestion(text) {
 // estimateDiagnostics 供記錄，呼叫端才允許無數字文案。
 async function estimateRideFare(parsed, settings) {
   if (!parsed?.pickup || !parsed?.destination) return null;
+  settings = typeof currentFareSettings === "function"
+    ? currentFareSettings(settings, parsed.fleet || (typeof currentFleet === "function" ? currentFleet : () => "otz")())
+    : settings;
   const pickupLocation = parsed.verifiedLocations?.pickup?.location;
   const destinationLocation = parsed.verifiedLocations?.destination?.location;
   let lastError = null;
@@ -3870,8 +4033,9 @@ async function estimateRideFare(parsed, settings) {
           parsed.pickup, parsed.destination,
           process.env.GOOGLE_MAPS_API_KEY, settings);
       const toll = Number(settings?.default_toll ?? process.env.DEFAULT_TOLL ?? 0);
-      const fare = isDonggangTownTrip(parsed.pickup, parsed.destination, route) && isDonggangNightFareTime()
-        ? calculateDonggangTownFare()
+      const fare = settings.donggang_night_fare_enabled !== false &&
+          isDonggangTownTrip(parsed.pickup, parsed.destination, route) && isDonggangNightFareTime()
+        ? calculateDonggangTownFare(settings)
         : calculateFare(route.distanceKm, route.durationMin, toll, settings);
       return {
         estimatedFare: fare.estimatedFare,
@@ -3898,7 +4062,7 @@ async function replyPendingPriceQuestion(event, rideConfirmation) {
   const parsed = rideConfirmation.parsed || {};
   let estimatedFare = Number.isFinite(parsed.estimatedFare) ? parsed.estimatedFare : null;
   if (estimatedFare === null && parsed.destination) {
-    const settings = await listSettings();
+    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
     const estimate = await estimateRideFare(parsed, settings);
     if (estimate?.estimatedFare) {
       estimatedFare = estimate.estimatedFare;
@@ -3907,7 +4071,7 @@ async function replyPendingPriceQuestion(event, rideConfirmation) {
       rideConfirmation.parsed = { ...parsed, estimateDiagnostics: estimate.estimateDiagnostics };
     }
   }
-  const surcharge = computeVehicleSurcharge(parsed.vehicleRequirement);
+  const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(parsed.vehicleRequirement) : computeVehicleSurcharge(parsed.vehicleRequirement));
   const fareText = estimatedFare !== null
     ? `這趟預估車資約 ${estimatedFare + surcharge.total} 元（依里程試算，實際以跳表為主）。` +
       (surcharge.total > 0
@@ -3969,24 +4133,27 @@ function attachVehicleRequirement(event, parsed, incomingText) {
     vehicleRequirement: requirement,
     passengers: requirement.passengers ?? parsed.passengers,
     rideDetails: mergeRideDetailsWithVehicle(
-      parsed.rideDetails, requirement, computeVehicleSurcharge(requirement))
+      parsed.rideDetails, requirement, (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement)))
   };
 }
 
 function vehicleGuidanceText(signal) {
   const requirement = mergeVehicleRequirement(null, signal);
-  const surcharge = computeVehicleSurcharge(requirement);
+  const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
   const label = vehicleRequirementLabel(requirement);
   const lines = [];
   if (requirement.vehicleType === "seven_seater") {
-    lines.push("七人座加價 350 元（已含大車，五人以上不另收）。");
+    lines.push(`七人座加價 ${surcharge.items.find(item => item.key === "seven_seater")?.amount ?? 350} 元（已含大車，五人以上不另收）。`);
   } else if (requirement.vehicleType === "suv") {
-    lines.push("指定休旅車加價 100 元。");
+    lines.push(`指定休旅車加價 ${surcharge.items.find(item => item.key === "suv")?.amount ?? 100} 元。`);
   }
   if (surcharge.items.some(item => item.key === "extra_passengers")) {
-    lines.push(`五人以上加價 100 元（您是 ${requirement.passengers} 人）。`);
+    lines.push(`五人以上加價 ${surcharge.items.find(item => item.key === "extra_passengers")?.amount ?? 100} 元（您是 ${requirement.passengers} 人）。`);
   }
-  if (!lines.length) lines.push("車型加價：七人座 +350 元、指定休旅車 +100 元、五人以上 +100 元。");
+  if (!lines.length) {
+    const cfg = typeof currentFareSettings === "function" ? currentFareSettings() : {};
+    lines.push(`車型加價：七人座 +${cfg.seven_seater_surcharge ?? 350} 元、指定休旅車 +${cfg.suv_surcharge ?? 100} 元、五人以上 +${cfg.extra_passengers_surcharge ?? 100} 元。`);
+  }
   return `${lines.join("\n")}\n` +
     `已記下您的需求${label ? `（${label}）` : ""}，請提供上下車地點，例如「東港到左營高鐵」，我幫您試算含加價的總價。`;
 }
@@ -3997,12 +4164,12 @@ async function replyPendingVehicleChange(event, rideConfirmation, signal) {
   const requirement = mergeVehicleRequirement(parsed.vehicleRequirement, signal);
   let estimatedFare = Number.isFinite(parsed.estimatedFare) ? parsed.estimatedFare : null;
   if (estimatedFare === null && parsed.destination) {
-    const settings = await listSettings();
+    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
     const estimate = await estimateRideFare(parsed, settings);
     if (estimate?.estimatedFare) estimatedFare = estimate.estimatedFare;
     else if (estimate?.estimateDiagnostics) parsed.estimateDiagnostics = estimate.estimateDiagnostics;
   }
-  const surcharge = computeVehicleSurcharge(requirement);
+  const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
   rideConfirmation.parsed = attachRideTime(event, {
     ...parsed,
     ...(estimatedFare !== null ? { estimatedFare } : {}),
@@ -4110,7 +4277,7 @@ async function replyPendingReservationTime(event, rideConfirmation, reservation,
   }
   let requirement = parsed.vehicleRequirement;
   if (vehicleSignal) requirement = mergeVehicleRequirement(requirement, vehicleSignal);
-  const surcharge = computeVehicleSurcharge(requirement);
+  const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
   rideConfirmation.parsed = {
     ...parsed,
     rideTime: checked.rideTime,
@@ -4147,7 +4314,7 @@ async function replyQuoteReservationTime(event, reservation) {
   });
   pending.createdAt = Date.now();
   const requirement = pending.requirement;
-  const surcharge = computeVehicleSurcharge(requirement);
+  const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
   return replyMessages(event.replyToken, [
     { type: "text", text:
       `已記下預約時間：${checked.rideTime}。\n` +
@@ -4195,7 +4362,7 @@ async function replyQuoteVehicleChange(event, signal) {
     return reply(event.replyToken, vehicleGuidanceText(signal));
   }
   const requirement = mergeVehicleRequirement(pending.requirement, signal);
-  const surcharge = computeVehicleSurcharge(requirement);
+  const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
   const totalEstimatedFare = pending.baseEstimatedFare + surcharge.total;
   const updatedOrder = await updateOrder(order.id, {
     estimated_fare: totalEstimatedFare,
@@ -4221,8 +4388,9 @@ async function replyQuoteVehicleChange(event, signal) {
 }
 
 function formatRideRequestTemplate(values) {
+  const cfg = values.fareSettings || {};
   return [
-    "60/20/2",
+    `${cfg.base_fare ?? 60}/${cfg.per_km ?? 20}/${cfg.per_minute ?? 2}`,
     `上車地點:${values.pickup || ""}`,
     `下車地點:${values.destination || ""}`,
     values.rideDetails || ""
@@ -4231,9 +4399,12 @@ function formatRideRequestTemplate(values) {
 
 function getLineSourceKey(event) {
   if (!event?.source?.type) return "";
-  if (event.source.type === "group") return `group:${event.source.groupId || ""}`;
-  if (event.source.type === "room") return `room:${event.source.roomId || ""}`;
-  return `user:${event.source.userId || ""}`;
+  const base = event.source.type === "group" ? `group:${event.source.groupId || ""}`
+    : event.source.type === "room" ? `room:${event.source.roomId || ""}`
+    : `user:${event.source.userId || ""}`;
+  // 同一人加三個車隊狀態互不干擾（pending/真人接手/問價意圖皆以此 key 區分）。
+  return typeof fleetScopedKey === "function"
+    ? fleetScopedKey((typeof currentFleet === "function" ? currentFleet : () => "otz")(event), base) : base;
 }
 
 function isManualChatMessageEvent(event) {
@@ -4243,7 +4414,7 @@ function isManualChatMessageEvent(event) {
 }
 
 async function getMutedLineSources() {
-  const settings = await listSettings();
+  const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
   const value = settings[LINE_MUTED_SOURCES_SETTING];
   if (Array.isArray(value)) return new Set(value.filter(Boolean));
   if (value && typeof value === "object") {
@@ -4365,5 +4536,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.4.15 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.5.0 listening on ${port}`);
 });

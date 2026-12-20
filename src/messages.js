@@ -1,3 +1,5 @@
+import { fleetBrand } from "./fleets.js";
+
 export const orderNo = id => `OTZ-${String(id).padStart(6, "0")}`;
 
 export function pickupOnlyFlex(order) {
@@ -17,7 +19,7 @@ export function pickupOnlyFlex(order) {
       header: {
         type: "box", layout: "vertical",
         contents: [
-          { type: "text", text: "🚕 OTZ 車隊", weight: "bold", size: "xl" },
+          { type: "text", text: `🚕 ${fleetBrand(order.fleet)}`, weight: "bold", size: "xl" },
           { type: "text", text: "叫車需求已送出", size: "sm", color: "#777777" }
         ]
       },
@@ -56,7 +58,7 @@ export function quoteFlex(order) {
         type: "box",
         layout: "vertical",
         contents: [
-          { type: "text", text: "🚖 OTZ 車隊", weight: "bold", size: "xl" },
+          { type: "text", text: `🚖 ${fleetBrand(order.fleet)}`, weight: "bold", size: "xl" },
           { type: "text", text: "叫車估價", size: "sm", color: "#777777" }
         ]
       },

@@ -1,4 +1,5 @@
 import { AI_KNOWLEDGE } from "./ai-knowledge.js";
+import { applyFleetBrand, normalizeFleet } from "./fleets.js";
 
 const DEFAULT_MODEL = "gemini-3.1-flash-lite";
 const TIMEOUT_MS = 8000;
@@ -7,7 +8,8 @@ const MAX_REPLY_LENGTH = 500;
 const ALLOWED_AMOUNTS = new Set([2, 20, 60, 100, 150, 350]);
 const ESCALATE_PATTERNS = [
   /來回|包車|長期(?:合作|固定)|月結|簽約/u,
-  /客訴|投訴|抱怨|太久了|還沒來|沒看到車|司機未到|繞路|多收|態度(?:很)?差|騷擾|私加|遺失|忘在車上|掉在車上/u,
+  /客訴|投訴|抱怨|太久了|等好久|已讀沒回|沒人回|老板沒回|老闆沒回|還沒來|沒看到車|司機未到|繞路|多收|態度(?:很)?差|騷擾|私加|遺失|遺落|忘在車上|掉在車上/u,
+  /地區[：:][\s\S]*車輛[：:]|應徵(?:司機|白牌).{2,}|我想應徵/u,
   /便宜一點|算便宜|折扣|優惠價|殺價|議價/u,
   /發票|收據|報帳/u,
   /抽成|靠行|薪水|收入多少/u,
@@ -49,7 +51,7 @@ const DISPATCH_CLAIM_PATTERNS = [
   /已(?:有|找到|配到)司機(?:接單)?/u
 ];
 
-export function sanitizeAiResult(result, customerText) {
+export function sanitizeAiResult(result, customerText, options = {}) {
   if (!result) return null;
   let { reply, intent, escalate } = result;
 
@@ -65,9 +67,13 @@ export function sanitizeAiResult(result, customerText) {
   }
 
   // 程式層把關：AI 不准自己編報價金額。
+  const allowedAmounts = new Set([
+    ...ALLOWED_AMOUNTS,
+    ...(options.allowedAmounts || []).map(Number).filter(Number.isFinite)
+  ]);
   const amounts = [...reply.matchAll(/(\d[\d,]*)\s*(?:元|塊)/gu)]
     .map(match => Number(match[1].replace(/,/gu, "")));
-  if (amounts.some(amount => !ALLOWED_AMOUNTS.has(amount))) {
+  if (amounts.some(amount => !allowedAmounts.has(amount))) {
     if (escalate) {
       reply = "好的，我轉真人客服跟您確認，請稍等喔";
     } else {
@@ -82,10 +88,10 @@ export function sanitizeAiResult(result, customerText) {
     escalate = true;
   }
 
-  return { reply, intent, escalate };
+  return { reply: applyFleetBrand(reply, options.fleet), intent, escalate };
 }
 
-export async function askAiCustomerService({ text, history = [] } = {}, deps = {}) {
+export async function askAiCustomerService({ text, history = [], fleet = "otz", fareSettings = null } = {}, deps = {}) {
   const env = deps.env || process.env;
   const apiKey = String(env.GEMINI_API_KEY || "").trim();
   const customerText = String(text || "").trim();
@@ -118,7 +124,8 @@ export async function askAiCustomerService({ text, history = [] } = {}, deps = {
           "x-goog-api-key": apiKey
         },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: AI_KNOWLEDGE }] },
+          systemInstruction: { parts: [{ text: applyFleetBrand(AI_KNOWLEDGE, normalizeFleet(fleet)) +
+              (fareSettings ? `\n本車隊計費參數（僅供說明規則，不可自行計算總價）：起跳 ${fareSettings.base_fare} 元、每公里 ${fareSettings.per_km} 元、每分鐘 ${fareSettings.per_minute} 元、低消 ${fareSettings.min_fare} 元、七人座加價 ${fareSettings.seven_seater_surcharge} 元、指定休旅車加價 ${fareSettings.suv_surcharge} 元、五人以上加價 ${fareSettings.extra_passengers_surcharge} 元${fareSettings.donggang_night_fare_enabled ? `、東港深夜（00:00-06:00）單趟 ${fareSettings.donggang_night_fare} 元` : ""}。` : "") }] },
           contents,
           generationConfig: {
             temperature: 0.3,
@@ -137,7 +144,15 @@ export async function askAiCustomerService({ text, history = [] } = {}, deps = {
     const rawText = (data?.candidates?.[0]?.content?.parts || [])
       .map(part => part?.text || "")
       .join("");
-    return sanitizeAiResult(parseAiResponse(rawText), customerText);
+    return sanitizeAiResult(parseAiResponse(rawText), customerText, {
+      fleet,
+      allowedAmounts: fareSettings
+        ? [fareSettings.base_fare, fareSettings.per_km, fareSettings.per_minute,
+           fareSettings.min_fare, fareSettings.seven_seater_surcharge,
+           fareSettings.suv_surcharge, fareSettings.extra_passengers_surcharge,
+           fareSettings.donggang_night_fare]
+        : []
+    });
   } catch (error) {
     console.error("Gemini API request error:", error?.name || "unknown");
     return null;

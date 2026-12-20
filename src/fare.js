@@ -10,16 +10,10 @@ export function calculateFare(distanceKm, durationMin, toll = 0, settings = {}) 
   const roundedFare = Math.round(
     (baseFare + mileageFare + timeFare + Number(toll || 0) + nightSurcharge) / 10
   ) * 10;
+  // 低消 100 元（東港凌晨固定 150 走 calculateDonggangTownFare，不經此函式）。
   const estimatedFare = Math.max(roundedFare, minFare);
 
   return { baseFare, mileageFare, timeFare, nightSurcharge, estimatedFare };
-}
-
-export function isDonggangNightFareTime(date = new Date()) {
-  const hour = Number(new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Taipei", hour: "numeric", hourCycle: "h23"
-  }).format(date));
-  return hour >= 0 && hour < 6;
 }
 
 export function isDonggangTownTrip(pickup, destination, route = {}) {
@@ -27,13 +21,24 @@ export function isDonggangTownTrip(pickup, destination, route = {}) {
     isDonggangTownPlace(destination, route.destinationAddress);
 }
 
-export function calculateDonggangTownFare() {
+// 東港單趟固定 150 元僅限台北時間 00:00–06:00（使用者 2026-12-20 確認）。
+export function isDonggangNightFareTime(date = new Date()) {
+  const hour = Number(new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Taipei",
+    hour: "numeric",
+    hourCycle: "h23"
+  }).format(date));
+  return hour >= 0 && hour < 6;
+}
+
+export function calculateDonggangTownFare(settings = {}) {
+  const fare = Number(settings.donggang_night_fare ?? 150);
   return {
-    baseFare: 150,
+    baseFare: fare,
     mileageFare: 0,
     timeFare: 0,
     nightSurcharge: 0,
-    estimatedFare: 150
+    estimatedFare: fare
   };
 }
 

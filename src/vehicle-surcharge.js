@@ -70,13 +70,14 @@ export function mergeVehicleRequirement(previous, next) {
 }
 
 // 計算加價明細。回傳 { items: [{key,label,amount}], total, label }
-export function computeVehicleSurcharge(requirement) {
+export function computeVehicleSurcharge(requirement, amounts = VEHICLE_SURCHARGES) {
+  const surcharges = { ...VEHICLE_SURCHARGES, ...(amounts || {}) };
   const req = requirement || {};
   const items = [];
   if (req.vehicleType === "seven_seater") {
-    items.push({ key: "seven_seater", label: "七人座加價", amount: VEHICLE_SURCHARGES.seven_seater });
+    items.push({ key: "seven_seater", label: "七人座加價", amount: surcharges.seven_seater });
   } else if (req.vehicleType === "suv") {
-    items.push({ key: "suv", label: "指定休旅車加價", amount: VEHICLE_SURCHARGES.suv });
+    items.push({ key: "suv", label: "指定休旅車加價", amount: surcharges.suv });
   }
   // 七人座已含大車，五人以上不另收；休旅/一般車五人以上 +100。
   if (req.vehicleType !== "seven_seater" &&
@@ -84,7 +85,7 @@ export function computeVehicleSurcharge(requirement) {
     items.push({
       key: "extra_passengers",
       label: `五人以上加價（${req.passengers}人）`,
-      amount: VEHICLE_SURCHARGES.extra_passengers
+      amount: surcharges.extra_passengers
     });
   }
   const total = items.reduce((sum, item) => sum + item.amount, 0);
