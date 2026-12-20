@@ -181,6 +181,17 @@ export async function listCustomers() {
   return data;
 }
 
+export async function getCustomerByLineId(lineUserId) {
+  if (!lineUserId) return null;
+  const { data, error } = await db
+    .from("customers")
+    .select("*")
+    .eq("line_user_id", lineUserId)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
 export async function updateCustomer(id, values) {
   const { data, error } = await db
     .from("customers")

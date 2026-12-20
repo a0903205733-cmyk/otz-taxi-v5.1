@@ -221,7 +221,7 @@ export function containsUnsupportedArea(value) {
   return /東京|大阪|京都|北海道|沖繩|日本|韓國|首爾|釜山|中國|香港|澳門|新加坡|馬來西亞|泰國|越南|菲律賓|美國|加拿大|歐洲|迪士尼|金門|澎湖|馬祖|綠島|蘭嶼|小琉球/u.test(text);
 }
 
-function isLikelyLocation(value) {
+export function isLikelyLocation(value) {
   const text = String(value || "").replace(/\s+/g, "");
   if (!text || isPlaceholderPlace(text)) return false;
   const known = /東港|林邊|潮州|佳冬|枋寮|屏東|高雄|左營|三民|小港|鳳山|苓雅|前鎮|楠梓|鼓山|鹽埕|旗津|岡山|高醫|長庚|榮總|夢時代|東山|星光|大東港|慈惠/u;
@@ -474,4 +474,56 @@ export function extractSinglePickupCandidate(value, options = {}) {
     return { pickup, explicit: false, passengers: parsed.passengers, rideTime: parsed.rideTime };
   }
   return { pickup, explicit, passengers: parsed.passengers, rideTime: parsed.rideTime };
+}
+
+
+// 付款完成/收款確認訊息：含「至/到」也絕不是路線（例：已轉帳至街口帳戶）。
+// 只問付款方式（可以轉帳嗎/收街口嗎）不算付款通知，仍走 FAQ。
+export function isPaymentNoticeText(value) {
+  const text = String(value || "").normalize("NFKC").trim();
+  if (!text) return false;
+  if (/(?:後五碼|末五碼|帳號後|帳戶後)/u.test(text)) return true;
+  if (/(?:已|已經|剛剛?|完成)(?:轉帳|匯款|付款|付清|付好|付了|支付)/u.test(text)) return true;
+  if (/(?:轉帳|匯款|付款|支付)(?:完成|好了|成功)/u.test(text)) return true;
+  if (/(?:轉帳|匯款|款項|錢)(?:已|已經)?(?:轉|匯|付)(?:過去|過去了|好了|完成|出去了?)/u.test(text)) return true;
+  if (/(?:街口|line\s*pay|銀行|郵局)?\s*(?:帳戶|帳號).{0,12}(?:收到|入帳|確認)/iu.test(text)) return true;
+  if (/(?:請|麻煩).{0,8}(?:確認|查看|看看|查).{0,8}(?:收款|入帳|收到|轉帳|匯款)/u.test(text)) return true;
+  if (/(?:有沒有|是否|確認).{0,6}(?:收到|入帳)/u.test(text) &&
+      /(?:轉帳|匯款|付款|街口|line\s*pay|帳戶|帳號|\$\s*\d|\d+\s*元)/iu.test(text)) return true;
+  return false;
+}
+
+// 明確叫車訊號判定：沒有表單/問價/叫車意圖/可信地點的句子（閒聊、
+// 付款、致謝等）不得進地點驗證，更不得回「無法確認上車地點」。
+// options: { formPending, fareIntent, labeledForm, knownPickup }
+export function hasExplicitRideSignal(value, parsed, options = {}) {
+  const text = String(value || "").normalize("NFKC").trim();
+  if (!text) return false;
+  if (isPaymentNoticeText(text)) return false;
+  if (options.formPending || options.fareIntent || options.labeledForm) return true;
+  if (hasRideIntent(text)) return true;
+  if (/(?:上車地點|下車地點|上車地址|下車地址|起點|終點|目的地)\s*[：:]/u.test(text)) return true;
+  if (/(?:試算車資|多少錢|多少元|幾多錢|車資|費用|價格|價錢|收費)/u.test(text) &&
+      (parsed?.pickup || parsed?.destination)) return true;
+  const pickup = String(parsed?.pickup || "").trim();
+  const destination = String(parsed?.destination || "").trim();
+  if (pickup && destination) {
+    if (isLikelyLocation(pickup) || isLikelyLocation(destination) ||
+        extractSingleAddressPickup(pickup) || extractSingleAddressPickup(destination)) return true;
+    // 短路線句（葉巡府到魚鮮生）保留；長句/含敘事動詞的是閒聊不是路線。
+    const compact = text.replace(/\s+/gu, "");
+    if (compact.length <= 30 && pickup.length <= 15 && destination.length <= 15 &&
+        !/[，。；;！!？?]/u.test(text) &&
+        !/(?:已經|剛剛|請|看看|收到|謝謝|不好意思|哈哈|沒事|轉帳|匯款|帳戶|帳號|付款)/u.test(text)) return true;
+    return false;
+  }
+  if (pickup) {
+    if (pickup.length > 20 ||
+        /(?:昨天|今天|明天|已經|剛剛|玩|開心|謝謝|不好意思|哈哈|沒事|請|看看|收到)/u.test(pickup)) {
+      return Boolean(extractSingleAddressPickup(pickup));
+    }
+    return Boolean(options.knownPickup || isLikelyLocation(pickup) ||
+      extractSingleAddressPickup(pickup));
+  }
+  return false;
 }

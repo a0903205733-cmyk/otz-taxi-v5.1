@@ -8,7 +8,8 @@ import { messagingApi } from "@line/bot-sdk";
 import {
   parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
   parseReservationText, formatTaipeiScheduleLabel, extractSingleAddressPickup,
-  extractSinglePickupCandidate, isRideRequestOnlyText
+  extractSinglePickupCandidate, isRideRequestOnlyText,
+  isPaymentNoticeText, hasExplicitRideSignal
 } from "./parser.js";
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
@@ -34,7 +35,7 @@ import {
   getDriverByUsername, getDriverById,
   listVehicles, getVehicleById, createVehicle, updateVehicle,
   subscribeToFleetChanges, listSettings, updateSetting,
-  listCustomers, updateCustomer, upsertCustomerByLineId,
+  listCustomers, updateCustomer, upsertCustomerByLineId, getCustomerByLineId,
   createPayment, createReceipt, getReceiptByOrderId,
   listAuditLogs, createAuditLog, saveIntakeSource, getIntakeSource,
   claimDispatchArrival, finishDispatchArrival, findIntakeCancellation, findDispatchQuotedOrder, cancelIntakeBeforeArrival, completeDispatchOrder,
@@ -111,6 +112,8 @@ const dispatchSearchTimers = new Map();
 const recentLineWebhookEvents = [];
 const lineEventContext = new AsyncLocalStorage();
 const LINE_MUTED_SOURCES_SETTING = "muted_line_sources";
+const HUMAN_ONLY_CUSTOMERS_SETTING = "human_only_customers";
+const MANUAL_CHAT_ACTIVE_MS = 2 * 60 * 60 * 1000;
 const HUMAN_HANDOFF_AUTO_RESUME_MS = 3 * 60 * 1000;
 const RIDE_CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 const RECENT_RIDE_DISPATCH_TTL_MS = 5 * 60 * 1000;
@@ -196,6 +199,83 @@ async function isBlacklistedLineCustomer(event) {
   }
 }
 
+
+// 永久真人專屬名單（v5.6.1）：settings human_only_customers 存
+// ["otz:Uxxx","ntr:Uxxx"] 或 [{fleet,line_user_id}]；名單內客人
+// 機器人完全不回復（只紀錄 incoming），由真人處理。
+function normalizeHumanOnlyEntry(entry) {
+  if (!entry) return null;
+  if (typeof entry === "object") {
+    const fleet = typeof normalizeFleet === "function"
+      ? normalizeFleet(entry.fleet) : "otz";
+    const userId = String(entry.line_user_id || entry.userId || entry.id || "").trim()
+      .replace(/^(?:otz|ntr|syd)[:：]/iu, "");
+    return userId ? `${fleet}:${userId}` : null;
+  }
+  const text = String(entry).trim();
+  const match = text.match(/^(otz|ntr|syd)[:：](.+)$/iu);
+  if (match) return `${match[1].toLowerCase()}:${match[2].trim()}`;
+  return text ? `otz:${text}` : null;
+}
+function humanOnlyCustomerKey(fleet, userId) {
+  const id = String(userId || "").trim().replace(/^(?:otz|ntr|syd)[:：]/iu, "");
+  if (!id) return null;
+  const fleetId = typeof normalizeFleet === "function" ? normalizeFleet(fleet) : "otz";
+  return `${fleetId}:${id}`;
+}
+function isHumanOnlyListed(settings, fleet, userId) {
+  const key = humanOnlyCustomerKey(fleet, userId);
+  if (!key) return false;
+  const list = Array.isArray(settings?.[HUMAN_ONLY_CUSTOMERS_SETTING])
+    ? settings[HUMAN_ONLY_CUSTOMERS_SETTING] : [];
+  return list.map(normalizeHumanOnlyEntry).includes(key);
+}
+function toggleHumanOnlyList(list, fleet, userId, enabled) {
+  const key = humanOnlyCustomerKey(fleet, userId);
+  const entries = [...new Set((Array.isArray(list) ? list : [])
+    .map(normalizeHumanOnlyEntry).filter(Boolean))];
+  if (!key) return entries;
+  return enabled
+    ? [...new Set([...entries, key])]
+    : entries.filter(entry => entry !== key);
+}
+async function isHumanOnlyLineCustomer(event) {
+  if (event?.source?.type !== "user" || !event.source.userId) return false;
+  try {
+    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
+    return isHumanOnlyListed(settings,
+      (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
+      event.source.userId);
+  } catch (error) {
+    console.error("Human-only check failed; continuing:", error?.message || error);
+    return false;
+  }
+}
+// 真人手動聊天進行中：customers.is_manual_chat 且更新時間在 2 小時內
+// （LINE 手動聊天一次 60 分鐘，留緩衝；無時間戳視為進行中），
+// 或 manual_chat_updated_at 在 60 分鐘內。過期旗標不永久靜音。
+function isManualChatActive(customer, nowMs = Date.now()) {
+  if (!customer) return false;
+  const updatedMs = Date.parse(customer.manual_chat_updated_at || "");
+  const recent = Number.isFinite(updatedMs) && nowMs - updatedMs <= MANUAL_CHAT_ACTIVE_MS;
+  if (customer.is_manual_chat) return !Number.isFinite(updatedMs) || recent;
+  return Number.isFinite(updatedMs) && nowMs - updatedMs <= 60 * 60 * 1000;
+}
+async function isManualChatLineCustomer(event) {
+  if (event?.source?.type !== "user" || !event.source.userId) return false;
+  if (typeof getCustomerByLineId !== "function") return false;
+  try {
+    const fleet = (typeof currentFleet === "function" ? currentFleet : () => "otz")(event);
+    const customer = await getCustomerByLineId(
+      typeof fleetCustomerLineId === "function"
+        ? fleetCustomerLineId(fleet, event.source.userId) : event.source.userId);
+    return isManualChatActive(customer);
+  } catch (error) {
+    console.error("Manual chat check failed; continuing:", error?.message || error);
+    return false;
+  }
+}
+
 const BLACKLIST_REPLY = "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。";
 
 subscribeToFleetChanges(event => {
@@ -203,11 +283,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.0 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.1 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.6.0",
+    version: "5.6.1",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -411,6 +491,12 @@ async function handleLineEventInner(event) {
   const sourceKey = getLineSourceKey(event);
   logIncomingMessage(event);
 
+  // 永久真人專屬名單：只紀錄、不回復、不轉發，由真人處理。
+  if (typeof isHumanOnlyLineCustomer === "function" && await isHumanOnlyLineCustomer(event)) {
+    console.log(`Human-only customer held for human: ${sourceKey}`);
+    return;
+  }
+
   if (event.type === "message" && event.message.type === "text") {
     const incomingText = String(event.message.text || "").trim();
 
@@ -480,7 +566,8 @@ async function handleLineEventInner(event) {
     return;
   }
 
-  if (await isLineSourceMuted(sourceKey)) {
+  if (await isLineSourceMuted(sourceKey) ||
+      (typeof isManualChatLineCustomer === "function" && await isManualChatLineCustomer(event))) {
     // 主題式靜音：真人接手期間，明確叫車意圖與 FAQ 照常由機器人處理
     // （回覆尾註真人一併確認），只有需真人主題/閒聊靜音等真人。
     if (event.type === "message" && event.message.type === "text") {
@@ -641,6 +728,25 @@ async function handleText(event) {
   }
   if ((typeof currentFleet === "function" ? currentFleet : () => "otz")(event) === "otz" && isDispatchBotTagged(event, incomingText)) {
     return handleDispatchBotTagged(event, incomingText);
+  }
+
+  // 付款/轉帳/收款確認：絕不進叫車解析，轉真人並回一句確認。
+  // （手動聊天/靜音期間 classifyMutedText 歸 human，不搶答。）
+  if (event.source?.type === "user" &&
+      typeof isPaymentNoticeText === "function" && isPaymentNoticeText(incomingText)) {
+    const rideConfirmationForPayment = getPendingRideConfirmation(event);
+    if (rideConfirmationForPayment) rideConfirmationForPayment.createdAt = Date.now();
+    try {
+      await startHumanHandoff(getLineSourceKey(event), "payment-notice");
+    } catch (error) {
+      console.error("Payment notice handoff failed:", error);
+    }
+    return reply(event.replyToken,
+      "收到，我已通知真人客服確認收款，請稍等喔。" +
+      (rideConfirmationForPayment
+        ? "\n您待確認的叫車先保留，真人客服會一併跟您確認；要先確認叫車也可以輸入\"1\"，不要叫車輸入\"2\"。"
+        : ""),
+      { event, meta: { diagnostics: { reason: "payment_notice" } } });
   }
 
   const dispatchSearchPrompt = getPendingDispatchSearchPrompt(event);
@@ -921,6 +1027,26 @@ async function handleText(event) {
     return;
   }
 
+  // 無明確叫車訊號（閒聊/致謝/敘事句）不進地點驗證、不回無法確認地點：
+  // 一般問題走 FAQ/AI，其餘交 AI 簡短回或靜音等真人。
+  if (event.source?.type === "user" && !rideConfirmation &&
+      typeof hasExplicitRideSignal === "function" &&
+      !hasExplicitRideSignal(incomingText, parsed, {
+        formPending: Boolean(pendingRideForm),
+        fareIntent: isFareQuoteRequest,
+        labeledForm: isPendingRideFormReply,
+        knownPickup: typeof isKnownSinglePickupLocation === "function" &&
+          isKnownSinglePickupLocation(parsed.pickup)
+      })) {
+    if (isGeneralQuestionText(incomingText) || generalFaqReplyText(incomingText)) {
+      return replyPendingGeneralMessage(event, null, incomingText);
+    }
+    if (await replyAiCustomerService(event, incomingText, {
+      contextNote: "客人訊息與叫車無直接關係，請簡短自然回覆，不要假設客人要叫車、不要要求提供地點；需要真人處理時 escalate。"
+    })) return;
+    return;
+  }
+
   // All input paths, including active fare/form flows, require verified places.
   const formNoticePending = Boolean(
     pendingRideForm?.allowLocationNotice && !pendingRideForm.locationNoticeSent
@@ -1194,7 +1320,8 @@ async function handleMutedText(event) {
     state.count += 1;
     humanHandoffUnanswered.set(sourceKey, state);
     console.log(`Muted LINE source topic held for human (${state.count} unanswered)`);
-    if (state.count >= 2 && !state.reminded) {
+    if (state.count >= 2 && !state.reminded &&
+        !(typeof isPaymentNoticeText === "function" && isPaymentNoticeText(incomingText))) {
       state.reminded = true;
       return reply(event.replyToken,
         "已通知真人客服，請稍等喔。\n" +
@@ -1214,6 +1341,7 @@ function classifyMutedText(event, incomingText) {
   if (event?.message?.type === "location") return "ride";
   const input = String(incomingText || "").trim();
   if (!input) return "human";
+  if (typeof isPaymentNoticeText === "function" && isPaymentNoticeText(input)) return "human";
   if (typeof isCustomerCancelIntent === "function" && isCustomerCancelIntent(input)) return "ride";
   // 來回/包車/客訴/議價/遺失物/收據等需真人主題優先靜音，不搶答。
   if (typeof shouldEscalateByRule === "function" && shouldEscalateByRule(input)) {
@@ -3461,7 +3589,43 @@ async function getLineDispatchStatus(orderId = null) {
 
 app.get("/api/admin/customers", adminAuth, async (_req, res) => {
   try {
-    res.json(await listCustomers());
+    const [customers, settings] = await Promise.all([
+      listCustomers(),
+      (typeof loadSettings === "function" ? loadSettings : listSettings)()
+    ]);
+    res.json((customers || []).map(customer => {
+      const stored = String(customer.line_user_id || "");
+      const match = stored.match(/^(otz|ntr|syd)[:：](.+)$/iu);
+      const fleet = match ? match[1].toLowerCase() : "otz";
+      const userId = match ? match[2] : stored;
+      return { ...customer, fleet, human_only: isHumanOnlyListed(settings, fleet, userId) };
+    }));
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.put("/api/admin/customers/:id/human-only", adminAuth, async (req, res) => {
+  try {
+    if (typeof req.body?.human_only !== "boolean") {
+      return res.status(400).json({ error: "human_only 須為 true/false" });
+    }
+    const customers = await listCustomers();
+    const customer = (customers || []).find(item => Number(item.id) === Number(req.params.id));
+    if (!customer?.line_user_id) return res.status(404).json({ error: "找不到客戶" });
+    const stored = String(customer.line_user_id);
+    const match = stored.match(/^(otz|ntr|syd)[:：](.+)$/iu);
+    const fleet = match ? match[1].toLowerCase() : "otz";
+    const userId = match ? match[2] : stored;
+    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
+    const next = toggleHumanOnlyList(
+      settings[HUMAN_ONLY_CUSTOMERS_SETTING], fleet, userId, req.body.human_only);
+    await updateSetting(HUMAN_ONLY_CUSTOMERS_SETTING, next);
+    cachedSettings = { ...settings, [HUMAN_ONLY_CUSTOMERS_SETTING]: next };
+    await createAuditLog({ actor_type: "admin", action: "customer.human_only",
+      entity_type: "customer", entity_id: String(customer.id),
+      details: { fleet, human_only: req.body.human_only } });
+    res.json({ ok: true, id: customer.id, fleet, human_only: req.body.human_only });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -5198,5 +5362,5 @@ async function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.6.0 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.6.1 listening on ${port}`);
 });
