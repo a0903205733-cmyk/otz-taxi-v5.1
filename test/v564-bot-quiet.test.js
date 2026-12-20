@@ -25,7 +25,7 @@ function loadFunctions(context, names) {
   return context;
 }
 
-test("version 5.6.4", () => assert.equal(pkg.version, "5.6.4"));
+test("version 5.6.5", () => assert.equal(pkg.version, "5.6.5"));
 
 test("short ack alone: bot stays quiet; ride words are not ack", () => {
   for (const text of ["好", "好的", "謝謝", "謝謝喔".slice(0, 2), "嗯", "OK", "ok", "收到", "好。", "感謝", "沒問題"]) {
@@ -109,7 +109,9 @@ test("bot pause list: fleet scoped, expiry, toggle", () => {
   assert.match(serverSource, /isBotPausedLineCustomer\(event\)/u);
   assert.match(serverSource, /\/api\/admin\/customers\/:id\/bot-pause/u);
   assert.match(serverSource, /customer\.bot_pause/u);
-  assert.match(serverSource, /recent_message:/u);
+  assert.match(serverSource, /buildAdminCustomers/u);
+  assert.match(readFileSync(new URL("../src/customer-identity.js", import.meta.url), "utf8"),
+    /recent_message:/u);
   assert.match(adminHtml, /暫停機器人2小時/u);
   assert.match(adminHtml, /最近訊息/u);
 });

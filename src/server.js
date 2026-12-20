@@ -26,6 +26,10 @@ import {
   fleetDispatchSettings, orderFleet
 } from "./fleets.js";
 import {
+  buildAdminCustomers, createLineProfileResolver, maskLineUserId,
+  mergeDisplayNameCache, CUSTOMER_DISPLAY_NAMES_SETTING
+} from "./customer-identity.js";
+import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
 } from "./vehicle-surcharge.js";
@@ -273,6 +277,13 @@ function stripOrderForDriver(order, driverId) {
   return own && customer_phone ? { ...rest, customer_phone } : rest;
 }
 
+// 個資最小化（v5.6.5）：後台訂單回應不回完整客人 LINE id，只給末 4 碼。
+function maskOrderForAdmin(order) {
+  if (!order || typeof order !== "object") return order;
+  const { customer_line_id: customerLineId, ...rest } = order;
+  return { ...rest, customer_line_id_masked: maskLineUserId(customerLineId) };
+}
+
 function envIdSet(name) {
   return new Set(String(process.env[name] || "")
     .split(/[,\r\n]+/u).map(value => value.trim()).filter(Boolean));
@@ -452,6 +463,20 @@ async function isManualChatLineCustomer(event) {
   }
 }
 
+// 後台客人辨識（v5.6.5）：LINE 顯示名稱以客人所屬車隊 token 抓取，
+// 記憶體 + settings.customer_display_names 快取（customers 表無
+// display_name 欄位）；持久化背景寫入不擋列表，失敗只記 log。
+const customerProfileResolver = createLineProfileResolver({
+  getAccessToken: fleet => getFleetChannelConfig(fleet).accessToken,
+  onCacheUpdate: updates => withSettingsWriteLock(async () => {
+    const settings = await loadSettings();
+    const merged = mergeDisplayNameCache(
+      settings[CUSTOMER_DISPLAY_NAMES_SETTING], updates);
+    await updateSetting(CUSTOMER_DISPLAY_NAMES_SETTING, merged);
+    cachedSettings = { ...cachedSettings, [CUSTOMER_DISPLAY_NAMES_SETTING]: merged };
+  })
+});
+
 const BLACKLIST_REPLY = "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。";
 
 subscribeToFleetChanges(event => {
@@ -466,11 +491,11 @@ subscribeToFleetChanges(event => {
   }
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.4 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.5 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.6.4",
+    version: "5.6.5",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -3679,7 +3704,7 @@ app.post("/api/driver/register", async (req, res) => {
 
 app.get("/api/admin/orders", adminAuth, async (_req, res) => {
   try {
-    res.json(await listOrders());
+    res.json((await listOrders()).map(maskOrderForAdmin));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -3986,15 +4011,27 @@ app.put("/api/admin/orders/:id/fare", adminAuth, async (req, res) => {
       return res.status(409).json({ error: "訂單狀態已變更（已收款或已取消），不可修改車資" });
     }
     await createAuditLog({ actor_type: "admin", action: "order.fare.update", entity_type: "order", entity_id: String(updated.id), details: { final_fare: updated.final_fare } });
-    res.json(updated);
+    res.json(maskOrderForAdmin(updated));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
+// 個資最小化（v5.6.5）：內部名單/快取 settings 含完整 LINE user id，
+// 不回給前端；後台設定頁只需要一般費率/文案欄位。
+const INTERNAL_SETTINGS_KEYS = new Set([
+  LINE_MUTED_SOURCES_SETTING, HUMAN_ONLY_CUSTOMERS_SETTING,
+  BOT_PAUSED_CUSTOMERS_SETTING, CUSTOMER_DISPLAY_NAMES_SETTING
+]);
+function publicSettings(settings) {
+  return Object.fromEntries(Object.entries(settings || {})
+    .filter(([key]) => !INTERNAL_SETTINGS_KEYS.has(key)));
+}
+
 app.get("/api/admin/settings", adminAuth, async (_req, res) => {
   try {
-    res.json(await (typeof loadSettings === "function" ? loadSettings : listSettings)());
+    res.json(publicSettings(
+      await (typeof loadSettings === "function" ? loadSettings : listSettings)()));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -4038,7 +4075,8 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
       actor_type: "admin", action: "settings.update", entity_type: "settings",
       details: Object.fromEntries(entries)
     });
-    res.json(await (typeof loadSettings === "function" ? loadSettings : listSettings)());
+    res.json(publicSettings(
+      await (typeof loadSettings === "function" ? loadSettings : listSettings)()));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -4144,23 +4182,24 @@ async function getLineDispatchStatus(orderId = null) {
   };
 }
 
-app.get("/api/admin/customers", adminAuth, async (_req, res) => {
+// 後台客人辨識（v5.6.5）：顯示名稱（快取優先）/車隊品牌/最近訊息/
+// 最近訂單/真人專屬與暫停狀態，依最近訊息排序；完整 LINE user id
+// 只留在後端（遮罩末 4 碼），真人專屬/暫停仍以 customer id 操作。
+app.get("/api/admin/customers", adminAuth, async (req, res) => {
   try {
-    const [customers, settings, latestMessages] = await Promise.all([
+    const [customers, settings, latestMessages, orders] = await Promise.all([
       listCustomers(),
       (typeof loadSettings === "function" ? loadSettings : listSettings)(),
       typeof listLatestCustomerMessages === "function"
-        ? listLatestCustomerMessages().catch(() => ({})) : {}
+        ? listLatestCustomerMessages().catch(() => ({})) : {},
+      listOrders().catch(() => [])
     ]);
-    res.json((customers || []).map(customer => {
-      const stored = String(customer.line_user_id || "");
-      const match = stored.match(/^(otz|ntr|syd)[:：](.+)$/iu);
-      const fleet = match ? match[1].toLowerCase() : "otz";
-      const userId = match ? match[2] : stored;
-      return { ...customer, fleet,
-        human_only: isHumanOnlyListed(settings, fleet, userId),
-        bot_paused_until: botPausedUntil(settings, fleet, userId),
-        recent_message: latestMessages[`${fleet}:${userId}`] || null };
+    res.json(await buildAdminCustomers({
+      customers, settings, latestMessages, orders,
+      profileResolver: customerProfileResolver,
+      isHumanOnly: (fleet, userId) => isHumanOnlyListed(settings, fleet, userId),
+      botPausedUntil: (fleet, userId) => botPausedUntil(settings, fleet, userId),
+      query: req.query?.q || req.query?.search || ""
     }));
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -4243,7 +4282,9 @@ app.put("/api/admin/customers/:id", adminAuth, async (req, res) => {
       notes: String(req.body.notes || "").trim() || null
     });
     await createAuditLog({ actor_type: "admin", action: "customer.update", entity_type: "customer", entity_id: String(customer.id), details: req.body });
-    res.json(customer);
+    const { line_user_id: updatedLineUserId, ...safeCustomer } = customer;
+    res.json({ ...safeCustomer,
+      line_user_id_masked: maskLineUserId(updatedLineUserId) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -4373,7 +4414,7 @@ app.post("/api/admin/orders/:id/rebook", adminAuth, async (req, res) => {
       partialDispatch = Array.isArray(error.results) && error.results.length > 0;
       logLinePushError("Rebook dispatch push failed", error);
     }
-    res.status(201).json({ ...duplicate, dispatch_failed: dispatchFailed, partial_dispatch: partialDispatch });
+    res.status(201).json({ ...maskOrderForAdmin(duplicate), dispatch_failed: dispatchFailed, partial_dispatch: partialDispatch });
   } catch (error) {
     if (["INVALID_RIDE_TIME", "RIDE_TIME_EXPIRED"].includes(error.code)) {
       return res.status(400).json({ error: error.message });
@@ -6133,5 +6174,5 @@ async function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.6.4 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.6.5 listening on ${port}`);
 });
