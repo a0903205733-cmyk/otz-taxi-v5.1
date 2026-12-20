@@ -133,11 +133,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.8 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.9 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.5.8",
+    version: "5.5.9",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -2414,13 +2414,17 @@ function isOnlyDispatchBotMention(text) {
 
 function parseDispatchCompletionText(text) {
   const source = String(text || "");
-  const orderMatch = source.match(/(?:(?:OTZ|SYD|NTR)[-\s]?|01-)0*(\d{1,6})(?!\d)/iu) || source.match(/訂單[：: \t#]*0*(\d{1,6})(?![\d-])/u);
+  // 訂單前綴與序號只能以連字號或同行空白分隔，不可跨行：
+  // 否則「來源車隊：NTR\n1234/白/12」會把車牌四碼誤吞成訂單序號。
+  const orderMatch = source.match(/(?:(?:OTZ|SYD|NTR)[ \t]*-?[ \t]*|01-)0*(\d{1,6})(?!\d)/iu) || source.match(/訂單[：: \t#]*0*(\d{1,6})(?![\d-])/u);
   const colorPattern = "(黑色|白色|灰色|銀色|紅色|藍色|綠色|黃色|金色|橘色|紫色|棕色|咖啡色|粉紅色|黑|白|灰|銀|紅|藍|綠|黃|金|橘|紫|棕|咖啡|粉紅)";
   const sanitized = source
     .replace(/(?:50|60)\s*\/\s*20\s*\/\s*2/gu, " ")
-    .replace(/(?:OTZ|SYD|NTR)[-\s]?0*\d{1,6}/giu, " ")
+    .replace(/(?:OTZ|SYD|NTR)[ \t]*-?[ \t]*0*\d{1,6}(?!\d)/giu, " ")
     .replace(/01-0*\d{1,6}(?!\d)/gu, " ")
-    .replace(/訂單[：: \t#]*0*\d{1,6}/gu, " ");
+    .replace(/訂單[：: \t#]*0*\d{1,6}/gu, " ")
+    // 尾隨 @mention（@OTZ車隊、@派單機器人等）不是接單資料
+    .replace(/@[^\s@\/]+/gu, " ");
   const completion = parseDispatchCompletionSegment(sanitized, colorPattern);
   return {
     orderId: orderMatch ? Number(orderMatch[1]) : null,
@@ -2437,7 +2441,18 @@ function parseDispatchCompletionSegment(text, colorPattern) {
     .map(segment => segment.trim())
     .filter(Boolean);
 
-  for (const segment of segments) {
+  // 司機接單資料通常在最後一行；由後往前找，避免派單內文的數字/顏色誤判。
+  for (const segment of [...segments].reverse()) {
+    const slashClaim = segment.match(new RegExp(`(?<!\\d)(\\d{4})\\s*\\/\\s*${colorPattern}\\s*\\/\\s*(準時|\\d{1,2})(?!\\d)`, "u")) ||
+      segment.match(new RegExp(`${colorPattern}\\s*\\/\\s*(準時|\\d{1,2})\\s*\\/\\s*(\\d{4})(?!\\d)`, "u"));
+    if (slashClaim) {
+      const fourFirst = /^\d{4}$/u.test(slashClaim[1]);
+      return {
+        fourDigits: fourFirst ? slashClaim[1] : slashClaim[3],
+        color: fourFirst ? slashClaim[2] : slashClaim[1],
+        twoDigits: fourFirst ? slashClaim[3] : slashClaim[2]
+      };
+    }
     const colorMatch = segment.match(colorRegex);
     const digitMatches = [...segment.matchAll(/(?<!\d)(\d{1,4})(?!\d)/gu)].map(match => match[1]);
     const fourDigits = digitMatches.find(value => value.length === 4) || "";
@@ -4649,5 +4664,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.5.8 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.5.9 listening on ${port}`);
 });
