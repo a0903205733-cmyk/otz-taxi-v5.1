@@ -140,6 +140,7 @@ function card(o){
   return `<section class="card">
     <b>${String(o.fleet||"otz").toUpperCase()}-${String(o.id).padStart(6,"0")}</b>${o.is_reservation?"｜📅 預約單":""}
     <div class="route">${esc(o.pickup)} → ${esc(o.destination)}</div>
+      ${o.ride_details?`<div class="meta">特殊要求／備註：${esc(o.ride_details).replace(/\n/g,"<br>")}</div>`:""}
     <div class="meta">
       預約：${esc(o.ride_time||"未提供")}<br>
       人數：${o.passengers||"未提供"} 位<br>

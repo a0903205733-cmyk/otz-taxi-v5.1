@@ -1043,7 +1043,7 @@ test("greeting alone is answered, not treated as a place", async t => {
   const { context, calls, event } = harness(t);
   await context.handleText(event("你好"));
   assert.equal(calls.replies.length, 1);
-  assert.ok(calls.replies[0].includes("上車地點到下車地點"), calls.replies[0]);
+  assert.ok(calls.replies[0].includes("下車地點（必填）"), calls.replies[0]);
   assert.equal(calls.orders.length, 0);
   assert.equal(calls.confirmations.length, 0);
 });

@@ -133,11 +133,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.5 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.6 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.5.5",
+    version: "5.5.6",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -414,6 +414,18 @@ async function handleLineEventInner(event) {
   if (event.type === "postback") return handlePostback(event);
 }
 
+// 三車隊統一叫車表單：固定開頭、不拼客人 LINE 顯示名稱，
+// 上下車必填，時間/人數/行李/特殊需求一併收集。
+function rideRequestFormText() {
+  return "客人請提供您的上下車地點\n" +
+    "🔴➡️ 時間（立即／預約）：\n" +
+    "🔴➡️ 上車地點（必填）：\n" +
+    "🔴➡️ 下車地點（必填）：\n" +
+    "🔴➡️ 人數 ：\n" +
+    "🔴➡️ 行李 ：\n" +
+    "🔴➡️ 特殊需求：";
+}
+
 async function handleText(event) {
   const incomingText = String(event.message.text || "").trim();
   if ((typeof currentFleet === "function" ? currentFleet : () => "otz")(event) === "otz" && isDispatchBotTagged(event, incomingText)) {
@@ -448,15 +460,10 @@ async function handleText(event) {
     clearPendingRideConfirmation(event);
     clearPendingMapsPickup(event);
     rememberPendingRideFormReply(event, /^我要叫車/u.test(incomingText));
-    return reply(
-      event.replyToken,
-      "客人請提供您的上下車地點\n" +
-        "🔴➡️ 上車地點（必填）：\n" +
-        "🔴➡️ 下車地點（必填）：\n" +
-        "🔴➡️ 人數 ：\n" +
-        "🔴➡️ 行李 ：\n" +
-        "🔴➡️ 特殊需求："
-    );
+    return reply(event.replyToken,
+      typeof rideRequestFormText === "function"
+        ? rideRequestFormText()
+        : "客人請提供您的上下車地點\n🔴➡️ 時間（立即／預約）：\n🔴➡️ 上車地點（必填）：\n🔴➡️ 下車地點（必填）：\n🔴➡️ 人數 ：\n🔴➡️ 行李 ：\n🔴➡️ 特殊需求：");
   }
   const existingPickupPending = getPendingMapsPickup(event);
   const singleAddress = event.source?.type === "user" &&
@@ -492,8 +499,10 @@ async function handleText(event) {
       typeof extractSinglePickupCandidate === "function"
     ? (labeledPickupOnly
       ? { pickup: labeledPickupOnly, explicit: true,
-          passengers: parseRideRequest(incomingText).passengers,
-          rideTime: parseRideRequest(incomingText).rideTime }
+          passengers: earlyForm.passengers || parseRideRequest(incomingText).passengers,
+          rideTime: earlyForm.rideTime || parseRideRequest(incomingText).rideTime,
+          immediate: Boolean(earlyForm.immediate),
+          rideDetails: earlyForm.rideDetails || "" }
       : extractSinglePickupCandidate(incomingText,
           { formPending: Boolean(pendingRideFormForPickup) }))
     : null;
@@ -532,6 +541,8 @@ async function handleText(event) {
       originalText: incomingText,
       passengers: singlePickupCandidate.passengers,
       rideTime: singlePickupCandidate.rideTime,
+      immediate: Boolean(singlePickupCandidate.immediate),
+      rideDetails: singlePickupCandidate.rideDetails || "",
       allowLocationNotice: Boolean(pendingRideFormForPickup?.allowLocationNotice),
       clearRideForm: Boolean(pendingRideFormForPickup),
       clearRideConfirmation: Boolean(rideConfirmation)
@@ -649,8 +660,9 @@ async function handleText(event) {
     parsed = {
       pickup: formSubmission.pickup,
       destination: formSubmission.destination,
-      passengers: null,
-      rideTime: "",
+      passengers: formSubmission.passengers || null,
+      rideTime: formSubmission.rideTime || "",
+      immediate: Boolean(formSubmission.immediate),
       rideDetails: formSubmission.rideDetails
     };
   } else {
@@ -1083,11 +1095,14 @@ async function replyAiCustomerService(event, incomingText, options = {}) {
 
 async function replyAiOrWelcome(event, incomingText, settings) {
   if (await replyAiCustomerService(event, incomingText)) return;
-  return reply(
-    event.replyToken,
-    settings?.line_welcome_message ||
-      "請輸入：上車地點到下車地點、時間、人數\n例如：明天早上8點，東港碼頭到左營高鐵，2位"
-  );
+  const welcome = String(settings?.line_welcome_message || "").trim();
+  // 舊歡迎範本若缺下車地點、或開頭拼了客人顯示名稱，一律改用三車隊統一表單，
+  // 避免 NTR/SYD 沿用 OTZ 舊範本出現亂碼前綴與缺欄位。
+  const usableWelcome = welcome && !/請提供您的上車地點/u.test(welcome) &&
+    !/(?:上車地點|特殊要求|備註)/u.test(welcome);
+  return reply(event.replyToken, usableWelcome ? welcome :
+    (typeof rideRequestFormText === "function" ? rideRequestFormText() :
+      "客人請提供您的上下車地點\n🔴➡️ 時間（立即／預約）：\n🔴➡️ 上車地點（必填）：\n🔴➡️ 下車地點（必填）：\n🔴➡️ 人數 ：\n🔴➡️ 行李 ：\n🔴➡️ 特殊需求："));
 }
 
 // 明確的一般問題（營業時間、付款、取消、特殊需求等），不是地點也不是路線。
@@ -1399,7 +1414,7 @@ async function handleSingleAddressPickup(event, address, options = {}) {
   const key = getRideConfirmationKey(event);
   if (key) pendingMapsPickups.set(key, {
     verified, label, createdAt: Date.now(), source: options.source || "address",
-    seed: { passengers: options.passengers || null, rideTime: options.rideTime || "" }
+    seed: { passengers: options.passengers || null, rideTime: options.rideTime || "", immediate: Boolean(options.immediate), rideDetails: options.rideDetails || "" }
   });
   return reply(event.replyToken,
     `收到上車地點：${label}\n請問要到哪裡？請提供下車地點，我幫您試算車資並叫車。`,
@@ -1823,10 +1838,11 @@ async function handleMapsPickupDestination(event, incomingText) {
     destination: destinationVerified.query,
     passengers: parsedText.passengers || pending.seed?.passengers || null,
     rideTime: parsedText.rideTime || pending.seed?.rideTime || "",
-    rideDetails: pending.source === "address" ? "上車地點由客人提供地址"
+    rideDetails: [pending.seed?.rideDetails,
+      pending.source === "address" ? "上車地點由客人提供地址"
       : pending.source === "single-pickup" ? "上車地點由客人提供"
       : pending.source === "reservation-single-location" ? "預約地點由客人補齊確認"
-      : "上車地點由 Google Maps 連結提供",
+      : "上車地點由 Google Maps 連結提供"].filter(Boolean).join("\n"),
     verifiedLocations: { pickup: pending.verified, destination: destinationVerified }
   };
   if ((pending.source === "address" || pending.source === "single-pickup") &&
@@ -1834,7 +1850,7 @@ async function handleMapsPickupDestination(event, incomingText) {
       !hasFareQuoteIntentToday(event)) {
     // 只給上車地址建表單逐步補齊：下車已收到，依序問時間、人數車型。
     pending.parsed = parsed;
-    const hasTime = Boolean(parsed.rideTime || getPendingRideTime(event));
+    const hasTime = Boolean(parsed.rideTime || pending.seed?.immediate || getPendingRideTime(event));
     const vehicleSignal = parseVehicleRequirement(incomingText);
     if (vehicleSignal) rememberPendingVehicleRequirement(event, vehicleSignal);
     if (!hasTime) {
@@ -3739,6 +3755,19 @@ function dispatchRateLine(order, dedicatedGroup = false) {
   return dedicatedGroup ? cfg.group_rate : cfg.rate;
 }
 
+// 客人自填文字（特殊要求/備註等）進派單訊息前清理：限行數/長度，
+// 偽造訂單格式的行加「備註：」前綴，避免司機誤認成另一張單。
+function sanitizeRideDetailsForDispatch(details) {
+  const lines = String(details || "").split(/\r?\n/u)
+    .map(line => line.replace(/[\u0000-\u001f\u007f]/gu, " ").replace(/\s+/gu, " ").trim())
+    .filter(Boolean)
+    .slice(0, 8)
+    .map(line => line.slice(0, 120))
+    .map(line => /^(?:【|訂單\s*[：:]|(?:OTZ|SYD|NTR)-\d+|01-\d+|\d+\/\d+\/\d+|上車地點|下車地點|\+\d+回)/u.test(line)
+      ? `備註：${line}` : line);
+  return lines.join("\n").slice(0, 500);
+}
+
 function formatDispatchOrderText(order, options = {}) {
   const reservationLine = order.is_reservation && order.scheduled_at
     ? `預約時間:${formatTaipeiScheduleLabel(order.scheduled_at)}`
@@ -3778,8 +3807,14 @@ function formatDispatchGroupOrderText(order, groupId, defaultText, options = {})
     dispatchRateLine(order, true),
     `上車地點 : ${order.pickup || "尚未提供"}`,
     `下車地點 : ${order.destination || "尚未提供"}`,
+    (() => {
+      const details = String(order.ride_details || "").split(/\r?\n/u)
+        .filter(line => line.trim() !== "百回+30" && !/^來源車隊[：:]/u.test(line.trim())).join("\n");
+      return typeof sanitizeRideDetailsForDispatch === "function"
+        ? sanitizeRideDetailsForDispatch(details) : details;
+    })(),
     `+${dispatchSettings(order).return_bonus}回`
-  ].join("\n"));
+  ].filter(Boolean).join("\n"));
 }
 
 function isDispatchTestCommand(text) {
@@ -4459,7 +4494,8 @@ function formatRideRequestTemplate(values) {
     values.rateLine || `${cfg.base_fare ?? 60}/${cfg.per_km ?? 20}/${cfg.per_minute ?? 2}`,
     `上車地點:${values.pickup || ""}`,
     `下車地點:${values.destination || ""}`,
-    values.rideDetails || ""
+    typeof sanitizeRideDetailsForDispatch === "function"
+      ? sanitizeRideDetailsForDispatch(values.rideDetails) : (values.rideDetails || "")
   ].filter(Boolean).join("\n");
 }
 
@@ -4602,5 +4638,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.5.5 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.5.6 listening on ${port}`);
 });

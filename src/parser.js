@@ -78,10 +78,24 @@ export function parseRideRequest(text) {
 // 表單回覆只解析上下車地址；其餘指定欄位以原文附在叫車單，不另作判讀。
 export function parseRideFormSubmission(text) {
   text = stripRouteFareQuestion(text);
+  const timeValue = extractRideFormField(text, "(?:時間|出發時間|搭車時間)");
+  const immediate = /^(?:現在|立即|馬上|即刻)(?:出發)?$/u.test(timeValue);
   return {
     ...extractLabeledRideForm(text),
+    passengers: extractPassengerCount(text),
+    rideTime: immediate ? "" : extractRideTime(timeValue || text),
+    immediate,
     rideDetails: extractRideFormDetails(text)
   };
+}
+
+function extractRideFormField(value, labelPattern) {
+  const line = String(value || "").split(/\r?\n/u)
+    .map(item => item.trim())
+    .find(item => new RegExp(
+      `^(?:🔴\\s*➡️\\s*)?${labelPattern}(?:（[^）]*）|\\([^)]*\\))?\\s*[：:]\\s*(.+)$`, "u").test(item));
+  return line?.match(new RegExp(
+    `^(?:🔴\\s*➡️\\s*)?${labelPattern}(?:（[^）]*）|\\([^)]*\\))?\\s*[：:]\\s*(.+)$`, "u"))?.[1]?.trim() || "";
 }
 
 export function parseScheduledAt(rideTime, now = new Date()) {
@@ -335,9 +349,9 @@ function extractLabeledRideForm(value) {
   }
 
   const stopPickup = new RegExp(
-    `(?:${DESTINATION_LABEL}|人數|行李|特殊需求)(?:（[^）]*）|\\([^)]*\\))?${LABEL_SEPARATOR}`, "u");
+    `(?:${DESTINATION_LABEL}|時間|出發時間|搭車時間|人數|行李|特殊需求|特殊要求|備註)(?:（[^）]*）|\\([^)]*\\))?${LABEL_SEPARATOR}`, "u");
   const stopDestination = new RegExp(
-    `(?:${PICKUP_LABEL}|人數|行李|特殊需求)(?:（[^）]*）|\\([^)]*\\))?${LABEL_SEPARATOR}`, "u");
+    `(?:${PICKUP_LABEL}|時間|出發時間|搭車時間|人數|行李|特殊需求|特殊要求|備註)(?:（[^）]*）|\\([^)]*\\))?${LABEL_SEPARATOR}`, "u");
   pickup = cleanFormPlace(pickup, stopPickup);
   destination = cleanFormPlace(destination, stopDestination);
 
@@ -352,7 +366,7 @@ function extractLabeledRideForm(value) {
     const unlabeled = nonEmptyLines.filter(line =>
       !labeledLineValue(line, PICKUP_LABEL, "上") &&
       !labeledLineValue(line, DESTINATION_LABEL, "下") &&
-      !/^(?:🔴\s*➡️\s*)?(?:人數|行李|特殊需求)(?:（[^）]*）|\([^)]*\))?\s*[：:]/u.test(line));
+      !/^(?:🔴\s*➡️\s*)?(?:時間|出發時間|搭車時間|人數|行李|特殊需求|特殊要求|備註)(?:（[^）]*）|\([^)]*\))?\s*[：:]/u.test(line));
     const candidate = unlabeled.find(line => isLikelyLocation(line));
     if (candidate) {
       if (!pickup) pickup = cleanPlace(candidate);
@@ -367,7 +381,7 @@ function extractRideFormDetails(value) {
   return String(value || "")
     .split(/\r?\n/u)
     .map(line => line.trim())
-    .filter(line => /^(?:🔴\s*➡️\s*)?(?:人數|行李|特殊需求)(?:（[^）]*）|\([^)]*\))?\s*[：:]/u.test(line))
+    .filter(line => /^(?:🔴\s*➡️\s*)?(?:時間|出發時間|搭車時間|人數|行李|特殊需求|特殊要求|備註)(?:（[^）]*）|\([^)]*\))?\s*[：:]\s*\S/u.test(line))
     .join("\n");
 }
 

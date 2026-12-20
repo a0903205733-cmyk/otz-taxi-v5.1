@@ -197,6 +197,7 @@ function renderOrders(){
     <div class="order">
       <b>${String(o.fleet||"otz").toUpperCase()}-${String(o.id).padStart(6,"0")}</b>｜${esc(o.status)}${o.is_reservation?"｜📅 預約單":""}
       <div class="route">${esc(o.pickup)} → ${esc(o.destination)}</div>
+      ${o.ride_details?`<div class="meta">特殊要求／備註：${esc(o.ride_details).replace(/\n/g,"<br>")}</div>`:""}
       <div class="meta">
         預約：${esc(o.ride_time||"未提供")}｜車資：${o.destination==="尚未提供"?"待確認":`${o.final_fare||o.estimated_fare||0} 元`}<br>
         司機：${esc(o.driver_name||"未指派")}
