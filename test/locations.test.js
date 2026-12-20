@@ -168,9 +168,10 @@ test("retries a village-form address without the village while preserving city, 
   result.address_components.push({ long_name: "興台里", types: ["neighborhood"] });
   const calls = stub(t, { geocode: [result] });
   const verified = await validateLocation(input, "test-key");
-  assert.equal(verified.query, query);
+  // 里名差異不再擋（v5.4.13）：第一次查詢即接受，不需去里重查。
+  assert.equal(verified.query, input);
   assert.equal(verified.placeId, result.place_id);
-  assert.deepEqual(calls.map(call => new URL(call.url).searchParams.get("address")), [input, query]);
+  assert.deepEqual(calls.map(call => new URL(call.url).searchParams.get("address")), [input]);
 });
 
 test("village retry never accepts a different road, house, town, partial result or ambiguity", async t => {
@@ -245,9 +246,9 @@ test("village retry allows omitted county but never omits the supplied district"
   result.address_components[4].long_name = "5";
   result.address_components.push({ long_name: "興台里", types: ["neighborhood"] });
   const calls = stub(t, { geocode: [result] });
-  assert.equal((await validateLocation("東港鎮共和里中山路5號", "test-key")).query, "東港鎮中山路5號");
+  assert.equal((await validateLocation("東港鎮共和里中山路5號", "test-key")).query, "東港鎮共和里中山路5號");
   assert.deepEqual(calls.map(call => new URL(call.url).searchParams.get("address")),
-    ["東港鎮共和里中山路5號", "東港鎮中山路5號"]);
+    ["東港鎮共和里中山路5號"]);
 });
 
 test("bare place names still reject duplicate and near-name candidates", async t => {
@@ -325,9 +326,9 @@ test("village formatting can differ while district, road and house number stay e
   result.formatted_address = `台灣${query}`;
   result.address_components.push({ long_name: "德榮村", types: ["sublocality_level_2"] });
   assert.equal((await validateLocation("長治鄉下厝街91號", "test-key")).placeId, result.place_id);
-  assert.equal((await validateLocation(query.replace("德榮村", "其他村"), "test-key")).query, "屏東縣長治鄉下厝街91號");
+  assert.equal((await validateLocation(query.replace("德榮村", "其他村"), "test-key")).query, query.replace("德榮村", "其他村"));
   result.formatted_address = "台灣屏東縣長治鄉下厝街91號";
-  assert.equal((await validateLocation(query.replace("德榮村", "其他村"), "test-key")).query, "屏東縣長治鄉下厝街91號");
+  assert.equal((await validateLocation(query.replace("德榮村", "其他村"), "test-key")).query, query.replace("德榮村", "其他村"));
 });
 
 test("floor must be explicit and cannot be inferred from a house number", async t => {

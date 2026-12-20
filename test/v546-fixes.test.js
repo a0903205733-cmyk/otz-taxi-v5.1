@@ -6,7 +6,7 @@ import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
 } from "../src/vehicle-surcharge.js";
-import { parseRideRequest, parseRideFormSubmission, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
+import { parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
 import { shouldEscalateByRule } from "../src/ai.js";
 import { quoteFlex } from "../src/messages.js";
 
@@ -31,7 +31,7 @@ function baseContext(extra = {}) {
     console: { log() {}, warn() {}, error() {} },
     URLSearchParams,
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
-    parseRideRequest, stripRouteFareQuestion,
+    parseRideRequest, extractSingleAddressPickup, stripRouteFareQuestion,
     parseReservationText, formatTaipeiScheduleLabel, parseRideFormSubmission, shouldEscalateByRule,
     isGeneralQuestionText: () => false, isReservationOnlyText: () => false,
     replyPendingGeneralMessage: async () => {}, replyEscalationByRule: async () => {},
@@ -227,7 +227,7 @@ test("maps pickup destination: strips 下/到 prefixes, price question is not a 
   const { context, replies } = baseContext({
     getPendingMapsPickup: () => pending,
     clearPendingMapsPickup() {},
-    validateLocation: async candidate => {
+    validateLocationWithAreaFallback: async candidate => {
       candidates.push(candidate);
       return { query: candidate, formattedAddress: candidate,
         location: { latitude: 22.46, longitude: 120.45 } };

@@ -7,7 +7,7 @@ import {
   isDonggangNightFareTime, isDonggangTownTrip
 } from "../src/fare.js";
 import { quoteFlex } from "../src/messages.js";
-import { parseRideRequest, parseRideFormSubmission, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
+import { parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
 import { shouldEscalateByRule } from "../src/ai.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
@@ -32,7 +32,7 @@ function baseContext(extra = {}) {
     calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
-    parseReservationText, formatTaipeiScheduleLabel, parseRideFormSubmission, shouldEscalateByRule,
+    parseReservationText, formatTaipeiScheduleLabel, parseRideFormSubmission, extractSingleAddressPickup, shouldEscalateByRule,
     isGeneralQuestionText: () => false, isReservationOnlyText: () => false,
     replyPendingGeneralMessage: async () => {}, replyEscalationByRule: async () => {},
     replyUnverifiedRideGuidance: async () => {},

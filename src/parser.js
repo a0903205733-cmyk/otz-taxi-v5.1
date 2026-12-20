@@ -275,7 +275,10 @@ export function stripAddressPostalCode(value) {
 }
 
 export function normalizeAddressInput(value) {
-  return stripAddressPostalCode(value).replace(
+  return stripAddressPostalCode(value)
+    .replace(/([村里])\d+鄰/u, "$1")
+    .replace(/(\d+)之(\d+)(?=\s*(?:上車|$))/u, "$1-$2號")
+    .replace(
     /^((?:(?:台灣|臺灣)?屏東縣)?東港)(?!鎮)(?=\s*[\p{Script=Han}]+(?:路|街|大道)(?:[一二三四五六七八九十\d]+段)?(?:\d|$))/u,
     "$1鎮"
   );
@@ -388,4 +391,20 @@ function rideTimeError(code, message) {
   const error = new Error(message);
   error.code = code;
   return error;
+}
+
+// 單一完整地址（縣市/鄉鎮＋路街＋門牌，含郵遞區號/里鄰）視為上車地點。
+// 地址前後綴「上車」剝除；含下車標籤或路線分隔時不是單一地址。
+export function extractSingleAddressPickup(value) {
+  const lines = String(value || "").split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
+    .filter(line => !/^(?:上車地點|上車地址|上車)[：:]?$/u.test(line));
+  if (!lines.length || lines.length > 2) return null;
+  let text = lines.join("").trim()
+    .replace(/^(?:上車地點|上車地址|上車|起點)\s*[：:,，]?\s*/u, "")
+    .replace(/[，,、\s]*(?:上車地點|上車地址|上車)$/u, "")
+    .trim();
+  if (/(?:下車|目的地|終點|到|至|前往|→|➡)/u.test(text)) return null;
+  text = normalizeAddressInput(text);
+  const complete = /^(?:台灣|臺灣)?(?:[\p{Script=Han}]{2,3}[縣市])?[\p{Script=Han}]{1,4}[區鄉鎮市](?:[\p{Script=Han}]{1,6}[村里])?(?:[\p{Script=Han}]{1,8}(?:路|街|大道))(?:[一二三四五六七八九十\d]+段)?(?:\d+巷)?(?:\d+弄)?\d+(?:[-之]\d+)?號?$/u;
+  return complete.test(text) ? text : null;
 }

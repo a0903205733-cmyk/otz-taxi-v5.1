@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { validateLocation, validateCoordinates, validateMapsLinkPlace } from "../src/locations.js";
+import { validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback } from "../src/locations.js";
 import { extractMapsLink, parseMapsUrl, resolveMapsLink } from "../src/maps-link.js";
 import { placeResult, transportPlaces } from "./fixtures/locations.js";
 import { parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
@@ -217,7 +217,7 @@ function mapsHarness(t, { resolved } = {}) {
     attachRideTime: (_event, parsed) => ({ ...parsed, scheduledAt: parsed?.scheduledAt || null, rideTimeError: null }),
     replyPendingReservationTime: async () => {}, replyQuoteReservationTime: async () => {},
     resolveMapsLink: async () => resolved,
-    validateLocation, validateCoordinates, validateMapsLinkPlace,
+    validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback,
     parseRideRequest: text => ({ pickup: text, destination: "", passengers: null, rideTime: "" }),
     stripRouteFareQuestion: text => text.replace(/多少錢$/u, ""),
     isFareQuoteInlineRequest: () => false,
@@ -227,6 +227,9 @@ function mapsHarness(t, { resolved } = {}) {
     listSettings: async () => ({}),
     upsertCustomerByLineId: async () => ({}),
     estimateRideFare: async () => ({ estimatedFare: 980, distanceKm: 45, durationMin: 45 }),
+    attachVehicleRequirement: (_event, parsed) => parsed,
+    parseVehicleRequirement: () => null,
+    rememberPendingVehicleRequirement() {},
     formatCustomerRideSummary: values =>
       `上車地點：${values.pickup}\n下車地點：${values.destination}\n預估車資：約 ${values.estimatedFare} 元`,
     rememberPendingRideConfirmation: (_event, parsed) => confirmations.push(parsed),

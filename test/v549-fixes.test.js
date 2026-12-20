@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import {
-  parseRideRequest, parseRideFormSubmission, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule
+  parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule
 } from "../src/parser.js";
 import { shouldEscalateByRule } from "../src/ai.js";
 import {
@@ -36,7 +36,7 @@ function baseContext(extra = {}) {
   const context = vm.createContext({
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
-    parseRideRequest, parseRideFormSubmission, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule,
+    parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, parseReservationText, formatTaipeiScheduleLabel, classifyRideSchedule,
     shouldEscalateByRule,
     isGeneralQuestionText: () => false,
     replyPendingGeneralMessage: async () => {}, replyEscalationByRule: async () => {},

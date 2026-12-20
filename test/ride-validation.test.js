@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
-import { validateRideLocations, validateLocation, validateCoordinates } from "../src/locations.js";
+import { parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
+import { validateRideLocations, validateLocation, validateCoordinates, validateLocationWithAreaFallback } from "../src/locations.js";
 import { extractMapsLink, resolveMapsLink } from "../src/maps-link.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
@@ -662,7 +662,7 @@ function harness(t, options = {}) {
   const context = vm.createContext({
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
-    parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
+    parseRideRequest, extractSingleAddressPickup, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
     parseReservationText, formatTaipeiScheduleLabel, shouldEscalateByRule,
     checkReservationTime: reservation => reservation?.scheduledAt
       ? { scheduledAt: reservation.scheduledAt, rideTime: formatTaipeiScheduleLabel(reservation.scheduledAt), isReservation: true }
@@ -684,7 +684,7 @@ function harness(t, options = {}) {
     dailyFareQuoteIntents: new Map(),
     startHumanHandoff: async (sourceKey, reason) => calls.handoffs.push({ sourceKey, reason }),
     getLineSourceKey: () => "group:intake", replyLineSourceId: () => calls.replies.push("group-id"),
-    validateRideLocations, validateLocation, validateCoordinates, extractMapsLink, resolveMapsLink,
+    validateRideLocations, validateLocation, validateCoordinates, validateLocationWithAreaFallback, extractMapsLink, resolveMapsLink,
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
     getPendingQuoteOrder: () => null, clearPendingQuoteOrder() {},
@@ -743,7 +743,7 @@ function harness(t, options = {}) {
     "replyAiCustomerService", "replyAiOrWelcome", "replyFareQuoteGuidance",
     "isGeneralQuestionText", "generalFaqReplyText", "replyPendingGeneralMessage",
     "replyEscalationByRule", "replyUnverifiedRideGuidance", "isReservationOnlyText",
-    "getPendingMapsPickup", "clearPendingMapsPickup", "handleMapsLinkText", "handleMapsPickupDestination"]) {
+    "getPendingMapsPickup", "clearPendingMapsPickup", "handleMapsLinkText", "handleSingleAddressPickup", "handleMapsPickupDestination"]) {
     const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
     assert.ok(start >= 0, name);
     const rest = source.slice(start + 1);
@@ -764,7 +764,7 @@ for (const fareIntent of [false, true]) {
     assert.equal(calls.orders.length, 0);
     // fare-intent/試算請求解析不出地點改回引導文字，不再沉默；仍不寫入任何地址。
     assert.equal(calls.replies.length, fareIntent ? 5 : 2);
-    for (const text of calls.replies) assert.ok(/上下車地點|真人客服/u.test(text), text);
+    for (const text of calls.replies) assert.ok(/(?:上車|下車|上下車)地點|真人客服/u.test(text), text);
     assert.equal(calls.confirmations.length, 0);
     assert.equal(calls.customerWrites, 0);
     assert.equal(calls.google.some(call => call.url.includes("computeRoutes")), false);
@@ -777,7 +777,7 @@ test("fare keyword followed by a partial address produces no quote or order", as
   assert.equal(calls.replies.length, 1);
   await context.handleText(event(`${ADDRESS}到${TEMPLE}`));
   assert.equal(calls.replies.length, 2); // 引導補完整地點，不沉默
-  assert.ok(calls.replies[1].includes("無法確認地點"));
+  assert.ok(calls.replies[1].match(/無法確認(?:上車|下車|上下車)地點/u));
   assert.equal(calls.orders.length, 0);
   assert.equal(calls.customerWrites, 0);
 });
@@ -862,11 +862,7 @@ test("fare intent survives clarification and quotes only after complete location
   other.addressComponents[2].longText = "潮州鎮";
   const { context, calls, event } = harness(t, { fareIntent: true, places: [place, other] });
   await context.handleText(event(`${ADDRESS}到測試餐廳`));
-  assert.equal(calls.replies.length, 1); // 引導補完整地點，fare intent 保留
-  assert.ok(calls.replies[0].includes("無法確認地點"));
-  assert.equal(calls.orders.length, 0);
-  assert.equal(calls.google.some(call => call.url.includes("computeRoutes")), false);
-  await context.handleText(event(`${ADDRESS}到東港鎮測試餐廳`));
+  // 小地標 fallback（v5.4.13）：以上車鄉鎮再查可唯一確認，直接報價。
   assert.equal(calls.orders.length, 1);
   assert.equal(calls.orders[0].status, "awaiting_customer");
 });
@@ -1000,7 +996,7 @@ test("fare intent parse failure replies guidance and keeps intent; third failure
   await context.handleText(event("東港到左營高鐵多少錢"));
   assert.equal(calls.replies.length, 3);
   assert.ok(calls.replies[1].includes("請提供上下車地點"), calls.replies[1]);
-  assert.ok(calls.replies[2].includes("無法確認地點"), calls.replies[2]);
+  assert.ok(calls.replies[2].match(/無法確認(?:上車|下車|上下車)地點/u), calls.replies[2]);
   assert.equal(calls.orders.length, 0);
   // 第三次失敗：AI 未啟用（stub 回 null）→ 轉人工提示，不讓客人卡死。
   await context.handleText(event("還是不知道"));
@@ -1114,8 +1110,9 @@ test("village-form address works for both ride confirmation and fare calculation
   result.address_components[4].long_name = "91";
   const { context, calls, event } = harness(t, { geocode: [result] });
   await context.handleText(event(query));
-  assert.equal(calls.confirmations.length, 1);
-  assert.equal(calls.confirmations[0].pickup, query);
+  // 單一完整地址視為上車地點（v5.4.13）：回收到並等補下車，不直接建待確認單。
+  assert.equal(calls.confirmations.length, 0);
+  assert.ok(calls.replies.some(text => String(text.text || text).includes("收到上車地點")));
   assert.equal(calls.orders.length, 0);
   await context.handleText(event(`試算車資 ${query}到${TEMPLE}`));
   assert.equal(calls.orders.length, 1);
@@ -1137,11 +1134,11 @@ test("customer Wanluan to Donggang form can retry a differing village without ch
   await context.handleText(event(`${pickup}到 ${destination}`));
   assert.equal(calls.confirmations.length, 1);
   assert.equal(calls.confirmations[0].pickup, pickup);
-  assert.equal(calls.confirmations[0].destination, "屏東縣東港鎮中山路5號");
+  assert.equal(calls.confirmations[0].destination, destination);
   assert.equal(calls.orders.length, 0);
   await context.handleText(event(`試算車資 ${pickup}到 ${destination}`));
   assert.equal(calls.orders.length, 1);
-  assert.equal(calls.orders[0].destination, "屏東縣東港鎮中山路5號");
+  assert.equal(calls.orders[0].destination, destination);
 });
 
 test("single pickup is allowed for rides but cannot produce a fare quote", async t => {
@@ -1187,7 +1184,7 @@ test("muted quote handler applies the same strict validation", async t => {
   await context.handleMutedText(event(`試算車資 ${ADDRESS}到${TEMPLE}`));
   // v5.4.12 主題式靜音：驗證不過回引導文字不沉默，但仍不建單、不算路線。
   assert.equal(calls.replies.length, 1);
-  assert.match(calls.replies[0], /無法確認地點/u);
+  assert.match(calls.replies[0], /無法確認(?:上車|下車|上下車)地點/u);
   assert.equal(calls.orders.length, 0);
   assert.equal(calls.google.some(call => call.url.includes("computeRoutes")), false);
 });

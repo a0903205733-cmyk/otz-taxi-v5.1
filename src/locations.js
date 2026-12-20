@@ -350,15 +350,9 @@ function matchesAddressText(source, formatted, components, district, route) {
     const outputVillage = output.slice(0, outputIndex);
     const isVillage = text => /^[\p{Script=Han}]{1,8}[村里]$/u.test(text) && !/[縣市區鄉鎮]/u.test(text);
     if ((inputVillage && !isVillage(inputVillage)) || (outputVillage && !isVillage(outputVillage))) return false;
-    if (inputVillage && outputVillage && inputVillage !== outputVillage) return false;
-    const villages = components.filter(component => component.types?.some(type =>
-      type === "neighborhood" || type.startsWith("sublocality") || type.startsWith("administrative_area_level_")))
-      .flatMap(componentNames).filter(isVillage);
-    if (inputVillage && villages.length && !villages.includes(inputVillage)) return false;
-    // A village omitted by Google is optional only with an explicitly matching
-    // district. The road, house number and unit still have to match exactly.
-    if (inputVillage && !outputVillage && !villages.length &&
-        !componentNames(district).some(name => source.includes(name))) return false;
+    // 里名差異（例：客人寫內關帝里、Google 回關帝里）不擋：鄉鎮、路名與
+    // 門牌已精確吻合時，里鄰只是輔助資訊。但只有里名+路名、沒給鄉鎮不接受。
+    if (inputVillage && !componentNames(district).some(name => source.includes(name))) return false;
     return true;
   });
 }
@@ -652,29 +646,73 @@ async function searchPlace(candidate, apiKey) {
   };
 }
 
+function areaPrefixFromVerified(verified) {
+  const address = String(verified?.formattedAddress || verified?.query || "")
+    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, "");
+  const match = address.match(/^([\p{Script=Han}]{2,3}[縣市])([\p{Script=Han}]{1,4}[區鄉鎮市])/u);
+  return match ? `${match[1]}${match[2]}` : "";
+}
+
+// 小地標 fallback：裸店名（如魚鮮生）驗證失敗時，以另一邊已確認的
+// 縣市＋鄉鎮再查一次（東港鎮魚鮮生），結果在服務範圍內接受。
+export async function validateLocationWithAreaFallback(value, areaText, apiKey) {
+  try {
+    return await validateLocation(value, apiKey);
+  } catch (error) {
+    const name = String(value || "").trim();
+    const area = typeof areaText === "string" ? areaText : areaPrefixFromVerified(areaText);
+    if (!area || !name || name.startsWith(area) ||
+        /^[\p{Script=Han}]{2,3}[縣市]/u.test(name) ||
+        /^[\p{Script=Han}]{1,4}[區鄉鎮市]/u.test(name) ||
+        /\d+(?:[-之]\d+)?號/u.test(name)) throw error;
+    try {
+      const result = await validateLocation(`${area}${name}`, apiKey);
+      return { ...result, query: name };
+    } catch {
+      throw error;
+    }
+  }
+}
+
 export async function validateRideLocations(parsed, apiKey) {
   if (!parsed?.pickup) throw unverified("pickup missing");
-  // 已驗證過的地點（含 Maps 連結座標）不重複驗證，避免格式化地址二次比對失敗。
   const preVerified = parsed.verifiedLocations;
-  let pickup;
+  let pickup = null;
   let destination = null;
+  let pickupError = null;
   try {
     pickup = preVerified?.pickup?.location
       ? preVerified.pickup
       : await validateLocation(parsed.pickup, apiKey);
   } catch (error) {
-    if (error.diagnostics) error.diagnostics.side = "pickup";
-    throw error;
+    pickupError = error;
   }
-  try {
-    destination = parsed.destination
-      ? (preVerified?.destination?.location
+  if (parsed.destination) {
+    try {
+      destination = preVerified?.destination?.location
         ? preVerified.destination
-        : await validateLocation(parsed.destination, apiKey))
-      : null;
-  } catch (error) {
-    if (error.diagnostics) error.diagnostics.side = "destination";
-    throw error;
+        : pickup
+          ? await validateLocationWithAreaFallback(parsed.destination, pickup, apiKey)
+          : await validateLocation(parsed.destination, apiKey);
+    } catch (error) {
+      if (!pickupError) {
+        if (error.diagnostics) error.diagnostics.side = "destination";
+        throw error;
+      }
+    }
+  }
+  if (pickupError) {
+    // 上車小地標失敗但下車已確認：以下車鄉鎮再查上車一次。
+    if (destination) {
+      try {
+        pickup = await validateLocationWithAreaFallback(parsed.pickup, destination, apiKey);
+        pickupError = null;
+      } catch { /* 維持原錯誤與診斷 */ }
+    }
+    if (pickupError) {
+      if (pickupError.diagnostics) pickupError.diagnostics.side = "pickup";
+      throw pickupError;
+    }
   }
   return { ...parsed, pickup: pickup.query || parsed.pickup,
     destination: destination?.query || parsed.destination || "",
