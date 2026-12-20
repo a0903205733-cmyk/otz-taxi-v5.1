@@ -102,7 +102,7 @@ test("summary always lists date/time, pickup, destination and fare", () => {
   const immediate = context.formatCustomerRideSummary({
     pickup: "東港", destination: "小港機場", estimatedFare: 600
   });
-  assert.ok(/立即出發（台灣時間 \d+月\d+日（週.）\d{2}:\d{2}）/u.test(immediate), immediate);
+  assert.ok(/立即出發（\d+月\d+日（週.）\d{2}:\d{2}）/u.test(immediate), immediate);
   assert.ok(immediate.includes("上車地點:東港"), immediate);
   assert.ok(immediate.includes("下車地點:小港機場"), immediate);
 });

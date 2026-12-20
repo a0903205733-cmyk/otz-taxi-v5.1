@@ -88,11 +88,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.4.13 is running"));
+app.get("/", (_req, res) => res.send("OTZ V5.4.14 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.4.13",
+    version: "5.4.14",
     line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
@@ -3432,7 +3432,7 @@ function formatCustomerRideSummary(values) {
     ? `${values.isReservation === false ? "上車時間" : "預約時間"}:${scheduledLabel}`
     : values.rideTime
       ? `預約時間:${values.rideTime}`
-      : `立即出發（台灣時間 ${formatTaipeiScheduleLabel(new Date().toISOString())}）`;
+      : `立即出發（${formatTaipeiScheduleLabel(new Date().toISOString())}）`;
   return [
     timeLine,
     `上車地點:${values.pickup || ""}`,
@@ -3965,5 +3965,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.4.13 listening on ${port}`);
+  console.log(`OTZ V5.4.14 listening on ${port}`);
 });
