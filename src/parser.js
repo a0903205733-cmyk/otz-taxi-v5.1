@@ -497,6 +497,24 @@ export function extractSinglePickupCandidate(value, options = {}) {
 
 // 付款完成/收款確認訊息：含「至/到」也絕不是路線（例：已轉帳至街口帳戶）。
 // 只問付款方式（可以轉帳嗎/收街口嗎）不算付款通知，仍走 FAQ。
+// 短確認詞單獨出現（好/謝謝/收到/OK…）：多半是回真人客服的話，
+// 機器人不插話（待確認 1/2 等明確叫車上下文由呼叫端例外處理）。
+export function isShortAckText(value) {
+  const text = String(value || "").normalize("NFKC").trim()
+    .replace(/[。!！~～、,，\s]+$/u, "");
+  return /^(?:好|好的|好喔|好哦|嗯|嗯嗯|喔|哦|謝謝|謝謝你|謝謝您|感謝|收到|了解|知道了|沒問題|可以|OK|ok|Ok|👍)$/u.test(text);
+}
+
+// 裸日期/時間（12/21 12:00、明天4:30）：無預約/叫車字眼，
+// 在已轉真人或已有對話上下文時多半是講給真人聽，不觸發預約引導。
+export function isBareReservationTimeText(value) {
+  const text = String(value || "").normalize("NFKC").trim();
+  if (!text || text.length > 30) return false;
+  if (/預約|叫車|幫我|我要|我想|需要|到|去|上車|下車/u.test(text)) return false;
+  return /^(?:\d{1,2}[\/\-]\d{1,2}\s*)?(?:\d{1,2}[:：]\d{2})?\s*$|^(?:今天|明天|後天|大後天)?\s*(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜裡)?\s*\d{1,2}(?:[:：]\d{2}|點(?:半|\d{1,2}分?)?)\s*$/u.test(text) &&
+    /\d/u.test(text);
+}
+
 export function isPaymentNoticeText(value) {
   const text = String(value || "").normalize("NFKC").trim();
   if (!text) return false;

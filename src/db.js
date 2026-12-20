@@ -451,3 +451,33 @@ export async function listMessagesSince({ since, limit } = {}) {
   if (error) throw error;
   return (data || []).map(toReviewMessage);
 }
+
+// 後台客戶列表辨識用：每位客人最近一則來訊（fleet+userId -> 訊息）。
+// 只供後台顯示，不外流；查詢失敗回空物件不擋列表。
+export async function listLatestCustomerMessages(limit = 1000) {
+  try {
+    const { data, error } = await db.from("messages")
+      .select("source_id, line_user_id, content, created_at, meta")
+      .eq("direction", "in")
+      .order("created_at", { ascending: false })
+      .limit(Math.min(Math.max(limit, 1), 2000));
+    if (error) throw error;
+    const latest = {};
+    for (const row of data || []) {
+      const userId = String(row.line_user_id || row.source_id || "").trim();
+      if (!userId || userId.startsWith("C") || userId.startsWith("R")) continue;
+      const fleet = row.meta?.fleet || "otz";
+      const key = `${fleet}:${userId.replace(/^(?:otz|ntr|syd)[:：]/iu, "")}`;
+      if (!latest[key]) {
+        latest[key] = {
+          content: String(row.content || "").slice(0, 80),
+          created_at: row.created_at
+        };
+      }
+    }
+    return latest;
+  } catch (error) {
+    console.error("listLatestCustomerMessages failed:", error?.message || error);
+    return {};
+  }
+}

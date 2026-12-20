@@ -278,6 +278,16 @@ export function sanitizeAiResult(result, customerText, options = {}) {
 
   if (shouldEscalateByRule(customerText)) escalate = true;
 
+  // 已有對話上下文時禁用開場問候（真人可能正在聊，機器人不插話打招呼）：
+  // 剝除問候句，剝完只剩空字串則不回覆（return null）。
+  if (options.hasContext) {
+    reply = reply
+      .replace(/(?:好的|好|您好|你好)?[，,、\s]*請問有(?:什麼|甚麼)我可以幫(?:您|你)(?:的)?嗎[?？。!！~～\s]*/gu, "")
+      .replace(/^(?:您好|你好|哈囉|哈嘍)[，,、:：\s。!！~～]*/u, "")
+      .trim();
+    if (!reply) return null;
+  }
+
   const normalizedReply = reply.normalize("NFKC");
   const rewriteToHuman = () => {
     reply = "好的，我轉真人客服跟您確認，請稍等喔";
@@ -397,6 +407,7 @@ export async function askAiCustomerService({ text, history = [], fleet = "otz", 
       .map(part => part?.text || "")
       .join("");
     return sanitizeAiResult(parseAiResponse(rawText), customerText, {
+      hasContext: history.length > 0,
       fleet,
       fareSettings
     });
