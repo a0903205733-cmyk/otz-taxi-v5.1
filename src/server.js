@@ -74,11 +74,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.3.6 is running"));
+app.get("/", (_req, res) => res.send("OTZ V5.4.0 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.3.6",
+    version: "5.4.0",
     line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
@@ -340,14 +340,20 @@ async function handleText(event) {
   if (isConversationalRideNoise(incomingText)) return;
   // Only route standalone service questions to AI; ride forms and routes stay in the booking flow.
   if (event.source?.type === "user" && !getPendingRideFormReply(event) &&
-      !/(?:上車|下車|到|前往|試算|叫車)/u.test(incomingText) &&
-      /(?:付款|支付|LINE\s*Pay|街口|現金|轉帳|服務範圍|抽成|包車|發票|收據|投訴|客訴|折扣|議價)/iu.test(incomingText)) {
+      !/(?:上車|下車|到|前往|試算|叫車|路|街|號)/u.test(incomingText) &&
+      (/(?:付款|支付|LINE\s*Pay|街口|現金|轉帳|服務範圍|抽成|包車|發票|收據|投訴|客訴|折扣|議價)/iu.test(incomingText) ||
+        /(?:嗎|呢|[?？])\s*$/u.test(incomingText))) {
     const history = await listRecentMessages(event.source.userId, 10);
     if (history.at(-1)?.direction === "in" && history.at(-1)?.content === incomingText) history.pop();
     const ai = await askAiCustomerService({ text: incomingText, history });
     if (ai) {
-      if (ai.escalate) await startHumanHandoff(getLineSourceKey(event), "ai-escalate");
-      return reply(event.replyToken, ai.reply);
+      if (ai.escalate) {
+        try { await startHumanHandoff(getLineSourceKey(event), "ai-escalate"); }
+        catch (error) { console.error("Human handoff failed:", error); }
+      }
+      const response = ai.escalate && !/真人|客服/u.test(ai.reply)
+        ? `${ai.reply}\n已轉真人客服，請稍等喔` : ai.reply;
+      return reply(event.replyToken, response);
     }
     return reply(event.replyToken, "目前無法自動回答，請稍後再試或聯絡 OTZ 車隊客服。");
   }
@@ -511,7 +517,7 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       );
     }
 
-    return line.replyMessage({
+    return replyLoggedLineMessage({
       replyToken: event.replyToken,
       messages: [quoteFlex(order)]
     });
@@ -1054,7 +1060,7 @@ async function handleDispatchArrival(event, order, displayOrderNo) {
     return reply(event.replyToken, `訂單 ${displayOrderNo} 已有抵達回報紀錄，不重複發送；通知結果請查看後台紀錄。`);
   }
   try {
-    await line.pushMessage({ to: target, messages: [{ type: "text",
+    await pushLoggedLineMessage({ to: target, messages: [{ type: "text",
       text: `訂單：${displayOrderNo}\n司機已抵達。` }] });
     await finishDispatchArrival(claimId, event.source, "sent");
   } catch (error) {
@@ -1620,7 +1626,7 @@ app.post("/api/admin/line/main-push-test", adminAuth, async (req, res) => {
   if (!to) return res.status(400).json({ ok: false, error: "缺少 to" });
 
   try {
-    await line.pushMessage({
+    await pushLoggedLineMessage({
       to,
       messages: [{ type: "text", text }]
     });
@@ -2033,7 +2039,7 @@ async function notifyCustomer(order, action, options = {}) {
       throw new Error("Intake order source group missing or no longer allowed");
     }
     const completion = options.dispatchCompletion;
-    return line.pushMessage({
+    return pushLoggedLineMessage({
       to: source.groupId,
       messages: [{ type: "text", text:
         `提供司機車訊\n訂單：01-${String(order.id).padStart(5, "0")}\n` +
@@ -2083,7 +2089,7 @@ async function notifyCustomer(order, action, options = {}) {
 
   if (text) {
     try {
-      await line.pushMessage({
+      await pushLoggedLineMessage({
         to: order.customer_line_id,
         messages: [{ type: "text", text: normalizeLineText(text) }]
       });
@@ -2178,6 +2184,24 @@ async function replyMessages(replyToken, messages) {
   throw error;
 }
 
+async function replyLoggedLineMessage(payload) {
+  const result = await line.replyMessage(payload);
+  const event = lineMessageContext.getStore();
+  if (event) recordReplyMessages(event, payload.messages || []);
+  return result;
+}
+
+async function pushLoggedLineMessage(payload, client = line) {
+  const result = await client.pushMessage(payload);
+  const to = String(payload.to || "");
+  const source = { type: to.startsWith("C") ? "group" : to.startsWith("R") ? "room" : "user" };
+  if (source.type === "group") source.groupId = to;
+  else if (source.type === "room") source.roomId = to;
+  else source.userId = to;
+  recordReplyMessages({ source }, payload.messages || []);
+  return result;
+}
+
 function getMessageSource(event) {
   const source = event?.source || {};
   return {
@@ -2252,7 +2276,7 @@ async function forwardAllowedWindowMessage(event) {
       return;
     }
 
-    await line.pushMessage({
+    await pushLoggedLineMessage({
       to: groupId,
       messages: [{
         type: "text",
@@ -2480,22 +2504,22 @@ async function pushDispatchLineMessage(groupId, text, options = {}) {
     }
 
     try {
-      const response = await account.client.pushMessage({
+      const response = await pushLoggedLineMessage({
         to: groupId,
         messages: [options.mentionUserId
           ? createUserMentionMessage(options.mentionUserId, "接單司機", text)
           : createDispatchTextMessage(text, mentionAll)]
-      });
+      }, account.client);
       if (forcedIndex === null) dispatchTokenCursor = (index + 1) % accounts.length;
       return { name: account.name, index, messageIds: (response?.sentMessages || []).filter(message => message.id).map(message => String(message.id)) };
     } catch (error) {
       const details = getLinePushErrorDetails(error);
       if (details.status === 400 && !options.mentionUserId && mentionAll) {
         try {
-          const response = await account.client.pushMessage({
+          const response = await pushLoggedLineMessage({
             to: groupId,
             messages: [createDispatchPlainTextMessage(text)]
-          });
+          }, account.client);
           console.warn(`Dispatch mention-all failed by ${account.name}; sent plain fallback to ${groupId}`);
           if (forcedIndex === null) dispatchTokenCursor = (index + 1) % accounts.length;
           return { name: `${account.name}:plain`, index, messageIds: (response?.sentMessages || []).filter(message => message.id).map(message => String(message.id)) };
@@ -2731,5 +2755,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.3.6 listening on ${port}`);
+  console.log(`OTZ V5.4.0 listening on ${port}`);
 });

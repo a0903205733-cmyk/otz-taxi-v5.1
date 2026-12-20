@@ -12,6 +12,8 @@ import { ADDRESS, TEMPLE, geocodeResult, placeResult, mapsFetch, transportPlaces
 const source = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 
 function loadFunctions(context, names) {
+  context.pushLoggedLineMessage = (payload, client = context.line) => client.pushMessage(payload);
+  context.replyLoggedLineMessage = payload => context.line.replyMessage(payload);
   for (const name of names) {
     const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
     assert.ok(start >= 0, name);
@@ -19,6 +21,19 @@ function loadFunctions(context, names) {
     vm.runInContext(source.slice(start, next < 0 ? undefined : start + 1 + next), context);
   }
 }
+
+test("successful outgoing messages are recorded for their destination", async () => {
+  const records = [], sent = [];
+  const context = vm.createContext({
+    line: { pushMessage: async payload => { sent.push(payload); return { ok: true }; } },
+    logMessage: async record => records.push(record)
+  });
+  loadFunctions(context, ["getMessageSource", "recordReplyMessages", "pushLoggedLineMessage"]);
+  await context.pushLoggedLineMessage({ to: "Cgroup", messages: [{ type: "text", text: "測試" }] });
+  assert.equal(sent.length, 1);
+  assert.equal(records[0].source_id, "Cgroup");
+  assert.equal(records[0].direction, "out");
+});
 
 test("unified OTZ sends and replies only through main even with legacy tokens configured", () => {
   const mainClient = {};
@@ -229,11 +244,7 @@ test("second completion accepts only standalone arrival and not the ETA label", 
     replyMentionUser: async (_, user, __, text) => replies.push({ user, text }),
     getLineNickname: async () => "driver", logLinePushError() {}
   });
-  for (const name of ["normalizeMainBotMention", "handleDispatchBotTagged", "handleDispatchArrival", "isDispatchArrivalText", "parseDispatchCompletionText", "parseDispatchCompletionSegment"]) {
-    const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
-    const next = source.slice(start + 1).search(/^(?:async )?function /m);
-    vm.runInContext(source.slice(start, start + 1 + next), context);
-  }
+  loadFunctions(context, ["normalizeMainBotMention", "handleDispatchBotTagged", "handleDispatchArrival", "isDispatchArrivalText", "parseDispatchCompletionText", "parseDispatchCompletionSegment"]);
   for (const text of ["抵達時間：15", "尚未抵達", "快抵達", "車牌/顏色/抵達時間：9820/白/15"]) {
     assert.equal(context.isDispatchArrivalText(text), false);
   }
@@ -446,11 +457,7 @@ test("driver cancellation uses textV2 user mention and does not silently fall ba
     } } }],
     getLinePushErrorDetails: () => ({ status: 400 })
   });
-  for (const name of ["createUserMentionMessage", "pushDispatchLineMessage"]) {
-    const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
-    const next = source.slice(start + 1).search(/^(?:async )?function /m);
-    vm.runInContext(source.slice(start, start + 1 + next), context);
-  }
+  loadFunctions(context, ["createUserMentionMessage", "pushDispatchLineMessage"]);
   await context.pushDispatchLineMessage("driver-group", "此單已取消", { mentionUserId: "original-driver" });
   const message = messages[0].messages[0];
   assert.equal(message.type, "textV2");
@@ -470,11 +477,7 @@ test("intake completion sends sorted driver data to the original group through m
     orderNo: id => `OTZ-${String(id).padStart(6, "0")}`,
     normalizeLineText: text => text
   });
-  for (const name of ["notifyCustomer", "parseDispatchCompletionText", "parseDispatchCompletionSegment"]) {
-    const start = source.indexOf(`${name === "notifyCustomer" ? "async " : ""}function ${name}(`);
-    const next = source.slice(start + 1).search(/^(?:async )?function /m);
-    vm.runInContext(source.slice(start, start + 1 + next), context);
-  }
+  loadFunctions(context, ["notifyCustomer", "parseDispatchCompletionText", "parseDispatchCompletionSegment"]);
   const order = { id: 123, customer_line_id: "customer", ride_details: "百回+30" };
   for (const segment of ["9820/15/白", "白/9820/5", "準時/白/9820"]) {
     const completion = context.parseDispatchCompletionText(`訂單：01-00123\n60/20/2\n百回+30\n${segment}\n@派單機器人2`);
