@@ -5,7 +5,14 @@
 // 2. 環境變數 FARE_<車隊>_<參數>（例 FARE_NTR_BASE_FARE）
 // 3. settings 表既有全域費率（base_fare/per_km/...，即 OTZ 現行規則）
 // 4. 程式預設（起跳60/每公里20/每分鐘2/低消100/七人座350/休旅100/五人100）
-// 未設定 NTR/SYD 報價時，預設沿用 OTZ 現行規則（使用者之後提供再改設定）。
+// SYD 規則（使用者 2026-12-20 提供）：起跳90/每公里20/每分鐘2/低消150；
+// 司機抵達免費等待5分鐘，逾時每分鐘2元；逾15分鐘司機離開收取消費200元；
+// 預約取消需出發前20分鐘告知，逾時或未告知收取消費200元。
+// NTR 規則（使用者 2026-12-20 提供）：起跳100/每公里20/每分鐘2/低消120；
+// 等待與取消規則同 SYD（免費5分鐘、逾時每分鐘2元、逾15分鐘離開收200元；
+// 預約取消需出發前20分鐘告知，逾時或未告知收200元）。
+// NTR/SYD 內建預設優先於全域 settings（OTZ 費率），但 settings fleet_fares /
+// 環境變數 FARE_NTR_* / FARE_SYD_* 仍可覆寫。
 
 export const FLEET_IDS = ["otz", "ntr", "syd"];
 
@@ -91,7 +98,10 @@ const FARE_KEYS = [
   "base_fare", "per_km", "per_minute", "min_fare", "night_surcharge",
   "default_toll", "seven_seater_surcharge", "suv_surcharge",
   "extra_passengers_surcharge", "donggang_night_fare",
-  "donggang_night_fare_enabled"
+  "donggang_night_fare_enabled",
+  // 等待/取消政策（告知用；實際扣款無自動機制，見 fleetPolicyText）
+  "waiting_free_minutes", "waiting_per_minute", "waiting_max_minutes",
+  "cancellation_fee", "reservation_cancel_notice_minutes"
 ];
 
 const FARE_DEFAULTS = {
@@ -105,7 +115,39 @@ const FARE_DEFAULTS = {
   suv_surcharge: 100,
   extra_passengers_surcharge: 100,
   donggang_night_fare: 150,
-  donggang_night_fare_enabled: true
+  donggang_night_fare_enabled: true,
+  waiting_free_minutes: 0,
+  waiting_per_minute: 0,
+  waiting_max_minutes: 0,
+  cancellation_fee: 0,
+  reservation_cancel_notice_minutes: 0
+};
+
+// 車隊專屬內建預設（使用者已確認規則）：優先於全域 settings，
+// 避免 OTZ 全域費率蓋掉 NTR/SYD 起跳/低消；fleet_fares 與 FARE_<車隊>_* 仍可覆寫。
+const FLEET_FARE_DEFAULTS = {
+  ntr: {
+    base_fare: 100,
+    per_km: 20,
+    per_minute: 2,
+    min_fare: 120,
+    waiting_free_minutes: 5,
+    waiting_per_minute: 2,
+    waiting_max_minutes: 15,
+    cancellation_fee: 200,
+    reservation_cancel_notice_minutes: 20
+  },
+  syd: {
+    base_fare: 90,
+    per_km: 20,
+    per_minute: 2,
+    min_fare: 150,
+    waiting_free_minutes: 5,
+    waiting_per_minute: 2,
+    waiting_max_minutes: 15,
+    cancellation_fee: 200,
+    reservation_cancel_notice_minutes: 20
+  }
 };
 
 function parseMaybeJson(value) {
@@ -141,6 +183,7 @@ export function fleetFareSettings(settings = {}, fleet = "otz", env = process.en
     const envValue = toFareValue(key, env[`FARE_${id.toUpperCase()}_${key.toUpperCase()}`]);
     const value = toFareValue(key, perFleet[key]) ??
       envValue ??
+      toFareValue(key, FLEET_FARE_DEFAULTS[id]?.[key]) ??
       toFareValue(key, source[key]) ??
       (id === "otz" ? undefined : toFareValue(key, env[key.toUpperCase()])) ??
       FARE_DEFAULTS[key];
@@ -185,4 +228,46 @@ export function applyFleetBrand(text, fleet) {
     .replace(/OTZ\s*優質多元車隊/gu, brand)
     .replace(/OTZ\s*車隊/gu, brand)
     .replace(/OTZ(?![-\w])/gu, code);
+}
+
+// 等待/取消政策告知文字（依車隊參數動態產生）。cancellation_fee 為 0
+// （OTZ 現行）回免費文案；大於 0（NTR/SYD）回等待與取消規則。
+// 注意：系統無自動扣款機制，等待費/取消費僅告知客人並供訂單備註，
+// 實際收取由真人客服/司機處理，不可宣稱已自動扣款。
+export function fleetCancellationPolicyText(fareSettings = {}) {
+  const fee = Number(fareSettings.cancellation_fee || 0);
+  if (!(fee > 0)) return "取消叫車不收取消費喔，直接跟我們說一聲就可以。";
+  const notice = Number(fareSettings.reservation_cancel_notice_minutes || 0);
+  const maxWait = Number(fareSettings.waiting_max_minutes || 0);
+  return [
+    notice > 0
+      ? `預約取消請在出發前 ${notice} 分鐘告知喔，${notice} 分鐘內取消或未告知取消，會酌收取消費 ${fee} 元。`
+      : `取消會酌收取消費 ${fee} 元喔。`,
+    maxWait > 0 ? `司機抵達後等待超過 ${maxWait} 分鐘會先離開，並收取取消費 ${fee} 元。` : ""
+  ].filter(Boolean).join("");
+}
+
+export function fleetWaitingPolicyText(fareSettings = {}) {
+  const fee = Number(fareSettings.cancellation_fee || 0);
+  const free = Number(fareSettings.waiting_free_minutes || 0);
+  const perMinute = Number(fareSettings.waiting_per_minute || 0);
+  const maxWait = Number(fareSettings.waiting_max_minutes || 0);
+  if (!(free > 0 || perMinute > 0 || maxWait > 0)) return null;
+  return [
+    free > 0 ? `司機抵達後有免費 ${free} 分鐘等待時間喔` : "司機抵達後會等您一下喔",
+    perMinute > 0 ? `，超過每分鐘 ${perMinute} 元跳表計算` : "",
+    maxWait > 0
+      ? `；超過 ${maxWait} 分鐘司機將會先離開${fee > 0 ? `，並收取取消費 ${fee} 元` : ""}。`
+      : "。"
+  ].join("");
+}
+
+// 預約確認訊息附帶的取消規則提醒；無取消費車隊回空字串。
+export function fleetReservationCancelReminder(fareSettings = {}) {
+  const fee = Number(fareSettings.cancellation_fee || 0);
+  if (!(fee > 0)) return "";
+  const notice = Number(fareSettings.reservation_cancel_notice_minutes || 0);
+  return notice > 0
+    ? `取消提醒：預約如需取消請在出發前 ${notice} 分鐘告知，${notice} 分鐘內取消或未告知會酌收取消費 ${fee} 元。`
+    : `取消提醒：取消會酌收取消費 ${fee} 元。`;
 }

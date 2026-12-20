@@ -20,7 +20,8 @@ import { quoteFlex, orderNo } from "./messages.js";
 import {
   normalizeFleet, fleetBrand, fleetCode, getFleetChannelConfig,
   fleetChannelStatus, fleetFareSettings, fleetSurchargeAmounts,
-  fleetCustomerLineId, fleetScopedKey, applyFleetBrand
+  fleetCustomerLineId, fleetScopedKey, applyFleetBrand,
+  fleetCancellationPolicyText, fleetWaitingPolicyText, fleetReservationCancelReminder
 } from "./fleets.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
@@ -131,11 +132,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.1 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.5.3 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.5.1",
+    version: "5.5.3",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -1054,7 +1055,10 @@ async function replyAiCustomerService(event, incomingText, options = {}) {
         fleet: (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
         allowedAmounts: typeof currentFareSettings === "function"
           ? Object.values(currentFareSettings(null, (typeof currentFleet === "function" ? currentFleet : () => "otz")(event)))
-          : []
+          : [],
+        fareSettings: typeof currentFareSettings === "function"
+          ? currentFareSettings(null, (typeof currentFleet === "function" ? currentFleet : () => "otz")(event))
+          : null
       }) : rawAi;
   if (!ai) return false;
   if (ai.escalate) {
@@ -1089,7 +1093,7 @@ async function replyAiOrWelcome(event, incomingText, settings) {
 function isGeneralQuestionText(text) {
   const input = String(text || "").trim();
   if (!input || input.length > 60) return false;
-  return /[?？]|嗎|請問|怎麼|如何|可以|有沒有|是不是|營業|24\s*小時|付款|支付|取消|保證|寵物|輪椅|兒童座椅|抽煙|抽菸|禁菸|服務範圍|有車|多久|出口|集合|行李|司機電話|改時間|小琉球|船班|接機|哪裡等|哪邊等|哪裡上車|哪邊上車/u
+  return /[?？]|嗎|請問|怎麼|如何|可以|有沒有|是不是|營業|24\s*小時|付款|支付|取消|保證|寵物|輪椅|兒童座椅|抽煙|抽菸|禁菸|服務範圍|有車|多久|出口|集合|行李|司機電話|改時間|等待|等候|取消費|小琉球|船班|接機|哪裡等|哪邊等|哪裡上車|哪邊上車/u
     .test(input);
 }
 
@@ -1115,8 +1119,17 @@ function generalFaqReplyText(text) {
   if (/收費方式|怎麼收費|價格|價錢|費用怎麼算/u.test(input)) {
     return `起跳 ${fareCfg.base_fare} 元、每公里 ${fareCfg.per_km} 元、每分鐘 ${fareCfg.per_minute} 元，低消 ${fareCfg.min_fare} 元${fareCfg.donggang_night_fare_enabled ? `；東港鎮內 00:00–06:00 單趟 ${fareCfg.donggang_night_fare} 元` : ""}。提供上下車地點我直接幫您試算喔。`;
   }
+  // 等待政策（SYD：免費5分鐘/逾時2元每分/逾15分鐘離開收200；OTZ 無此規則回 null 交 AI）
+  if (/等待|等候|免費.*等|司機到了.*等|等.*分鐘/u.test(input) &&
+      typeof fleetWaitingPolicyText === "function") {
+    const waiting = fleetWaitingPolicyText(fareCfg);
+    if (waiting) return waiting;
+  }
   if (/取消/u.test(input)) {
-    return "取消叫車不收取消費喔，直接跟我們說一聲就可以。";
+    // 車隊隔離：NTR/SYD 有取消費200/預約20分鐘告知；OTZ 維持免費。
+    return typeof fleetCancellationPolicyText === "function"
+      ? fleetCancellationPolicyText(fareCfg)
+      : "取消叫車不收取消費喔，直接跟我們說一聲就可以。";
   }
   if (/保證.*有車|一定有車|預約.*保證/u.test(input)) {
     return "預約不保證一定有車喔，我們會提早媒合，有司機接單會馬上告知。";
@@ -1139,7 +1152,7 @@ function generalFaqReplyText(text) {
   }
   // 行李（歷史 232 則，多為件數告知）：大件/多件先確認車型，不保證一台載得下。
   if (/行李/u.test(input)) {
-    return "行李可以載喔，請告訴我們幾個人、幾件行李（大行李箱請註明尺寸），人多行李多會幫您確認大車，七人座 +350 元、五人以上 +100 元。";
+    return "行李可以載喔，請告訴我們幾個人、幾件行李（大行李箱請註明尺寸），人多行李多會幫您確認大車，七人座 +${fareCfg.seven_seater_surcharge ?? 350} 元、五人以上 +${fareCfg.extra_passengers_surcharge ?? 100} 元。";
   }
   // 寵物/兒童座椅/輪椅（歷史寵物 9 則、兒童座椅無明確紀錄、輪椅 0 則）：
   // 只收集需求確認司機意願，不承諾一定有座椅或一定載。
@@ -1158,7 +1171,10 @@ function generalFaqReplyText(text) {
   }
   // 等車時間（歷史 19 則）：派單需等待，不保證抵達分鐘數。
   if (/等多久|還要等|多久.*(?:到|來)|幾分鐘.*(?:到|來)/u.test(input)) {
-    return "派單需要等待一下喔，配到車會馬上給您車牌、顏色和預計抵達時間；久候也可以跟我們說取消，不收取消費。";
+    const cancelNote = Number(fareCfg.cancellation_fee || 0) > 0
+      ? `取消規則：預約請在出發前 ${fareCfg.reservation_cancel_notice_minutes} 分鐘告知，逾時取消酌收 ${fareCfg.cancellation_fee} 元。`
+      : "久候也可以跟我們說取消，不收取消費。";
+    return `派單需要等待一下喔，配到車會馬上給您車牌、顏色和預計抵達時間；${cancelNote}`;
   }
   // 抽煙/禁菸（歷史 4 則）：有抽煙需求先告知；要禁菸車可排除抽菸司機。
   if (/抽煙|抽菸|禁菸/u.test(input)) {
@@ -3708,12 +3724,19 @@ function formatDispatchOrderText(order) {
     ? `預約時間:${formatTaipeiScheduleLabel(order.scheduled_at)}`
     : (order.ride_time ? `時間:${order.ride_time}` : "");
   const sourceLine = `來源車隊:${typeof fleetCode === "function" ? fleetCode(order.fleet) : "OTZ"}`;
+  // NTR/SYD 等待/取消費無自動扣款：派單備註規則，供司機/真人客服收取依據。
+  const policyCfg = typeof currentFareSettings === "function"
+    ? currentFareSettings(null, order.fleet || "otz") : {};
+  const policyLine = Number(policyCfg.cancellation_fee || 0) > 0
+    ? `等待/取消規則:抵達免費等${policyCfg.waiting_free_minutes}分鐘，逾時${policyCfg.waiting_per_minute}元/分，逾${policyCfg.waiting_max_minutes}分鐘離開收取消費${policyCfg.cancellation_fee}元；預約取消需出發前${policyCfg.reservation_cancel_notice_minutes}分鐘告知`
+    : "";
   const intakeText = formatIntakeDispatch(order);
   if (intakeText) return normalizeLineText(`${sourceLine}\n${intakeText}`);
   return normalizeLineText([
     `訂單:${orderNo(order.id)}`,
     sourceLine,
     reservationLine,
+    policyLine,
     formatRideRequestTemplate({
       pickup: order.pickup,
       destination: order.destination,
@@ -4007,13 +4030,20 @@ function formatCustomerRideSummary(values) {
     : values.rideTime
       ? `預約時間:${values.rideTime}`
       : `立即出發（${formatTaipeiScheduleLabel(new Date().toISOString())}）`;
+  // NTR/SYD 預約確認附取消規則提醒（出發前20分鐘告知/逾時收200）；OTZ 無取消費不顯示。
+  const cancelReminder = (values.isReservation || values.scheduledAt) &&
+      typeof fleetReservationCancelReminder === "function" &&
+      typeof currentFareSettings === "function"
+    ? fleetReservationCancelReminder(currentFareSettings(null, values.fleet))
+    : "";
   return [
     timeLine,
     `上車地點:${values.pickup || ""}`,
     `下車地點:${values.destination || "尚未提供"}`,
     ...surchargeLines,
     fareLine,
-    values.rideDetails || ""
+    values.rideDetails || "",
+    cancelReminder
   ].filter(Boolean).join("\n");
 }
 
@@ -4550,5 +4580,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.5.1 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.5.3 listening on ${port}`);
 });

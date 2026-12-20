@@ -1,4 +1,4 @@
-import { fleetBrand } from "./fleets.js";
+import { fleetBrand, fleetFareSettings, fleetReservationCancelReminder } from "./fleets.js";
 
 export const orderNo = id => `OTZ-${String(id).padStart(6, "0")}`;
 
@@ -40,6 +40,9 @@ export function pickupOnlyFlex(order) {
 }
 
 export function quoteFlex(order) {
+  const fareCfg = fleetFareSettings({}, order.fleet || "otz", {});
+  const cancelReminder = order.is_reservation
+    ? fleetReservationCancelReminder(fareCfg) : "";
   const row = (label, value) => ({
     type: "box",
     layout: "horizontal",
@@ -75,7 +78,8 @@ export function quoteFlex(order) {
           row("距離", `${Number(order.distance_km).toFixed(1)} 公里`),
           row("車程", `約 ${Math.ceil(Number(order.duration_min))} 分鐘`),
           { type: "separator" },
-          row("起跳", `${order.base_fare} 元`),
+          row("起跳", `${order.base_fare ?? fareCfg.base_fare} 元`),
+          row("低消", `${fareCfg.min_fare} 元`),
           row("里程", `${order.mileage_fare} 元`),
           row("時間", `${order.time_fare} 元`),
           row("高速費", `${order.toll || 0} 元（預估）`),
@@ -91,7 +95,10 @@ export function quoteFlex(order) {
             size: "xl",
             align: "center",
             margin: "lg"
-          }
+          },
+          ...(cancelReminder
+            ? [{ type: "text", text: cancelReminder, size: "sm", color: "#777777", wrap: true }]
+            : [])
         ]
       },
       footer: {

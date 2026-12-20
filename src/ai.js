@@ -1,11 +1,11 @@
 import { AI_KNOWLEDGE } from "./ai-knowledge.js";
-import { applyFleetBrand, normalizeFleet } from "./fleets.js";
+import { applyFleetBrand, normalizeFleet, fleetCancellationPolicyText, fleetWaitingPolicyText } from "./fleets.js";
 
 const DEFAULT_MODEL = "gemini-3.1-flash-lite";
 const TIMEOUT_MS = 8000;
 const MAX_REPLY_LENGTH = 500;
 // AI 說明計費規則時允許出現的金額；其他金額視為自行編造報價，攔下改引導提供地點。
-const ALLOWED_AMOUNTS = new Set([2, 20, 60, 100, 150, 350]);
+const ALLOWED_AMOUNTS = new Set([2, 20, 60, 90, 100, 120, 150, 200, 350]); // 含 NTR 起跳100/低消120、SYD 起跳90/低消150、取消費200
 const ESCALATE_PATTERNS = [
   /來回|包車|長期(?:合作|固定)|月結|簽約/u,
   /客訴|投訴|抱怨|太久了|等好久|已讀沒回|沒人回|老板沒回|老闆沒回|還沒來|沒看到車|司機未到|繞路|多收|態度(?:很)?差|騷擾|私加|遺失|遺落|忘在車上|掉在車上/u,
@@ -82,6 +82,13 @@ export function sanitizeAiResult(result, customerText, options = {}) {
     }
   }
 
+  // 車隊政策護欄：有取消費的車隊（NTR/SYD 200元）AI 不可說取消免費。
+  const cancellationFee = Number(options.fareSettings?.cancellation_fee || 0);
+  if (cancellationFee > 0 && /不收取消費|取消免費|免費取消/u.test(reply)) {
+    reply = fleetCancellationPolicyText(options.fareSettings);
+    intent = "other";
+  }
+
   // 不可保證有車或保證抵達時間（「不保證」是正確說法，放行）。
   if (/(?:保證|一定)(?:會有車|有車|準時|到)/u.test(reply) && !/不保證|無法保證|不能保證/u.test(reply)) {
     reply = "預約不保證一定有車喔，我們會提早幫您媒合，有司機接單會馬上告知";
@@ -125,7 +132,7 @@ export async function askAiCustomerService({ text, history = [], fleet = "otz", 
         },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: applyFleetBrand(AI_KNOWLEDGE, normalizeFleet(fleet)) +
-              (fareSettings ? `\n本車隊計費參數（僅供說明規則，不可自行計算總價）：起跳 ${fareSettings.base_fare} 元、每公里 ${fareSettings.per_km} 元、每分鐘 ${fareSettings.per_minute} 元、低消 ${fareSettings.min_fare} 元、七人座加價 ${fareSettings.seven_seater_surcharge} 元、指定休旅車加價 ${fareSettings.suv_surcharge} 元、五人以上加價 ${fareSettings.extra_passengers_surcharge} 元${fareSettings.donggang_night_fare_enabled ? `、東港深夜（00:00-06:00）單趟 ${fareSettings.donggang_night_fare} 元` : ""}。` : "") }] },
+              (fareSettings ? `\n本車隊計費參數（僅供說明規則，不可自行計算總價）：起跳 ${fareSettings.base_fare} 元、每公里 ${fareSettings.per_km} 元、每分鐘 ${fareSettings.per_minute} 元、低消 ${fareSettings.min_fare} 元、七人座加價 ${fareSettings.seven_seater_surcharge} 元、指定休旅車加價 ${fareSettings.suv_surcharge} 元、五人以上加價 ${fareSettings.extra_passengers_surcharge} 元${fareSettings.donggang_night_fare_enabled ? `、東港深夜（00:00-06:00）單趟 ${fareSettings.donggang_night_fare} 元` : ""}。本車隊參數優先於上文範例。${Number(fareSettings.cancellation_fee || 0) > 0 ? `本車隊取消/等待規則：${fleetWaitingPolicyText(fareSettings) || ""}${fleetCancellationPolicyText(fareSettings)}不可說取消免費；等待費與取消費由真人客服確認收取，不可宣稱已自動扣款。` : "本車隊取消不收取消費。"}` : "") }] },
           contents,
           generationConfig: {
             temperature: 0.3,
@@ -146,11 +153,13 @@ export async function askAiCustomerService({ text, history = [], fleet = "otz", 
       .join("");
     return sanitizeAiResult(parseAiResponse(rawText), customerText, {
       fleet,
+      fareSettings,
       allowedAmounts: fareSettings
         ? [fareSettings.base_fare, fareSettings.per_km, fareSettings.per_minute,
            fareSettings.min_fare, fareSettings.seven_seater_surcharge,
            fareSettings.suv_surcharge, fareSettings.extra_passengers_surcharge,
-           fareSettings.donggang_night_fare]
+           fareSettings.donggang_night_fare, fareSettings.cancellation_fee,
+           fareSettings.waiting_per_minute]
         : []
     });
   } catch (error) {
