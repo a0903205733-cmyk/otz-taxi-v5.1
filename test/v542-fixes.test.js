@@ -7,7 +7,7 @@ import {
   isDonggangNightFareTime, isDonggangTownTrip
 } from "../src/fare.js";
 import { quoteFlex } from "../src/messages.js";
-import { parseRideRequest, stripRouteFareQuestion } from "../src/parser.js";
+import { parseRideRequest, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
@@ -31,6 +31,13 @@ function baseContext(extra = {}) {
     calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip,
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
+    parseReservationText, formatTaipeiScheduleLabel,
+    checkReservationTime: reservation => reservation?.scheduledAt
+      ? { scheduledAt: reservation.scheduledAt, rideTime: formatTaipeiScheduleLabel(reservation.scheduledAt), isReservation: true }
+      : { error: "請問要預約什麼時間？" },
+    rememberPendingRideTime() {}, getPendingRideTime: () => null, clearPendingRideTime() {},
+    attachRideTime: (_event, parsed) => ({ ...parsed, scheduledAt: parsed?.scheduledAt || null, rideTimeError: null }),
+    replyPendingReservationTime: async () => {}, replyQuoteReservationTime: async () => {},
     getPendingQuoteOrder: () => null, replyQuoteVehicleChange: async () => {},
     replyPendingVehicleChange: async () => {}, rememberPendingVehicleRequirement() {},
     vehicleGuidanceText: () => "車型加價引導",

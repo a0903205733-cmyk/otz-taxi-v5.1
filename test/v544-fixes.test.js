@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { validateLocation, validateCoordinates, validateMapsLinkPlace } from "../src/locations.js";
 import { extractMapsLink, parseMapsUrl, resolveMapsLink } from "../src/maps-link.js";
 import { placeResult, transportPlaces } from "./fixtures/locations.js";
+import { parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
 
 // v5.4.4 問題一：真實 Google Places 回多間同名鎮海宮（不同縣市），
 // 只有東港鎮那間符合地區時必須正確選中，不能因同名平手整體拒絕。
@@ -208,6 +209,13 @@ function mapsHarness(t, { resolved } = {}) {
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
     extractMapsLink,
+    parseReservationText, formatTaipeiScheduleLabel,
+    checkReservationTime: reservation => reservation?.scheduledAt
+      ? { scheduledAt: reservation.scheduledAt, rideTime: formatTaipeiScheduleLabel(reservation.scheduledAt), isReservation: true }
+      : { error: "請問要預約什麼時間？" },
+    rememberPendingRideTime() {}, getPendingRideTime: () => null, clearPendingRideTime() {},
+    attachRideTime: (_event, parsed) => ({ ...parsed, scheduledAt: parsed?.scheduledAt || null, rideTimeError: null }),
+    replyPendingReservationTime: async () => {}, replyQuoteReservationTime: async () => {},
     resolveMapsLink: async () => resolved,
     validateLocation, validateCoordinates, validateMapsLinkPlace,
     parseRideRequest: text => ({ pickup: text, destination: "", passengers: null, rideTime: "" }),

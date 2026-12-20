@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode } from "../src/parser.js";
+import { parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion, stripAddressPostalCode, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
 import { validateRideLocations, validateLocation, validateCoordinates } from "../src/locations.js";
 import { extractMapsLink, resolveMapsLink } from "../src/maps-link.js";
 import {
@@ -662,6 +662,13 @@ function harness(t, options = {}) {
     console: { log() {}, warn() {}, error() {} },
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
     parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
+    parseReservationText, formatTaipeiScheduleLabel,
+    checkReservationTime: reservation => reservation?.scheduledAt
+      ? { scheduledAt: reservation.scheduledAt, rideTime: formatTaipeiScheduleLabel(reservation.scheduledAt), isReservation: true }
+      : { error: "請問要預約什麼時間？" },
+    rememberPendingRideTime() {}, getPendingRideTime: () => null, clearPendingRideTime() {},
+    attachRideTime: (_event, parsed) => ({ ...parsed, scheduledAt: parsed?.scheduledAt || null, rideTimeError: null }),
+    replyPendingReservationTime: async () => {}, replyQuoteReservationTime: async () => {},
     isIntakeGroup, parseIntakeMention, getMainBotId: async () => "main-bot",
     rememberLineWebhookEvent() {},
     lineEventContext: { run: (_event, fn) => fn() },

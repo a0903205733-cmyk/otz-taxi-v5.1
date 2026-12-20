@@ -6,7 +6,7 @@ import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
 } from "../src/vehicle-surcharge.js";
-import { parseRideRequest, stripRouteFareQuestion } from "../src/parser.js";
+import { parseRideRequest, stripRouteFareQuestion, parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
 import { quoteFlex } from "../src/messages.js";
 
 const source = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
@@ -31,6 +31,13 @@ function baseContext(extra = {}) {
     URLSearchParams,
     process: { env: { GOOGLE_MAPS_API_KEY: "test-key" } },
     parseRideRequest, stripRouteFareQuestion,
+    parseReservationText, formatTaipeiScheduleLabel,
+    checkReservationTime: reservation => reservation?.scheduledAt
+      ? { scheduledAt: reservation.scheduledAt, rideTime: formatTaipeiScheduleLabel(reservation.scheduledAt), isReservation: true }
+      : { error: "請問要預約什麼時間？" },
+    rememberPendingRideTime() {}, getPendingRideTime: () => null, clearPendingRideTime() {},
+    attachRideTime: (_event, parsed) => ({ ...parsed, scheduledAt: parsed?.scheduledAt || null, rideTimeError: null }),
+    replyPendingReservationTime: async () => {}, replyQuoteReservationTime: async () => {},
     parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
     extractMapsLink: () => null,

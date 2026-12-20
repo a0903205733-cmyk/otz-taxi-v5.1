@@ -46,6 +46,8 @@ export function parseRideRequest(text) {
 
   let routeText = normalized;
   if (rideTime) routeText = routeText.replace(rideTime, " ");
+  // 「想預約明天早上4:30 東港到左營」：預約意圖詞不是地點，剝除避免黏上車地點。
+  routeText = routeText.replace(/(?:我想|我想要|想要|想|我要|要)?預約/gu, " ");
   // 車型詞不是地點也不是人數（七人座≠7位乘客），解析路線前先剝除，
   // 否則 removePassengerText 會把「七人座」剝成「座」黏在下車地點。
   routeText = removePassengerText(
@@ -105,14 +107,27 @@ export function parseScheduledAt(rideTime, now = new Date()) {
   if (!explicitDate) {
     if (text.includes("大後天")) base.setUTCDate(base.getUTCDate() + 3);
     else if (text.includes("後天")) base.setUTCDate(base.getUTCDate() + 2);
-    else if (text.includes("明天")) base.setUTCDate(base.getUTCDate() + 1);
+    else if (text.includes("明天") || text.includes("明早")) base.setUTCDate(base.getUTCDate() + 1);
+    else {
+      // 下週X 以「下週一」為週起點（今天週日→下週一是明天；今天週一→下週一是 +7）。
+      // 這週/本週/週X/星期X 取本週該日（同日即今天，時間已過由 classify 擋下請客人確認）。
+      const weekday = text.match(/(下週|下星期|下禮拜|這週|本週|週|星期|禮拜)([一二三四五六日天])/u);
+      if (weekday) {
+        const target = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 }[weekday[2]];
+        const today = base.getUTCDay() === 0 ? 7 : base.getUTCDay();
+        const offset = weekday[1].startsWith("下")
+          ? (8 - today) + (target - 1)
+          : (target - today + 7) % 7;
+        base.setUTCDate(base.getUTCDate() + offset);
+      }
+    }
   }
 
   const clock = parseClock(text);
   if (!clock) return null;
   let { hour, minute } = clock;
-  if (/(下午|晚上)/.test(text) && hour < 12) hour += 12;
-  if (/凌晨/.test(text) && hour === 12) hour = 0;
+  if (/(下午|晚上|傍晚|晚間|今晚)/.test(text) && hour < 12) hour += 12;
+  if (/(凌晨|半夜)/.test(text) && hour === 12) hour = 0;
   if (/中午/.test(text) && hour < 11) hour += 12;
 
   let scheduled = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), hour - 8, minute));
@@ -120,19 +135,46 @@ export function parseScheduledAt(rideTime, now = new Date()) {
   if (explicitDate && !explicitYear && scheduled.getTime() < now.getTime() - 30 * 60 * 1000) {
     scheduled = new Date(Date.UTC(base.getUTCFullYear() + 1, base.getUTCMonth(), base.getUTCDate(), hour - 8, minute));
   }
-  if (!explicitDate && !/(今天|明天|後天|大後天)/.test(text) && scheduled.getTime() < now.getTime() - 30 * 60 * 1000) {
+  if (!explicitDate && !/(今天|明天|後天|大後天|明早|今晚|週|星期|禮拜)/.test(text) && scheduled.getTime() < now.getTime() - 30 * 60 * 1000) {
     scheduled = new Date(scheduled.getTime() + 24 * 60 * 60 * 1000);
   }
   return scheduled.toISOString();
 }
 
-export function classifyRideSchedule(rideTime, now = new Date()) {
-  if (!String(rideTime || "").trim()) return { scheduledAt: null, isReservation: false };
-  const scheduledAt = parseScheduledAt(rideTime, now);
+export function classifyRideSchedule(rideTime, now = new Date(), scheduledAtOverride = null) {
+  if (!String(rideTime || "").trim() && !scheduledAtOverride) {
+    return { scheduledAt: null, isReservation: false };
+  }
+  // 已換算好的絕對時間優先：相對時間（明天早上4:30）跨午夜後重算會錯一天。
+  const scheduledAt = scheduledAtOverride || parseScheduledAt(rideTime, now);
   if (!scheduledAt) throw rideTimeError("INVALID_RIDE_TIME", "無法辨識上車時間，請重新輸入日期與時間。");
   const deltaMs = Date.parse(scheduledAt) - now.getTime();
   if (deltaMs < -30 * 60 * 1000) throw rideTimeError("RIDE_TIME_EXPIRED", "上車時間已超過現在 30 分鐘，請重新輸入。");
   return { scheduledAt, isReservation: deltaMs > 30 * 60 * 1000 };
+}
+
+// 客人訊息中的預約時間：有時間表達回 { rideTime, scheduledAt }；
+// 只說「想預約」沒給時間回 { rideTime: "", scheduledAt: null, intent: true }；
+// 完全無關回 null。Asia/Taipei 換算由 parseScheduledAt 處理。
+export function parseReservationText(text, now = new Date()) {
+  const input = String(text || "").trim();
+  if (!input) return null;
+  const rideTime = extractRideTime(input);
+  if (rideTime) {
+    return { rideTime, scheduledAt: parseScheduledAt(rideTime, now), intent: /預約/u.test(input) };
+  }
+  if (/預約/u.test(input)) return { rideTime: "", scheduledAt: null, intent: true };
+  return null;
+}
+
+export function formatTaipeiScheduleLabel(scheduledAt) {
+  const ms = Date.parse(scheduledAt || "");
+  if (!Number.isFinite(ms)) return "";
+  const taipei = new Date(ms + 8 * 60 * 60 * 1000);
+  const weekday = ["日", "一", "二", "三", "四", "五", "六"][taipei.getUTCDay()];
+  const hh = String(taipei.getUTCHours()).padStart(2, "0");
+  const mm = String(taipei.getUTCMinutes()).padStart(2, "0");
+  return `${taipei.getUTCMonth() + 1}月${taipei.getUTCDate()}日（週${weekday}）${hh}:${mm}`;
 }
 
 export function isGroupRideRequest(text, parsed) {
@@ -177,13 +219,20 @@ function isLikelyLocation(value) {
   return known.test(text) || address.test(text) || poi.test(text) || scenic.test(text) || organization.test(text) || religious.test(text);
 }
 
+const PERIOD_WORD = "(?:凌晨|半夜|清晨|早上|上午|中午|下午|傍晚|晚上|晚間)";
+const CLOCK_WORD = "(?:\\d{1,2}(?::\\d{1,2}|點(?:半|\\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)";
+
 function extractRideTime(text) {
   const patterns = [
-    /(?:\d{4}[\/-])?\d{1,2}[\/-]\d{1,2}\s*(?:凌晨|早上|上午|中午|下午|晚上)?\s*(?:\d{1,2}(?::\d{1,2}|點(?:半|\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)/,
-    /(?:\d{4}年)?\d{1,2}月\d{1,2}日?\s*(?:凌晨|早上|上午|中午|下午|晚上)?\s*(?:\d{1,2}(?::\d{1,2}|點(?:半|\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)/,
-    /(?:今天|明天|後天|大後天)\s*(?:凌晨|早上|上午|中午|下午|晚上)?\s*(?:\d{1,2}(?::\d{1,2}|點(?:半|\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)/,
-    /(?:凌晨|早上|上午|中午|下午|晚上)\s*(?:\d{1,2}(?::\d{1,2}|點(?:半|\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)/,
-    /\b\d{1,2}:\d{2}\b/
+    new RegExp(`(?:\\d{4}[\\/-])?\\d{1,2}[\\/-]\\d{1,2}\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
+    new RegExp(`(?:\\d{4}年)?\\d{1,2}月\\d{1,2}日?\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
+    new RegExp(`(?:今天|明天|後天|大後天)\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
+    new RegExp(`(?:下週|下星期|下禮拜|這週|本週|週|星期|禮拜)[一二三四五六日天]\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
+    new RegExp(`(?:明早|今晚)\\s*${CLOCK_WORD}`),
+    new RegExp(`${PERIOD_WORD}\\s*${CLOCK_WORD}`),
+    /\b\d{1,2}:\d{2}\b/,
+    // 裸時鐘（四點半、4點30分）：待確認時客人常只回時間。
+    /(?:\d{1,2}|[零〇一二兩三四五六七八九十]{1,3})點(?:半|\d{1,2}分|[零〇一二兩三四五六七八九十]{1,3}分)/
   ];
   for (const pattern of patterns) {
     const match = String(text).match(pattern);

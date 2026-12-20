@@ -6,7 +6,8 @@ import crypto from "crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { messagingApi } from "@line/bot-sdk";
 import {
-  parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion
+  parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
+  parseReservationText, formatTaipeiScheduleLabel
 } from "./parser.js";
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
@@ -50,6 +51,7 @@ const fareQuoteFailureCounts = new Map();
 const pendingRideConfirmations = new Map();
 const pendingQuoteOrders = new Map();
 const pendingVehicleRequirements = new Map();
+const pendingRideTimes = new Map();
 const pendingMapsPickups = new Map();
 const locationDiagnosticsByEvent = new WeakMap();
 const pendingRideFormReplies = new Map();
@@ -82,11 +84,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.4.8 is running"));
+app.get("/", (_req, res) => res.send("OTZ V5.4.9 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.4.8",
+    version: "5.4.9",
     line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
@@ -354,10 +356,20 @@ async function handleText(event) {
     rideConfirmation.createdAt = Date.now();
     return replyPendingVehicleChange(event, rideConfirmation, vehicleSignal);
   }
+  const reservation = parseReservationText(incomingText);
+  if (rideConfirmation && reservation) {
+    // 待確認時給/改預約時間：記入 pending 並回確認摘要，狀態保留延長，不沉默。
+    rideConfirmation.createdAt = Date.now();
+    return replyPendingReservationTime(event, rideConfirmation, reservation, vehicleSignal);
+  }
   if (rideConfirmation && isPriceQuestion(incomingText)) {
     // 待確認時問價：回答預估車資，pending 狀態保留（並延長效期），不清除。
     rideConfirmation.createdAt = Date.now();
     return replyPendingPriceQuestion(event, rideConfirmation);
+  }
+  if (reservation && getPendingQuoteOrder(event)) {
+    // 報價卡已出、等客人按確認叫車時給預約時間：更新該報價單時間並重發報價卡。
+    return replyQuoteReservationTime(event, reservation);
   }
   if (vehicleSignal && getPendingQuoteOrder(event)) {
     // 報價卡已出、等客人按確認叫車時問車型：更新該報價單總價並重發報價卡。
@@ -369,6 +381,21 @@ async function handleText(event) {
     rememberPendingVehicleRequirement(event, vehicleSignal);
     rememberFareQuoteIntent(event);
     return reply(event.replyToken, vehicleGuidanceText(vehicleSignal));
+  }
+
+  if (reservation && event.source?.type === "user" && !getPendingMapsPickup(event) &&
+      !parseRideRequest(incomingText).pickup &&
+      !parseRideRequest(incomingText).destination) {
+    // 先說預約時間、還沒給路線：記下時間並引導提供上下車地點，之後自動帶入摘要。
+    // 時間已過或沒給時間也要回覆請客人確認，不要沉默。
+    const checked = checkReservationTime(reservation);
+    if (checked.error) return reply(event.replyToken, checked.error);
+    rememberPendingRideTime(event, checked);
+    rememberFareQuoteIntent(event);
+    return reply(event.replyToken,
+      `已記下預約時間：${formatTaipeiScheduleLabel(checked.scheduledAt)}。\n` +
+      "請提供上下車地點，例如「東港到左營高鐵」，我幫您試算車資。\n" +
+      "提醒：預約不保證有車，我們會提早媒合，派車後通知您。");
   }
 
   if (getPendingMapsPickup(event) && !/^[12]$/u.test(incomingText)) {
@@ -497,7 +524,14 @@ async function handleText(event) {
     const estimate = parsed.destination ? await estimateRideFare(parsed, settings) : null;
     if (estimate) parsed = { ...parsed, ...estimate };
     parsed = attachVehicleRequirement(event, parsed, incomingText);
+    parsed = attachRideTime(event, parsed, incomingText);
     rememberPendingRideConfirmation(event, parsed);
+    if (parsed.rideTimeError) {
+      return reply(event.replyToken,
+        `⚠️ ${parsed.rideTimeError}\n` +
+        `${formatCustomerRideSummary(parsed)}\n` +
+        "請重新提供預約時間（例：明天早上4:30），或輸入\"1\"立即叫車、\"2\"取消。");
+    }
     return reply(
       event.replyToken,
       "偵測到叫車地址：\n" +
@@ -511,6 +545,7 @@ async function handleText(event) {
     );
   }
 
+  parsed = attachRideTime(event, parsed, incomingText);
   return createLineRideOrder(event, parsed, isFareQuoteRequest, settings);
 }
 
@@ -525,7 +560,7 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
     return;
   }
   try {
-    const schedule = classifyRideSchedule(parsed.rideTime);
+    const schedule = classifyRideSchedule(parsed.rideTime, new Date(), parsed.scheduledAt || null);
     const hasDestination = Boolean(parsed.destination);
     const destination = hasDestination ? parsed.destination : "尚未提供";
     const route = hasDestination && !directIntake
@@ -573,7 +608,9 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       customer_line_id: event.source?.userId || null,
       pickup: parsed.pickup,
       destination,
-      ride_time: parsed.rideTime || null,
+      ride_time: schedule.scheduledAt
+        ? formatTaipeiScheduleLabel(schedule.scheduledAt)
+        : (parsed.rideTime || null),
       is_reservation: schedule.isReservation,
       scheduled_at: schedule.scheduledAt,
       passengers: requirement.passengers ?? parsed.passengers,
@@ -606,8 +643,10 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       return reply(
         event.replyToken,
         `✅ 已建立叫車單\n訂單：${orderNo(order.id)}\n` +
-          `${formatCustomerRideSummary({ pickup: parsed.pickup, destination, rideDetails, estimatedFare: hasDestination ? baseEstimatedFare : null, vehicleRequirement: requirement, vehicleSurcharge: surcharge })}\n` +
-          getRideSearchNotice()
+          `${formatCustomerRideSummary({ pickup: parsed.pickup, destination, rideDetails, estimatedFare: hasDestination ? baseEstimatedFare : null, vehicleRequirement: requirement, vehicleSurcharge: surcharge, scheduledAt: schedule.scheduledAt, isReservation: schedule.isReservation })}\n` +
+          (schedule.isReservation
+            ? "提醒：預約不保證有車，我們會提早媒合，有司機接單會通知您；不需要車請主動告知取消。"
+            : getRideSearchNotice())
       );
     }
 
@@ -884,6 +923,17 @@ async function handleMapsPickupDestination(event, incomingText) {
     return reply(event.replyToken,
       `上車地點是「${pending.label}」。\n請先提供下車地點，例如「左營高鐵站」，我才能幫您試算車資。`);
   }
+  const reservationOnly = parseReservationText(incomingText);
+  if (reservationOnly && !parseRideRequest(incomingText).destination &&
+      !/(?:到|去|前往|下)/u.test(incomingText.replace(reservationOnly.rideTime || "", ""))) {
+    // 連結上車後先給預約時間：記下並繼續等下車地點，不要當地點驗證失敗。
+    const checked = checkReservationTime(reservationOnly);
+    if (checked.error) return reply(event.replyToken, checked.error);
+    rememberPendingRideTime(event, checked);
+    return reply(event.replyToken,
+      `已記下預約時間：${formatTaipeiScheduleLabel(checked.scheduledAt)}。\n` +
+      `上車地點是「${pending.label}」，請提供下車地點，我幫您試算車資。`);
+  }
   const parsedText = parseRideRequest(incomingText);
   // 剝除句首目的地 前綴：「下東港」→東港、「下東港鎮海宮」→東港鎮海宮、
   // 「到/去/前往/目的地：X」→X。「下」只在後面還剩至少 2 字時剝，
@@ -934,13 +984,20 @@ async function handleMapsPickupDestination(event, incomingText) {
     verifiedLocations: { pickup: pending.verified, destination: destinationVerified }
   };
   clearPendingMapsPickup(event);
+  const timedParsed = attachRideTime(event, parsed, incomingText);
   if (isFareQuoteInlineRequest(incomingText) || hasFareQuoteIntentToday(event)) {
     rememberFareQuoteIntent(event);
-    return createLineRideOrder(event, parsed, true, settings);
+    return createLineRideOrder(event, timedParsed, true, settings);
   }
-  const estimate = await estimateRideFare(parsed, settings);
-  const confirmedParsed = estimate ? { ...parsed, ...estimate } : parsed;
+  const estimate = await estimateRideFare(timedParsed, settings);
+  const confirmedParsed = estimate ? { ...timedParsed, ...estimate } : timedParsed;
   rememberPendingRideConfirmation(event, confirmedParsed);
+  if (confirmedParsed.rideTimeError) {
+    return reply(event.replyToken,
+      `⚠️ ${confirmedParsed.rideTimeError}\n` +
+      `${formatCustomerRideSummary(confirmedParsed)}\n` +
+      "請重新提供預約時間（例：明天早上4:30），或輸入\"1\"立即叫車、\"2\"取消。");
+  }
   return reply(
     event.replyToken,
     "偵測到叫車地址：\n" +
@@ -1083,6 +1140,10 @@ function cleanupPendingRideFormReplies() {
 
 function scheduleDispatchSearchNotice(order) {
   if (!order?.id || !order.customer_line_id) return;
+  // 預約單還沒接近上車時間不要 10 分鐘後就催問是否繼續尋車。
+  const scheduledMs = Date.parse(order.scheduled_at || "");
+  if (order.is_reservation && Number.isFinite(scheduledMs) &&
+      scheduledMs - Date.now() > 30 * 60 * 1000) return;
   clearDispatchSearchPromptForOrder(order.id);
 
   const timer = setTimeout(async () => {
@@ -1247,8 +1308,11 @@ async function handlePostback(event) {
 
       return reply(
         event.replyToken,
-        `✅ 叫車已確認\n訂單：${orderNo(id)}\n已進入派單系統\n` +
-          getRideSearchNotice()
+        `✅ 叫車已確認\n訂單：${orderNo(id)}\n` +
+          `${formatCustomerRideSummary({ pickup: updatedOrder.pickup, destination: updatedOrder.destination, estimatedFare: null, scheduledAt: updatedOrder.scheduled_at, isReservation: updatedOrder.is_reservation, rideDetails: updatedOrder.ride_details })}\n` +
+          (updatedOrder.is_reservation
+            ? "提醒：預約不保證有車，我們會提早媒合，有司機接單會通知您；不需要車請主動告知取消。"
+            : `已進入派單系統\n${getRideSearchNotice()}`)
       );
     }
 
@@ -2743,8 +2807,12 @@ async function recordOrderDispatch(order, groupIds, results, error = null) {
 }
 
 function formatDispatchOrderText(order) {
+  const reservationLine = order.is_reservation && order.scheduled_at
+    ? `預約時間:${formatTaipeiScheduleLabel(order.scheduled_at)}`
+    : (order.ride_time ? `時間:${order.ride_time}` : "");
   return normalizeLineText(formatIntakeDispatch(order) || [
     `訂單:${orderNo(order.id)}`,
+    reservationLine,
     formatRideRequestTemplate({
       pickup: order.pickup,
       destination: order.destination,
@@ -2753,7 +2821,7 @@ function formatDispatchOrderText(order) {
       specialNeeds: "",
       rideDetails: order.ride_details
     })
-  ].join("\n"));
+  ].filter(Boolean).join("\n"));
 }
 
 function formatDispatchGroupOrderText(order, groupId, defaultText) {
@@ -3009,7 +3077,17 @@ function formatCustomerRideSummary(values) {
     ? [`基本車資：約 ${values.estimatedFare} 元`,
        ...formatSurchargeLines(values.vehicleRequirement, surcharge)]
     : [];
+  // 日期時間一律列明（台灣時間）：預約單顯示預約日期時間含星期，
+  // 即時單顯示立即出發與當下台灣日期時間，給客人確認。
+  const scheduledLabel = values.scheduledAt
+    ? formatTaipeiScheduleLabel(values.scheduledAt) : "";
+  const timeLine = scheduledLabel
+    ? `${values.isReservation === false ? "上車時間" : "預約時間"}:${scheduledLabel}`
+    : values.rideTime
+      ? `預約時間:${values.rideTime}`
+      : `立即出發（台灣時間 ${formatTaipeiScheduleLabel(new Date().toISOString())}）`;
   return [
+    timeLine,
     `上車地點:${values.pickup || ""}`,
     `下車地點:${values.destination || "尚未提供"}`,
     ...surchargeLines,
@@ -3178,14 +3256,14 @@ async function replyPendingVehicleChange(event, rideConfirmation, signal) {
     else if (estimate?.estimateDiagnostics) parsed.estimateDiagnostics = estimate.estimateDiagnostics;
   }
   const surcharge = computeVehicleSurcharge(requirement);
-  rideConfirmation.parsed = {
+  rideConfirmation.parsed = attachRideTime(event, {
     ...parsed,
     ...(estimatedFare !== null ? { estimatedFare } : {}),
     ...(parsed.estimateDiagnostics ? { estimateDiagnostics: parsed.estimateDiagnostics } : {}),
     vehicleRequirement: requirement,
     passengers: requirement.passengers ?? parsed.passengers,
     rideDetails: mergeRideDetailsWithVehicle(parsed.rideDetails, requirement, surcharge)
-  };
+  }, event.message?.text || "");
   const label = vehicleRequirementLabel(requirement);
   const fareLines = estimatedFare !== null
     ? [`基本車資：約 ${estimatedFare} 元`,
@@ -3204,6 +3282,136 @@ async function replyPendingVehicleChange(event, rideConfirmation, signal) {
       ? { event, meta: { diagnostics: rideConfirmation.parsed.estimateDiagnostics } }
       : { event }
   );
+}
+
+// 預約時間檢查（台灣時間）：沒給時間或時間已過都要回覆請客人確認，不要沉默。
+function checkReservationTime(reservation, now = new Date()) {
+  if (!reservation?.scheduledAt) {
+    return { error: "請問要預約什麼時間？例如「明天早上4:30」或「今天晚上8點」。" };
+  }
+  const deltaMs = Date.parse(reservation.scheduledAt) - now.getTime();
+  if (!Number.isFinite(deltaMs) || deltaMs < -30 * 60 * 1000) {
+    return { error: `您提供的時間「${formatTaipeiScheduleLabel(reservation.scheduledAt)}」已經過了，請確認後重新提供預約時間。` };
+  }
+  return {
+    scheduledAt: reservation.scheduledAt,
+    rideTime: formatTaipeiScheduleLabel(reservation.scheduledAt),
+    isReservation: deltaMs > 30 * 60 * 1000
+  };
+}
+
+// 預約時間記憶：客人先說時間、再給地點時自動帶入（30 分鐘效期）。
+function rememberPendingRideTime(event, checked) {
+  const key = getRideConfirmationKey(event);
+  if (!key) return;
+  pendingRideTimes.set(key, { ...checked, createdAt: Date.now() });
+}
+
+function getPendingRideTime(event) {
+  const key = getRideConfirmationKey(event);
+  if (!key) return null;
+  const pending = pendingRideTimes.get(key);
+  if (!pending) return null;
+  if (Date.now() - pending.createdAt > 30 * 60 * 1000) {
+    pendingRideTimes.delete(key);
+    return null;
+  }
+  return pending;
+}
+
+function clearPendingRideTime(event) {
+  const key = getRideConfirmationKey(event);
+  if (key) pendingRideTimes.delete(key);
+}
+
+// 把本則訊息或先前記下的預約時間帶入 parsed；時間不合理時標 rideTimeError
+// 由呼叫端回覆請客人確認（路線 pending 保留，不沉默、不建錯單）。
+function attachRideTime(event, parsed, incomingText) {
+  const reservation = parseReservationText(incomingText) ||
+    (parsed?.rideTime ? parseReservationText(parsed.rideTime) : null);
+  if (reservation?.scheduledAt) {
+    const checked = checkReservationTime(reservation);
+    if (checked.error) {
+      return { ...parsed, rideTime: "", scheduledAt: null, rideTimeError: checked.error };
+    }
+    clearPendingRideTime(event);
+    return { ...parsed, rideTime: checked.rideTime, scheduledAt: checked.scheduledAt,
+      isReservation: checked.isReservation, rideTimeError: null };
+  }
+  const remembered = getPendingRideTime(event);
+  if (remembered) {
+    clearPendingRideTime(event);
+    const checked = checkReservationTime(remembered);
+    if (checked.error) {
+      return { ...parsed, rideTime: "", scheduledAt: null, rideTimeError: checked.error };
+    }
+    return { ...parsed, rideTime: checked.rideTime, scheduledAt: checked.scheduledAt,
+      isReservation: checked.isReservation, rideTimeError: null };
+  }
+  return { ...parsed, scheduledAt: parsed?.scheduledAt || null, rideTimeError: null };
+}
+
+// 待確認（回 1/2）狀態下給/改預約時間：更新 pending 並回完整確認摘要。
+async function replyPendingReservationTime(event, rideConfirmation, reservation, vehicleSignal) {
+  const parsed = rideConfirmation.parsed || {};
+  const checked = checkReservationTime(reservation);
+  if (checked.error) {
+    return reply(event.replyToken,
+      `⚠️ ${checked.error}\n` +
+      `${formatCustomerRideSummary(parsed)}\n` +
+      "要叫車請輸入\"1\"，不要叫車請輸入\"2\"");
+  }
+  let requirement = parsed.vehicleRequirement;
+  if (vehicleSignal) requirement = mergeVehicleRequirement(requirement, vehicleSignal);
+  const surcharge = computeVehicleSurcharge(requirement);
+  rideConfirmation.parsed = {
+    ...parsed,
+    rideTime: checked.rideTime,
+    scheduledAt: checked.scheduledAt,
+    isReservation: checked.isReservation,
+    vehicleRequirement: requirement,
+    passengers: requirement?.passengers ?? parsed.passengers,
+    rideDetails: mergeRideDetailsWithVehicle(parsed.rideDetails, requirement, surcharge)
+  };
+  return reply(event.replyToken,
+    `已記下預約時間：${checked.rideTime}。\n` +
+    `${formatCustomerRideSummary(rideConfirmation.parsed)}\n` +
+    "提醒：預約不保證有車，我們會提早媒合，派車後通知您。\n" +
+    "確認請輸入\"1\"，取消請輸入\"2\"");
+}
+
+// 報價卡待確認時給預約時間：更新同一張單的時間欄位並重發報價卡。
+async function replyQuoteReservationTime(event, reservation) {
+  const checked = checkReservationTime(reservation);
+  if (checked.error) return reply(event.replyToken, `⚠️ ${checked.error}`);
+  const pending = getPendingQuoteOrder(event);
+  const order = pending ? await getOrder(pending.orderId) : null;
+  if (!pending || !order || order.status !== "awaiting_customer") {
+    clearPendingQuoteOrder(event);
+    rememberPendingRideTime(event, checked);
+    rememberFareQuoteIntent(event);
+    return reply(event.replyToken,
+      `已記下預約時間：${checked.rideTime}。\n請提供上下車地點，我幫您試算車資。`);
+  }
+  const updatedOrder = await updateOrder(order.id, {
+    ride_time: checked.rideTime,
+    is_reservation: checked.isReservation,
+    scheduled_at: checked.scheduledAt
+  });
+  pending.createdAt = Date.now();
+  const requirement = pending.requirement;
+  const surcharge = computeVehicleSurcharge(requirement);
+  return replyMessages(event.replyToken, [
+    { type: "text", text:
+      `已記下預約時間：${checked.rideTime}。\n` +
+      "提醒：預約不保證有車，我們會提早媒合，派車後通知您。\n" +
+      "確認沒問題請按下方「確認叫車」。" },
+    quoteFlex({
+      ...updatedOrder,
+      vehicle_label: vehicleRequirementLabel(requirement) || null,
+      vehicle_surcharge: surcharge.total
+    })
+  ], { event, orderId: order.id });
 }
 
 // 報價卡待確認訂單追蹤：客人按確認前問車型時更新同一張單，不重複建單/疊加。
@@ -3407,5 +3615,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.4.8 listening on ${port}`);
+  console.log(`OTZ V5.4.9 listening on ${port}`);
 });

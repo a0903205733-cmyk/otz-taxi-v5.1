@@ -11,6 +11,8 @@ import {
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
 } from "../src/vehicle-surcharge.js";
 
+import { parseReservationText, formatTaipeiScheduleLabel } from "../src/parser.js";
+
 const source = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 
 function loadFunction(context, name) {
@@ -36,6 +38,13 @@ function baseContext(extra = {}) {
     vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle,
     getRoute: async () => { throw new Error("name revalidation should not run"); },
     getRouteBetweenLocations: async () => ({ distanceKm: 30, durationMin: 40 }),
+    parseReservationText, formatTaipeiScheduleLabel,
+    checkReservationTime: reservation => reservation?.scheduledAt
+      ? { scheduledAt: reservation.scheduledAt, rideTime: formatTaipeiScheduleLabel(reservation.scheduledAt), isReservation: true }
+      : { error: "請問要預約什麼時間？" },
+    rememberPendingRideTime() {}, getPendingRideTime: () => null, clearPendingRideTime() {},
+    attachRideTime: (_event, parsed) => ({ ...parsed, scheduledAt: parsed?.scheduledAt || null, rideTimeError: null }),
+    replyPendingReservationTime: async () => {}, replyQuoteReservationTime: async () => {},
     listSettings: async () => ({}),
     reply: async (_token, text, options) => replies.push({ text, options }),
     ...extra
