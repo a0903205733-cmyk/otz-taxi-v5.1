@@ -82,11 +82,11 @@ subscribeToFleetChanges(event => {
   for (const client of realtimeClients) client.write(message);
 });
 
-app.get("/", (_req, res) => res.send("OTZ V5.4.6 is running"));
+app.get("/", (_req, res) => res.send("OTZ V5.4.7 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.4.6",
+    version: "5.4.7",
     line: Boolean(getLineChannelSecrets().length && process.env.LINE_CHANNEL_ACCESS_TOKEN),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
@@ -504,7 +504,10 @@ async function handleText(event) {
         `${formatCustomerRideSummary(parsed)}\n` +
         "是否要叫車？\n" +
         "要叫車請輸入\"1\"\n" +
-        "不要叫車請輸入\"2\""
+        "不要叫車請輸入\"2\"",
+      parsed.estimateDiagnostics
+        ? { event, meta: { diagnostics: parsed.estimateDiagnostics } }
+        : { event }
     );
   }
 
@@ -944,7 +947,10 @@ async function handleMapsPickupDestination(event, incomingText) {
       `${formatCustomerRideSummary(confirmedParsed)}\n` +
       "是否要叫車？\n" +
       "要叫車請輸入\"1\"\n" +
-      "不要叫車請輸入\"2\""
+      "不要叫車請輸入\"2\"",
+    confirmedParsed.estimateDiagnostics
+      ? { event, meta: { diagnostics: confirmedParsed.estimateDiagnostics } }
+      : { event }
   );
 }
 
@@ -2996,7 +3002,9 @@ function formatCustomerRideSummary(values) {
   const hasFare = Number.isFinite(values.estimatedFare) && values.estimatedFare > 0;
   const fareLine = hasFare
     ? `預估車資：約 ${values.estimatedFare + surcharge.total} 元`
-    : "車資依里程試算，確認後提供";
+    : values.destination
+      ? "系統試算中，確認叫車後司機出發前提供金額"
+      : "車資待提供下車地點後試算";
   const surchargeLines = hasFare && surcharge.total > 0
     ? [`基本車資：約 ${values.estimatedFare} 元`,
        ...formatSurchargeLines(values.vehicleRequirement, surcharge)]
@@ -3016,29 +3024,49 @@ function isPriceQuestion(text) {
   return /(?:多少錢|幾多錢|幾錢|車資|費用|價格|價錢|收費|要多少|多少元)/u.test(input);
 }
 
-// 用既有路線/計費邏輯估價；算不出來回 null，呼叫端改用不含參數的說明文字。
+// 直接報價：上下車都確認就必須給預估車資。已有驗證座標（含 Maps 連結
+// 上車）時直接以座標算路線，不以名稱/長地址二次驗證（那正是連結上車
+// 估價失敗、退回無數字文案的根源）。失敗自動重試一次；真的失敗才回
+// estimateDiagnostics 供記錄，呼叫端才允許無數字文案。
 async function estimateRideFare(parsed, settings) {
   if (!parsed?.pickup || !parsed?.destination) return null;
-  try {
-    const route = await getRoute(
-      parsed.pickup,
-      parsed.destination,
-      process.env.GOOGLE_MAPS_API_KEY,
-      settings
-    );
-    const toll = Number(settings?.default_toll ?? process.env.DEFAULT_TOLL ?? 0);
-    const fare = isDonggangTownTrip(parsed.pickup, parsed.destination, route) && isDonggangNightFareTime()
-      ? calculateDonggangTownFare()
-      : calculateFare(route.distanceKm, route.durationMin, toll, settings);
-    return {
-      estimatedFare: fare.estimatedFare,
-      distanceKm: Number(route.distanceKm.toFixed(2)),
-      durationMin: Number(route.durationMin.toFixed(2))
-    };
-  } catch (error) {
-    console.error("Estimate ride fare failed:", error?.message || error);
-    return null;
+  const pickupLocation = parsed.verifiedLocations?.pickup?.location;
+  const destinationLocation = parsed.verifiedLocations?.destination?.location;
+  let lastError = null;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      const route = pickupLocation && destinationLocation
+        ? await getRouteBetweenLocations(
+          pickupLocation, destinationLocation,
+          process.env.GOOGLE_MAPS_API_KEY, settings,
+          { originAddress: parsed.verifiedLocations.pickup.formattedAddress,
+            destinationAddress: parsed.verifiedLocations.destination.formattedAddress })
+        : await getRoute(
+          parsed.pickup, parsed.destination,
+          process.env.GOOGLE_MAPS_API_KEY, settings);
+      const toll = Number(settings?.default_toll ?? process.env.DEFAULT_TOLL ?? 0);
+      const fare = isDonggangTownTrip(parsed.pickup, parsed.destination, route) && isDonggangNightFareTime()
+        ? calculateDonggangTownFare()
+        : calculateFare(route.distanceKm, route.durationMin, toll, settings);
+      return {
+        estimatedFare: fare.estimatedFare,
+        distanceKm: Number(route.distanceKm.toFixed(2)),
+        durationMin: Number(route.durationMin.toFixed(2))
+      };
+    } catch (error) {
+      lastError = error;
+      console.error(`Estimate ride fare failed (attempt ${attempt}):`, error?.message || error);
+    }
   }
+  return {
+    estimateDiagnostics: {
+      reason: "fare_estimate_failed",
+      attempts: 2,
+      used_coordinates: Boolean(pickupLocation && destinationLocation),
+      error_code: lastError?.code || null,
+      ...(lastError?.diagnostics || {})
+    }
+  };
 }
 
 async function replyPendingPriceQuestion(event, rideConfirmation) {
@@ -3047,9 +3075,11 @@ async function replyPendingPriceQuestion(event, rideConfirmation) {
   if (estimatedFare === null && parsed.destination) {
     const settings = await listSettings();
     const estimate = await estimateRideFare(parsed, settings);
-    if (estimate) {
+    if (estimate?.estimatedFare) {
       estimatedFare = estimate.estimatedFare;
       rideConfirmation.parsed = { ...parsed, ...estimate };
+    } else if (estimate?.estimateDiagnostics) {
+      rideConfirmation.parsed = { ...parsed, estimateDiagnostics: estimate.estimateDiagnostics };
     }
   }
   const surcharge = computeVehicleSurcharge(parsed.vehicleRequirement);
@@ -3058,13 +3088,16 @@ async function replyPendingPriceQuestion(event, rideConfirmation) {
       (surcharge.total > 0
         ? `\n基本車資：約 ${estimatedFare} 元\n${formatSurchargeLines(parsed.vehicleRequirement, surcharge).join("\n")}`
         : "")
-    : "車資以起步價加里程計費，確認叫車後會提供試算金額。";
+    : "系統試算中，確認叫車後司機出發前提供金額。";
   return reply(
     event.replyToken,
     `${fareText}\n` +
       `上車地點:${parsed.pickup || ""}\n` +
       `下車地點:${parsed.destination || "尚未提供"}\n` +
-      "要叫車請輸入\"1\"，不要叫車請輸入\"2\""
+      "要叫車請輸入\"1\"，不要叫車請輸入\"2\"",
+    estimatedFare === null && rideConfirmation.parsed.estimateDiagnostics
+      ? { event, meta: { diagnostics: rideConfirmation.parsed.estimateDiagnostics } }
+      : { event }
   );
 }
 
@@ -3141,12 +3174,14 @@ async function replyPendingVehicleChange(event, rideConfirmation, signal) {
   if (estimatedFare === null && parsed.destination) {
     const settings = await listSettings();
     const estimate = await estimateRideFare(parsed, settings);
-    if (estimate) estimatedFare = estimate.estimatedFare;
+    if (estimate?.estimatedFare) estimatedFare = estimate.estimatedFare;
+    else if (estimate?.estimateDiagnostics) parsed.estimateDiagnostics = estimate.estimateDiagnostics;
   }
   const surcharge = computeVehicleSurcharge(requirement);
   rideConfirmation.parsed = {
     ...parsed,
     ...(estimatedFare !== null ? { estimatedFare } : {}),
+    ...(parsed.estimateDiagnostics ? { estimateDiagnostics: parsed.estimateDiagnostics } : {}),
     vehicleRequirement: requirement,
     passengers: requirement.passengers ?? parsed.passengers,
     rideDetails: mergeRideDetailsWithVehicle(parsed.rideDetails, requirement, surcharge)
@@ -3157,14 +3192,17 @@ async function replyPendingVehicleChange(event, rideConfirmation, signal) {
        ...formatSurchargeLines(requirement, surcharge),
        `更新後預估總價：約 ${estimatedFare + surcharge.total} 元（實際以跳表為主）`]
     : [...formatSurchargeLines(requirement, surcharge),
-       "車資依里程試算，確認叫車後會提供含加價的試算金額。"];
+       "系統試算中，確認叫車後司機出發前提供含加價的金額。"];
   return reply(
     event.replyToken,
     `${label ? `已記下車型需求：${label}。` : "已改回一般車型，不收車型加價。"}\n` +
       `${fareLines.join("\n")}\n` +
       `上車地點:${parsed.pickup || ""}\n` +
       `下車地點:${parsed.destination || "尚未提供"}\n` +
-      "要叫車請輸入\"1\"，不要叫車請輸入\"2\""
+      "要叫車請輸入\"1\"，不要叫車請輸入\"2\"",
+    estimatedFare === null && rideConfirmation.parsed.estimateDiagnostics
+      ? { event, meta: { diagnostics: rideConfirmation.parsed.estimateDiagnostics } }
+      : { event }
   );
 }
 
@@ -3369,5 +3407,5 @@ function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ V5.4.6 listening on ${port}`);
+  console.log(`OTZ V5.4.7 listening on ${port}`);
 });

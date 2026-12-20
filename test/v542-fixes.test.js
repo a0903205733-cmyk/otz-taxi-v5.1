@@ -63,7 +63,7 @@ test("customer ride summary shows estimated fare, never fare parameters", () => 
   const withoutFare = context.formatCustomerRideSummary({
     pickup: "東港鎮海宮", destination: "潮州火車站", estimatedFare: null
   });
-  assert.ok(withoutFare.includes("車資依里程試算，確認後提供"));
+  assert.ok(withoutFare.includes("系統試算中，確認叫車後司機出發前提供金額"));
   assert.ok(!withoutFare.includes("60/20/2"));
 });
 
@@ -87,10 +87,10 @@ test("estimateRideFare uses existing fare logic and fails soft", async () => {
   assert.equal(await context.estimateRideFare({ pickup: "東港鎮海宮" }, {}), null);
 
   const failing = baseContext({ getRoute: async () => { throw new Error("maps down"); } });
-  assert.equal(
-    await failing.context.estimateRideFare({ pickup: "甲地", destination: "乙地" }, {}),
-    null
-  );
+  const failed = await failing.context.estimateRideFare({ pickup: "甲地", destination: "乙地" }, {});
+  assert.equal(failed.estimatedFare, undefined);
+  assert.equal(failed.estimateDiagnostics.reason, "fare_estimate_failed");
+  assert.equal(failed.estimateDiagnostics.attempts, 2);
 });
 
 test("ride form prompt starts with the clean learned greeting, no nickname glue", async () => {
@@ -136,7 +136,7 @@ test("price question during pending confirmation answers fare and keeps state", 
   assert.ok(Date.now() - pending.createdAt < 5_000); // 效期延長
 });
 
-test("pending price question without estimate describes formula without parameters", async () => {
+test("pending price question with failed estimate uses calculating wording with diagnostics", async () => {
   const pending = {
     parsed: { pickup: "東港鎮海宮", destination: "潮州火車站" },
     createdAt: Date.now()
@@ -146,7 +146,8 @@ test("pending price question without estimate describes formula without paramete
   });
   await context.replyPendingPriceQuestion(event("多少錢"), pending);
   assert.equal(replies.length, 1);
-  assert.ok(replies[0].text.includes("起步價加里程計費"));
+  assert.ok(replies[0].text.includes("系統試算中，確認叫車後司機出發前提供金額"));
+  assert.equal(replies[0].options.meta.diagnostics.reason, "fare_estimate_failed");
   assert.ok(!replies[0].text.includes("60/20/2"));
 });
 
