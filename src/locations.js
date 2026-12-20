@@ -39,30 +39,30 @@ const LANDMARK_ALIASES = [
   {
     name: "慈惠醫護管理專科學校", city: "屏東縣", district: "南州鄉", types: ["university", "school", "educational_institution"],
     streetAddress: "三民路367號",
-    names: ["慈惠", "慈惠醫專", "慈惠醫護管理專科學校"]
+    names: ["慈惠", "慈惠醫專", "慈惠醫護管理專科學校", "慈惠醫護專科學校"]
   },
   {
     name: "新左營車站", city: "高雄市", district: "左營區", types: ["train_station", "transportation_service"],
     streetAddress: "站前北路1號", resultNames: ["新左營"],
-    names: ["新左營火車站", "新左營車站", "新左營站", "台鐵新左營站", "台鐵新左營車站"]
+    names: ["新左營", "新左營火車站", "新左營車站", "新左營站", "台鐵新左營站", "台鐵新左營車站"]
   },
   {
     name: "國立東港高級海事水產職業學校", city: "屏東縣", district: "東港鎮", types: ["secondary_school", "school", "educational_institution"],
     streetAddress: "豐漁街66號",
-    names: ["東港海事", "東港海事水產", "國立東港海事水產職業學校", "國立東港高級海事水產職業學校"]
+    names: ["東港海事", "東港海事學校", "東港海事水產", "國立東港海事", "國立東港海事水產職業學校", "國立東港高級海事水產職業學校"]
   },
   {
     name: "高鐵左營站", city: "高雄市", district: "左營區", types: ["train_station", "transit_station"],
     resultNames: ["左營"], streetAddress: "高鐵路105號",
-    names: ["高鐵", "左營高鐵", "左營高鐵站", "高鐵左營", "高鐵左營站", "台灣高鐵左營站", "台灣高鐵左營車站"]
+    names: ["高鐵", "左營高鐵", "左營高鐵站", "左營高鐵車站", "高鐵左營", "高鐵左營站", "高鐵左營車站", "台灣高鐵左營站", "台灣高鐵左營車站"]
   },
   {
     name: "高雄國際機場", city: "高雄市", district: "小港區", types: ["international_airport", "airport"],
-    names: ["小港機場", "高雄機場", "高雄小港機場", "小港國際機場", "高雄國際機場"]
+    names: ["小港機場", "高雄機場", "高雄小港機場", "小港國際機場", "高雄國際機場", "高雄國際小港機場"]
   },
   {
     name: "東琉線船運服務中心", city: "屏東縣", district: "東港鎮", types: ["ferry_terminal"],
-    names: ["東港碼頭", "東港渡船碼頭", "東琉線搭船處", "東琉線碼頭", "東琉線船運服務中心"]
+    names: ["東港碼頭", "東港渡船碼頭", "東港渡輪碼頭", "東琉線搭船處", "東琉線碼頭", "東琉線船運服務中心"]
   },
   ...[["枋寮", "枋寮鄉"], ["林邊", "林邊鄉"], ["屏東", "屏東市"], ["潮州", "潮州鎮"]].map(([name, district]) => ({
     name: `${name}車站`, city: "屏東縣", district, types: ["train_station", "transit_station"],
@@ -330,10 +330,24 @@ function placeNameScore(query, place) {
   return score;
 }
 
+// 客人常用寫法多半是「鄉鎮去尾字＋地標名」（東港鎮海宮＝東港＋鎮海宮、
+// 南州慈惠醫專），或再加上縣市。系統性產生前綴變體，不要逐一補字串；
+// resultNames 是 Google 回傳名稱，不當客人輸入別名（例：裸「左營」不強制
+// 對應高鐵站）。裸鄉鎮 locality（name 為空）維持原 names，避免「東港東港」
+// 之類無意義變體搶先比對。
+function aliasInputNames(alias) {
+  const bases = [...new Set([alias.name, ...alias.names].filter(Boolean))];
+  if (!alias.name) return bases;
+  const districtShort = alias.district.replace(/[區鄉鎮市]$/u, "");
+  const prefixes = ["", alias.city, alias.district, districtShort,
+    alias.city + alias.district, alias.city + districtShort];
+  return [...new Set(prefixes.flatMap(prefix => bases.map(name => prefix + name)))];
+}
+
 function landmarkAlias(query) {
   const text = normalize(query);
-  return LANDMARK_ALIASES.find(alias => ["", alias.city, alias.district, alias.city + alias.district]
-    .some(prefix => alias.names.some(name => normalize(prefix + name) === text)));
+  return LANDMARK_ALIASES.find(alias =>
+    aliasInputNames(alias).some(name => normalize(name) === text));
 }
 
 function landmarkAliasScore(alias, place) {
@@ -341,7 +355,7 @@ function landmarkAliasScore(alias, place) {
   const address = normalize(place.formattedAddress);
   if (typeIndex < 0 || !address.includes(normalize(alias.city)) || !address.includes(normalize(alias.district)) ||
       (alias.streetAddress && !address.includes(normalize(alias.streetAddress))) ||
-      ![...alias.names, ...(alias.resultNames || [])].some(name => normalize(name) === normalize(place.displayName?.text))) return 0;
+      ![...aliasInputNames(alias), ...(alias.resultNames || [])].some(name => normalize(name) === normalize(place.displayName?.text))) return 0;
   // Prefer a railway station over a generic transit entry for the same name.
   return 1 - typeIndex * 0.05;
 }

@@ -347,7 +347,8 @@ test("landmark uses Places Text Search with complete field mask", async t => {
   assert.equal(result.kind, "place");
   assert.equal(result.placeId, "temple");
   assert.equal(calls.length, 1);
-  assert.equal(JSON.parse(calls[0].body).textQuery, TEMPLE);
+  // TEMPLE（東港鎮海宮）自 v5.4.3 起命中鎮海宮別名，查詢用正規化地標名
+  assert.equal(JSON.parse(calls[0].body).textQuery, "屏東縣東港鎮鎮海宮");
   for (const field of ["places.id", "places.formattedAddress", "places.location", "places.displayName", "places.types", "nextPageToken"]) {
     assert.ok(calls[0].headers["X-Goog-FieldMask"].includes(field));
   }
