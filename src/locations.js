@@ -242,7 +242,7 @@ export function extractLocationCandidate(value) {
   if (/(?:是否|怎麼|為什麼|多少|沒有|不是|找不到|到了|到家|到站|還沒|稍等|請稍|請問|聊天|叫車|試算|車資|今天|明天|等一下|不需要)/u.test(query)) return null;
   if (!/^[\p{L}\p{N}\s()（）·・'&.\-之]+$/u.test(query)) return null;
   const house = /\d+(?:[-之]\d+)?號(?:之\d+)?/u.test(normalize(query));
-  const road = /(?:路|街|大道)(?:[一二三四五六七八九十\d]+段)?(?:\d+巷)?(?:\d+弄)?$/u.test(normalize(query));
+  const road = /(?:路|街|大道)(?:(?<![一二兩三四五六七八九十\d])[一二兩三四五六七八九十\d]{1,4}(?![一二兩三四五六七八九十\d])段)?(?:(?<!\d)\d{1,6}(?!\d)巷)?(?:(?<!\d)\d{1,6}(?!\d)弄)?$/u.test(normalize(query));
   return { query, kind: house || road ? "address" : "place" };
 }
 
@@ -388,7 +388,7 @@ function matchesAddress(query, result) {
     }
     if (component.types?.includes("subpremise")) {
       const unit = name.replace(/(?:樓|室)$/u, "");
-      return [...source.matchAll(/(?:^|[^\d])(\d+)(?:樓|室)/gu)].some(match => match[1] === unit);
+      return [...source.matchAll(/(?:^|[^\d])(\d{1,6})(?!\d)(?:樓|室)/gu)].some(match => match[1] === unit);
     }
     return source.includes(name);
   }))) return false;

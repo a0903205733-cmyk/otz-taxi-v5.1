@@ -23,14 +23,14 @@ import {
   fleetChannelStatus, fleetFareSettings, fleetSurchargeAmounts,
   fleetCustomerLineId, fleetScopedKey, applyFleetBrand,
   fleetCancellationPolicyText, fleetWaitingPolicyText, fleetReservationCancelReminder,
-  fleetDispatchSettings
+  fleetDispatchSettings, orderFleet
 } from "./fleets.js";
 import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
 } from "./vehicle-surcharge.js";
 import {
-  createOrder, listOrders, getOrder, updateOrder, claimOrder,
+  createOrder, listOrders, getOrder, updateOrder, updateOrderIfStatus, updateOrderIfUnpaid, updateOrderFareIfUnpaid, claimOrder,
   listDrivers, createDriver, updateDriver,
   getDriverByUsername, getDriverById,
   listVehicles, getVehicleById, createVehicle, updateVehicle,
@@ -46,6 +46,21 @@ dotenv.config();
 
 const app = express();
 const port = Number(process.env.PORT || 8080);
+// Railway 反向代理後取真實 client IP（rate limit 用）；只信任一層代理。
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
+// 安全標頭：防點擊劫持/MIME sniffing，Referrer 不外洩 URL，
+// API 回應不進快取（訂單/司機資料敏感）。
+app.use((req, res, next) => {
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "frame-ancestors 'none'"
+  });
+  if (req.path.startsWith("/api/")) res.set("Cache-Control", "no-store");
+  next();
+});
 
 // 三車隊多租戶（v5.5.0）：每車隊各自 LINE channel client，
 // 派單群組共用、由 OTZ 主帳號推送（司機池共用）。
@@ -89,7 +104,34 @@ function fleetSurcharge(requirement, fareSettings) {
 }
 let dispatchTokenCursor = 0;
 
-const realtimeClients = new Set();
+const realtimeClients = new Map(); // res -> { isAdmin }
+const sseTickets = new Map(); // ticket -> { isAdmin, driverId, expiresAt }
+const seenLineWebhookEvents = new Map(); // fleet:eventId -> seenAt
+const lineEventQueues = new Map(); // fleet:source -> Promise（同源事件序列化）
+// 第9輪：settings 讀-改-寫（靜音名單等）序列化，避免兩位客人同時
+// 轉真人時互相覆寫、其中一位的靜音遺失（單 instance 內有效）。
+let settingsWriteQueue = Promise.resolve();
+function withSettingsWriteLock(task) {
+  const run = settingsWriteQueue.catch(() => {}).then(task);
+  settingsWriteQueue = run.catch(() => {});
+  return run;
+}
+// 第9輪：LINE SDK 推播/回覆加 10 秒 timeout，LINE 端掛住時不無限
+// 卡死同源佇列；逾時視為推播失敗走既有降級（告知未確認送達）。
+function withLineTimeout(promise, ms = 10000) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error("LINE API timeout");
+        error.code = "LINE_TIMEOUT";
+        reject(error);
+      }, ms);
+    })
+  ]).finally(() => clearTimeout(timer));
+}
+const authFailureWindows = new Map(); // key -> [timestamps]
 const pickupEtaCache = new Map();
 const humanHandoffTimers = new Map();
 // 主題式靜音（v5.4.12）：真人接手期間叫車/FAQ 照常處理，只有需真人主題
@@ -147,6 +189,89 @@ function stripPasswordHash(value) {
   return value;
 }
 
+// 第6輪：登入/註冊/後台 token 失敗限流（記憶體滑動窗，單 instance 有效）。
+// 只計失敗：正常後台 refresh 不受影響；成功登入清窗。
+function authRateLimited(key, maxFailures, windowMs) {
+  const now = Date.now();
+  const hits = (authFailureWindows.get(key) || []).filter(t => now - t < windowMs);
+  if (hits.length) authFailureWindows.set(key, hits);
+  else authFailureWindows.delete(key);
+  return hits.length >= maxFailures;
+}
+function recordAuthFailure(key) {
+  const hits = authFailureWindows.get(key) || [];
+  hits.push(Date.now());
+  authFailureWindows.set(key, hits.slice(-100));
+  if (authFailureWindows.size > 5000) {
+    for (const [k, v] of authFailureWindows) {
+      if (!v.length || Date.now() - v[v.length - 1] > 60 * 60 * 1000) {
+        authFailureWindows.delete(k);
+      }
+    }
+  }
+}
+function clearAuthFailures(key) {
+  authFailureWindows.delete(key);
+}
+function clientIpKey(req, scope, extra = "") {
+  return `${scope}:${req?.ip || req?.socket?.remoteAddress || "unknown"}:${extra}`;
+}
+
+// 第5輪：LINE webhook 重送去重。同一 webhookEventId 只處理一次，
+// 避免 Intake（豁免 5 分鐘防護）/測試派單因重送重複建單。
+// 無 event id 的舊格式不去重（不誤擋）。
+function isDuplicateLineWebhookEvent(event, fleet) {
+  const eventId = String(event?.webhookEventId || "").trim();
+  if (!eventId || typeof seenLineWebhookEvents === "undefined") return false;
+  const now = Date.now();
+  for (const [key, seenAt] of seenLineWebhookEvents) {
+    if (now - seenAt > 60 * 60 * 1000) seenLineWebhookEvents.delete(key);
+    else break;
+  }
+  const key = `${fleet || "otz"}:${eventId}`;
+  if (seenLineWebhookEvents.has(key)) return true;
+  seenLineWebhookEvents.set(key, now);
+  if (seenLineWebhookEvents.size > 5000) {
+    seenLineWebhookEvents.delete(seenLineWebhookEvents.keys().next().value);
+  }
+  return false;
+}
+
+// 第6輪：SSE 一次性短效 ticket，取代 adminToken/driverToken 放 query
+// （query 會進 proxy log/瀏覽器歷史，driver JWT 長達 7 天）。
+function issueSseTicket(identity) {
+  const now = Date.now();
+  for (const [ticket, entry] of sseTickets) {
+    if (entry.expiresAt <= now) sseTickets.delete(ticket);
+  }
+  const ticket = crypto.randomBytes(32).toString("hex");
+  sseTickets.set(ticket, { ...identity, expiresAt: now + 60 * 1000 });
+  return ticket;
+}
+function consumeSseTicket(ticket) {
+  const entry = sseTickets.get(String(ticket || ""));
+  if (!entry) return null;
+  sseTickets.delete(String(ticket || ""));
+  return entry.expiresAt > Date.now() ? entry : null;
+}
+
+// 路徑 id 嚴格驗證：只接受正整數（拒 NaN/小數/科學記號/注入字串）。
+function parsePositiveId(value) {
+  const text = String(value ?? "").trim();
+  if (!/^\d{1,15}$/u.test(text)) return null;
+  const id = Number(text);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+// 司機端訂單去敏感欄位：pending 未接單司機不看客人電話/LINE id；
+// 已接單本人保留電話（聯絡客人用），LINE id 一律不給司機端。
+function stripOrderForDriver(order, driverId) {
+  if (!order || typeof order !== "object") return order;
+  const { customer_line_id: _lineId, customer_phone, ...rest } = order;
+  const own = Number(order.assigned_driver_id) === Number(driverId);
+  return own && customer_phone ? { ...rest, customer_phone } : rest;
+}
+
 function envIdSet(name) {
   return new Set(String(process.env[name] || "")
     .split(/[,\r\n]+/u).map(value => value.trim()).filter(Boolean));
@@ -158,8 +283,11 @@ function isOrderOwnedByEvent(order, event) {
   const userId = String(event?.source?.userId || "").trim();
   if (!order || !userId) return false;
   const fleet = typeof currentFleet === "function" ? currentFleet(event) : "otz";
-  if (order.fleet && typeof normalizeFleet === "function" &&
-      normalizeFleet(order.fleet) !== fleet) return false;
+  // fleet 欄位缺失時讀 ride_details 來源標記；皆無視為 OTZ 舊單，
+  // NTR/SYD 事件不得確認/取消 OTZ 舊單（反之亦然）。
+  const ownedFleet = typeof orderFleet === "function" ? orderFleet(order)
+    : (typeof normalizeFleet === "function" ? normalizeFleet(order.fleet) : "otz");
+  if (ownedFleet !== fleet) return false;
   const stored = String(order.customer_line_id || "").trim();
   if (!stored) return false;
   const accepted = new Set([
@@ -178,7 +306,8 @@ function isCustomerCancelIntent(text) {
   if (/不要取消|別取消|不用取消|先不要取消/u.test(input)) return false;
   if (/取消費|取消政策|怎麼取消|如何取消|可以取消嗎|取消要收/u.test(input) &&
       !/我要取消|幫我取消/u.test(input)) return false;
-  return /(?:取消叫車|我要取消|取消訂單|取消這筆|取消行程|幫我取消|先不用了|不用車了)/u.test(input);
+  if (/^取消(?:了|喔|哦|謝謝(?:你|您)?)?[。!！~～\s]*$/u.test(input)) return true;
+  return /(?:取消叫車|我要取消|取消訂單|取消這筆|取消行程|取消預約|幫我取消|先不用了|不用車了|不要車了|不需要車了)/u.test(input);
 }
 
 // B5：黑名單檢查下沉共用（建單/postback 確認）。僅私訊客人；
@@ -206,10 +335,12 @@ async function isBlacklistedLineCustomer(event) {
 function normalizeHumanOnlyEntry(entry) {
   if (!entry) return null;
   if (typeof entry === "object") {
+    const rawId = String(entry.line_user_id || entry.userId || entry.id || "").trim();
+    // fleet 未給但 ID 帶車隊前綴時以其前綴為準，不可誤記成 OTZ 名單。
+    const prefix = rawId.match(/^(otz|ntr|syd)[:：]/iu)?.[1]?.toLowerCase();
     const fleet = typeof normalizeFleet === "function"
-      ? normalizeFleet(entry.fleet) : "otz";
-    const userId = String(entry.line_user_id || entry.userId || entry.id || "").trim()
-      .replace(/^(?:otz|ntr|syd)[:：]/iu, "");
+      ? normalizeFleet(entry.fleet || prefix) : (entry.fleet || prefix || "otz");
+    const userId = rawId.replace(/^(?:otz|ntr|syd)[:：]/iu, "");
     return userId ? `${fleet}:${userId}` : null;
   }
   const text = String(entry).trim();
@@ -279,15 +410,22 @@ async function isManualChatLineCustomer(event) {
 const BLACKLIST_REPLY = "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。";
 
 subscribeToFleetChanges(event => {
-  const message = `data: ${JSON.stringify(stripPasswordHash(event))}\n\n`;
-  for (const client of realtimeClients) client.write(message);
+  // 第6輪權限邊界：完整 payload（含客人電話/LINE id、司機定位）只給後台；
+  // 司機端只收「有變更」ping 觸發 refresh，不廣播全表資料。
+  const adminMessage = `data: ${JSON.stringify(stripPasswordHash(event))}\n\n`;
+  const driverMessage = `data: ${JSON.stringify({
+    table: event?.table || "changed", eventType: event?.eventType || "UPDATE"
+  })}\n\n`;
+  for (const [client, identity] of realtimeClients) {
+    client.write(identity?.isAdmin ? adminMessage : driverMessage);
+  }
 });
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.2 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.3 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.6.2",
+    version: "5.6.3",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -378,14 +516,23 @@ function lineWebhookHandler(fleet) {
       console.error("LINE webhook JSON parse failed:", error);
       return res.status(400).end();
     }
+    // 畸形 body（null/字串/數字/陣列）或 events 非陣列：400 不進處理，
+    // 不可讓 body.events 取值丟例外使請求無回應、LINE 反覆重送。
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        (body.events !== undefined && !Array.isArray(body.events))) {
+      return res.status(400).end();
+    }
     // LINE 後台 Verify 送簽章正確的空 events：直接回 200。
-    if (!Array.isArray(body.events) || body.events.length === 0) {
+    // events 內非物件項目（null/字串/數字）直接濾除，不擋同批正常事件。
+    const events = (body.events || []).filter(event =>
+      event && typeof event === "object" && !Array.isArray(event));
+    if (events.length === 0) {
       return res.status(200).end();
     }
-    rememberLineWebhookEvents(body.events, body.destination, fleet);
+    rememberLineWebhookEvents(events, body.destination, fleet);
     res.status(200).end();
     try {
-      const results = await Promise.allSettled((body.events || []).map(event =>
+      const results = await Promise.allSettled(events.map(event =>
         handleLineEvent({ ...event, destination: body.destination }, fleet)));
       for (const result of results) {
         if (result.status === "rejected") {
@@ -402,10 +549,10 @@ function lineWebhookHandler(fleet) {
     }
   };
 }
-app.post("/webhook", express.raw({ type: "*/*" }), lineWebhookHandler("otz"));
-app.post("/webhook/otz", express.raw({ type: "*/*" }), lineWebhookHandler("otz"));
-app.post("/webhook/ntr", express.raw({ type: "*/*" }), lineWebhookHandler("ntr"));
-app.post("/webhook/syd", express.raw({ type: "*/*" }), lineWebhookHandler("syd"));
+app.post("/webhook", express.raw({ type: "*/*", limit: "1mb" }), lineWebhookHandler("otz"));
+app.post("/webhook/otz", express.raw({ type: "*/*", limit: "1mb" }), lineWebhookHandler("otz"));
+app.post("/webhook/ntr", express.raw({ type: "*/*", limit: "1mb" }), lineWebhookHandler("ntr"));
+app.post("/webhook/syd", express.raw({ type: "*/*", limit: "1mb" }), lineWebhookHandler("syd"));
 
 function rememberLineWebhookEvents(events, destination, fleet = "otz") {
   for (const event of events) {
@@ -471,11 +618,43 @@ function isValidLineSignature(req, fleet = "otz") {
 
 async function handleLineEvent(event, fleet) {
   const fleetEvent = {
-    ...event,
+    ...(event && typeof event === "object" ? event : {}),
     fleet: typeof normalizeFleet === "function"
       ? normalizeFleet(fleet || event?.fleet) : "otz"
   };
-  return lineEventContext.run(fleetEvent, () => handleLineEventInner(fleetEvent));
+  const run = () => lineEventContext.run(fleetEvent, async () => {
+    try {
+      return await handleLineEventInner(fleetEvent);
+    } catch (error) {
+      // DB/Google/LINE 任一環節未預期失敗不可沉默：客人會以為已送達
+      // 而重複傳送造成重複建單。明確告知異常與勿重複叫車。
+      console.error("Line event handling failed:", error?.message || error);
+      if (fleetEvent.source?.type === "user" && fleetEvent.replyToken &&
+          typeof reply === "function") {
+        await reply(fleetEvent.replyToken,
+          "系統處理異常，請稍後再試。\n" +
+          "若剛才已叫車，請勿重複傳送，客服會確認訂單狀態；" +
+          "需要協助請輸入「聯絡客服」。").catch(() => {});
+      }
+      return undefined;
+    }
+  });
+  // 同一來源事件序列化：客人連續快速傳「路線」+「1」或同批多事件時，
+  // 依序處理避免 pending 尚未建立就先處理確認、或兩則同時建單；
+  // 不同客人/群組仍平行。無來源識別的畸形事件不排隊直接處理。
+  const source = fleetEvent.source || {};
+  const sourceId = source.type === "group" ? source.groupId
+    : source.type === "room" ? source.roomId : source.userId;
+  if (!sourceId || typeof lineEventQueues === "undefined") return run();
+  const queueKey = `${fleetEvent.fleet}:${source.type || "user"}:${sourceId}`;
+  const previous = lineEventQueues.get(queueKey) || Promise.resolve();
+  const current = previous.catch(() => {}).then(run);
+  lineEventQueues.set(queueKey, current);
+  try {
+    return await current;
+  } finally {
+    if (lineEventQueues.get(queueKey) === current) lineEventQueues.delete(queueKey);
+  }
 }
 
 async function handleLineEventInner(event) {
@@ -488,6 +667,11 @@ async function handleLineEventInner(event) {
     rememberLineWebhookEvent({ ok: false, type: "routing_skipped", reason: "different_bot_destination", source: event.source });
     return;
   }
+  if (typeof isDuplicateLineWebhookEvent === "function" &&
+      isDuplicateLineWebhookEvent(event, fleet)) {
+    console.log(`Duplicate LINE webhook event skipped (${fleet}).`);
+    return;
+  }
   const sourceKey = getLineSourceKey(event);
   logIncomingMessage(event);
 
@@ -497,7 +681,7 @@ async function handleLineEventInner(event) {
     return;
   }
 
-  if (event.type === "message" && event.message.type === "text") {
+  if (event.type === "message" && event.message?.type === "text") {
     const incomingText = String(event.message.text || "").trim();
 
     if (/^(?:查(?:詢)?群組\s*ID|查ID)$/iu.test(incomingText)) {
@@ -571,10 +755,10 @@ async function handleLineEventInner(event) {
       (typeof isManualChatLineCustomer === "function" && await isManualChatLineCustomer(event))) {
     // 主題式靜音：真人接手期間，明確叫車意圖與 FAQ 照常由機器人處理
     // （回覆尾註真人一併確認），只有需真人主題/閒聊靜音等真人。
-    if (event.type === "message" && event.message.type === "text") {
+    if (event.type === "message" && event.message?.type === "text") {
       return handleMutedText(event);
     }
-    if (event.type === "message" && event.message.type === "location") {
+    if (event.type === "message" && event.message?.type === "location") {
       // 靜音期間 LINE 定位歸類 ride（B3），照常設上車點並尾註真人確認。
       handoffNoteEvents.add(event);
       return handleLocationMessage(event);
@@ -587,9 +771,27 @@ async function handleLineEventInner(event) {
     return;
   }
 
-  if (event.type === "message" && event.message.type === "text") return handleText(event);
-  if (event.type === "message" && event.message.type === "location") return handleLocationMessage(event);
+  if (event.type === "message" && event.message?.type === "text") return handleText(event);
+  if (event.type === "message" && event.message?.type === "location") return handleLocationMessage(event);
   if (event.type === "postback") return handlePostback(event);
+  // 圖片/語音/影片/檔案：機器人無法判讀內容。無進行中流程時保持沉默
+  // （真人可在 OA 看到）；但客人正在待確認/等補地點/報價卡流程中傳
+  // 非文字訊息時不可沉默消失，回引導請改傳文字，pending 狀態保留。
+  // 貼圖視為禮貌/情緒訊息，一律不回、不動 pending。
+  if (event.type === "message" && event.source?.type === "user" && event.replyToken &&
+      ["image", "audio", "video", "file"].includes(event.message?.type)) {
+    const hasPending =
+      (typeof getPendingRideConfirmation === "function" && getPendingRideConfirmation(event)) ||
+      (typeof getPendingMapsPickup === "function" && getPendingMapsPickup(event)) ||
+      (typeof getPendingQuoteOrder === "function" && getPendingQuoteOrder(event)) ||
+      (typeof getPendingDispatchSearchPrompt === "function" && getPendingDispatchSearchPrompt(event)) ||
+      (typeof getPendingRideFormReply === "function" && getPendingRideFormReply(event));
+    if (hasPending) {
+      return reply(event.replyToken,
+        "收到您的訊息，不過我沒辦法判讀圖片/語音內容喔。\n" +
+        "請改用文字提供上下車地點；如果正在待確認叫車，輸入\"1\"確認、\"2\"取消。");
+    }
+  }
 }
 
 // B3：LINE location 訊息比照 Maps 連結設上車點：座標走 validateCoordinates
@@ -637,12 +839,18 @@ async function handleCustomerCancelIntent(event) {
       .filter(item => acceptedIds.has(String(item.customer_line_id || "").trim()) &&
         ["pending", "accepted", "awaiting_customer"].includes(item.status) &&
         !item.cancelled_at && !item.completed_at &&
-        (!item.fleet || typeof normalizeFleet !== "function" ||
-          normalizeFleet(item.fleet) === fleet))
+        (typeof orderFleet === "function" ? orderFleet(item) === fleet
+          : (!item.fleet || typeof normalizeFleet !== "function" ||
+             normalizeFleet(item.fleet) === fleet)))
       .sort((a, b) => (Date.parse(b.created_at || 0) || b.id) -
         (Date.parse(a.created_at || 0) || a.id))[0] || null;
   } catch (error) {
+    // 查單失敗（DB select 失敗）不可假裝「已通知真人」了事：
+    // 明確告知無法確認，請稍後再試或聯絡客服，不宣稱已取消。
     console.error("Customer cancel lookup failed:", error?.message || error);
+    return reply(event.replyToken,
+      "目前無法確認訂單狀態，取消尚未完成，請稍後再試；" +
+      "如需立即協助請輸入「聯絡客服」。");
   }
   if (!order) {
     if (typeof startHumanHandoff === "function") {
@@ -654,10 +862,24 @@ async function handleCustomerCancelIntent(event) {
   }
   const wasDispatched = ["pending", "accepted"].includes(order.status);
   const assignedDriverId = order.assigned_driver_id;
-  const updated = await updateOrder(order.id, {
-    status: "cancelled",
-    cancelled_at: new Date().toISOString()
-  });
+  // 條件更新防競態：查單後狀態已變（完成/已取消）不得覆寫。
+  let updated;
+  try {
+    updated = typeof updateOrderIfStatus === "function"
+      ? await updateOrderIfStatus(order.id, order.status, {
+          status: "cancelled", cancelled_at: new Date().toISOString() })
+      : await updateOrder(order.id, {
+          status: "cancelled", cancelled_at: new Date().toISOString() });
+  } catch (error) {
+    // DB update 失敗不可沉默、不可假裝已取消。
+    console.error("Customer cancel update failed:", error?.message || error);
+    return reply(event.replyToken,
+      `訂單 ${orderNo(order)} 取消尚未完成，請稍後再試；` +
+      "如需立即協助請輸入「聯絡客服」。");
+  }
+  if (!updated) {
+    return reply(event.replyToken, `訂單 ${orderNo(order)} 已處理，如需協助請聯絡客服。`);
+  }
   if (typeof clearDispatchSearchPromptForOrder === "function") {
     clearDispatchSearchPromptForOrder(order.id);
   }
@@ -704,7 +926,14 @@ function rideRequestFormText() {
 }
 
 async function handleText(event) {
-  const incomingText = String(event.message.text || "").trim();
+  const rawIncomingText = String(event.message?.text || "").trim();
+  // 空訊息/純空白/純標點/純 emoji：不回覆、不建單、不動 pending 狀態
+  // （客人按讚/傳表情不視為確認叫車）。
+  if (!/[\p{L}\p{N}]/u.test(rawIncomingText)) return;
+  // 全形數字/句尾標點的待確認回覆（１、２、1。）視同 1/2，不沉默。
+  const incomingText = /^[１２12][。!！~～\s]*$/u.test(rawIncomingText)
+    ? rawIncomingText.normalize("NFKC").replace(/[。!！~～\s]/gu, "")
+    : rawIncomingText;
   // 明確要求真人客服（聯絡客服/聯絡真人客服/真人客服/找客服/人工客服等）：
   // 無論是否在 pending form（等補地點/試算意圖）或待確認狀態，
   // 都不可被當上車地點解析；清除 pending form 狀態後走既有真人
@@ -727,6 +956,20 @@ async function handleText(event) {
     const rideConfirmationForOversize = getPendingRideConfirmation(event);
     if (rideConfirmationForOversize) rideConfirmationForOversize.createdAt = Date.now();
     return replyEscalationByRule(event, incomingText, rideConfirmationForOversize);
+  }
+  // 超長訊息（>2000 字）：不進路線解析/AI，避免異常輸入拖慢處理或
+  // 把整篇貼文當地點；引導客人濃縮上下車地點，pending 狀態保留。
+  // （真人/議價/超載判定已在上方先行，長投訴仍會轉真人。）
+  if (event.source?.type === "user" && rawIncomingText.length > 2000) {
+    const rideConfirmationForLong = getPendingRideConfirmation(event);
+    if (rideConfirmationForLong) rideConfirmationForLong.createdAt = Date.now();
+    return reply(event.replyToken,
+      "您的訊息有點長，我先不逐字判讀喔。\n" +
+      "叫車請直接傳上下車地點（例：「東港到左營高鐵」），或分段傳給我；" +
+      "需要真人協助請輸入「聯絡客服」。" +
+      (rideConfirmationForLong
+        ? "\n您待確認的叫車先保留，輸入\"1\"確認、\"2\"取消。"
+        : ""));
   }
   // B6：ignored_keywords 移到開頭檢查（圖文選單關鍵字不進叫車解析）；
   // 「試算車資」維持引導流程，永遠不被忽略（預設清單已移除，設定含它也例外）。
@@ -790,9 +1033,20 @@ async function handleText(event) {
 
   const rideConfirmation = getPendingRideConfirmation(event);
   if (rideConfirmation && incomingText === "1") {
-    clearPendingRideConfirmation(event);
-    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
-    return createLineRideOrder(event, rideConfirmation.parsed, false, settings);
+    let settings;
+    try {
+      settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
+    } catch (error) {
+      // 設定讀取失敗保留待確認狀態，客人稍後回 1 可重試，不沉默遺失。
+      console.error("Pending confirm settings load failed:", error?.message || error);
+      return reply(event.replyToken,
+        "目前系統忙碌，叫車尚未建立，請稍後再輸入\"1\"確認，或輸入\"2\"取消。");
+    }
+    // 建單成功才清待確認：DB/Google 失敗時 pending 保留可回 1 重試，
+    // 不必重打路線（同源序列化保證不會與第二則 1 併發重複建單）。
+    return createLineRideOrder(event, rideConfirmation.parsed, false, settings, {
+      onOrderCreated: () => clearPendingRideConfirmation(event)
+    });
   }
   if (rideConfirmation && incomingText === "2") {
     clearPendingRideConfirmation(event);
@@ -992,6 +1246,14 @@ async function handleText(event) {
   }
 
   if (/^[12]$/u.test(incomingText)) {
+    // 無 pending 的裸 1/2：可能是待確認已過期、服務重啟狀態遺失，
+    // 或客人對著報價卡打字確認。不可沉默讓客人以為已叫車，明確引導；
+    // 群組訊息的裸 1/2 維持不回（避免干擾派單群）。
+    if (event.source?.type !== "user") return;
+    if (typeof getPendingQuoteOrder === "function" && getPendingQuoteOrder(event)) {
+      return reply(event.replyToken,
+        "您有一筆報價待確認喔，請點報價卡上的「確認叫車」或「取消」按鈕完成操作。");
+    }
     const expiredAt = typeof pendingRideConfirmationExpiries !== "undefined" &&
       typeof getRideConfirmationKey === "function"
       ? pendingRideConfirmationExpiries.get(getRideConfirmationKey(event)) : null;
@@ -999,8 +1261,9 @@ async function handleText(event) {
       return reply(event.replyToken,
         "待確認叫車已過期，請重新提供上下車地點，我再幫您試算車資。");
     }
-    console.log(`Ignored standalone confirmation choice without pending flow: ${incomingText}`);
-    return;
+    return reply(event.replyToken,
+      "目前沒有待確認的叫車喔，可能已過期或尚未建立。\n" +
+      "請重新提供上下車地點（例：「東港到左營高鐵」），我幫您試算車資。");
   }
 
   if (isDispatchTestCommand(incomingText)) {
@@ -1179,6 +1442,7 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
   }
   if (!directIntake) parsed = await getVerifiedRideInput(parsed, event);
   if (directIntake && !String(parsed?.pickup || "").trim()) return;
+  let createdOrder = null;
   if (!parsed || (isFareQuoteRequest && !parsed.destination)) {
     if (isFareQuoteRequest) {
       return replyFareQuoteGuidance(event, event.message?.text || "", !parsed);
@@ -1214,7 +1478,8 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
 
     const toll = Number(settings.default_toll ?? process.env.DEFAULT_TOLL ?? 0);
     const fare = hasDestination && settings.donggang_night_fare_enabled !== false &&
-        isDonggangTownTrip(parsed.pickup, destination, route) && isDonggangNightFareTime()
+        isDonggangTownTrip(parsed.pickup, destination, route) &&
+        isDonggangNightFareTime(schedule.scheduledAt ? new Date(schedule.scheduledAt) : new Date())
       ? calculateDonggangTownFare(settings)
       : hasDestination
         ? calculateFare(route.distanceKm, route.durationMin, toll, settings)
@@ -1267,6 +1532,8 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       in_service_area: inServiceArea,
       status: isFareQuoteRequest ? "awaiting_customer" : "pending"
     });
+    createdOrder = order;
+    if (typeof options.onOrderCreated === "function") options.onOrderCreated(order);
     clearFareQuoteIntent(event);
 
     if (!isFareQuoteRequest) {
@@ -1274,7 +1541,17 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       if (!directIntake && typeof rememberRecentRideDispatch === "function") {
         rememberRecentRideDispatch(event, order);
       }
-      if (directIntake) await saveIntakeSource(order.id, event.source, event.message?.id, getDispatchGroupIds());
+      let intakeSourceFailed = false;
+      if (directIntake) {
+        try {
+          await saveIntakeSource(order.id, event.source, event.message?.id, getDispatchGroupIds());
+        } catch (error) {
+          // 來源紀錄寫入失敗不可讓已建訂單變孤兒（不派單又回失敗，
+          // 群組重傳會重複建單）：照常派單，取消改以單號人工處理。
+          intakeSourceFailed = true;
+          console.error("Save intake source failed:", error?.message || error);
+        }
+      }
       let dispatchError = null;
       const dispatched = await pushOrderToDispatchGroup(order).catch(error => {
         dispatchError = error;
@@ -1291,7 +1568,10 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
 
       if (directIntake) {
         // D4：Intake 派單失敗不回「好」假裝成功。
-        return reply(event.replyToken, dispatched ? "好"
+        return reply(event.replyToken, dispatched
+          ? (intakeSourceFailed
+            ? `好（訂單 01-${String(order.id).padStart(5, "0")} 來源紀錄失敗，取消請以單號人工處理）`
+            : "好")
           : `訂單 01-${String(order.id).padStart(5, "0")} 已建立，但派單群組通知${partialDispatch ? "部分" : ""}失敗，請人工確認派單。`);
       }
 
@@ -1333,7 +1613,16 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
     if (["LOCATION_OUTSIDE_TAIWAN", "LOCATION_AMBIGUOUS", "LOCATION_CONFLICT", "LOCATION_CITY_REQUIRED"].includes(error.code)) {
       return reply(event.replyToken, `⚠️ ${error.message}\nOTZ 車隊目前只接受台灣本島的上下車地點，不接受外島或國外行程。`);
     }
-    return reply(event.replyToken, "目前無法完成估價，請稍後再試。");
+    if (createdOrder) {
+      // 訂單已建立（後續回覆/推播失敗）：不可回「無法完成」讓客人
+      // 以為沒建單而重複叫車，明確給單號請勿重複傳送。
+      return Promise.resolve(reply(event.replyToken,
+        `訂單已建立：${orderNo(createdOrder)}，請勿重複叫車。\n` +
+        "客服會確認派單狀態，如需取消請直接告知。")).catch(() => {});
+    }
+    return reply(event.replyToken, isFareQuoteRequest
+      ? "目前無法完成估價，尚未建立訂單，請稍後再試。"
+      : "目前無法完成叫車，尚未建立訂單，請稍後再試。");
   }
 }
 
@@ -1587,7 +1876,7 @@ function generalFaqReplyText(text) {
   }
   // 行李（歷史 232 則，多為件數告知）：大件/多件先確認車型，不保證一台載得下。
   if (/行李/u.test(input)) {
-    return "行李可以載喔，請告訴我們幾個人、幾件行李（大行李箱請註明尺寸），人多行李多會幫您確認大車，七人座 +${fareCfg.seven_seater_surcharge ?? 350} 元、五人以上 +${fareCfg.extra_passengers_surcharge ?? 100} 元。";
+    return `行李可以載喔，請告訴我們幾個人、幾件行李（大行李箱請註明尺寸），人多行李多會幫您確認大車，七人座 +${fareCfg.seven_seater_surcharge ?? 350} 元、五人以上 +${fareCfg.extra_passengers_surcharge ?? 100} 元。`;
   }
   // 寵物/兒童座椅/輪椅（歷史寵物 9 則、兒童座椅無明確紀錄、輪椅 0 則）：
   // 只收集需求確認司機意願，不承諾一定有座椅或一定載。
@@ -2409,7 +2698,7 @@ function rememberRecentRideDispatch(event, order) {
   cleanupRecentRideDispatches();
   recentRideDispatches.set(key, {
     orderId: order.id,
-    fleet: order.fleet || "otz",
+    fleet: typeof orderFleet === "function" ? orderFleet(order) : (order.fleet || "otz"),
     createdAt: Date.now()
   });
 }
@@ -2473,6 +2762,11 @@ function scheduleDispatchSearchNotice(order) {
   if (order.is_reservation && Number.isFinite(scheduledMs)) {
     const windowStartMs = scheduledMs - 30 * 60 * 1000;
     delayMs = Math.max(DISPATCH_SEARCH_NOTICE_MS, windowStartMs - Date.now());
+    // 上車時間在 10 分鐘內：提示不得晚於上車時間才跳（至少留 60 秒反應）。
+    const untilPickupMs = scheduledMs - Date.now();
+    if (untilPickupMs > 0 && delayMs > untilPickupMs) {
+      delayMs = Math.max(60 * 1000, untilPickupMs - 60 * 1000);
+    }
   }
   clearDispatchSearchPromptForOrder(order.id);
 
@@ -2494,7 +2788,8 @@ function scheduleDispatchSearchNotice(order) {
 }
 
 function rememberPendingDispatchSearchPrompt(order) {
-  const key = getLineCustomerKey(order.customer_line_id, order.fleet);
+  const key = getLineCustomerKey(order.customer_line_id,
+    typeof orderFleet === "function" ? orderFleet(order) : order.fleet);
   if (!key || !order?.id) return;
   cleanupPendingDispatchSearchPrompts();
   pendingDispatchSearchPrompts.set(key, {
@@ -2541,7 +2836,9 @@ function cleanupPendingDispatchSearchPrompts() {
 }
 
 function getLineCustomerKey(userId, fleet = "otz") {
-  const value = String(userId || "").trim();
+  // customer_line_id 可能帶車隊前綴（ntr:Uxxx），事件 userId 為原始值；
+  // 先剝前綴再組 key，否則 NTR/SYD 尋車提示回 1/2 對不上 key。
+  const value = String(userId || "").trim().replace(/^(?:otz|ntr|syd)[:：]/iu, "");
   if (!value) return "";
   const base = `user:${value}`;
   return typeof fleetScopedKey === "function" ? fleetScopedKey(fleet, base) : base;
@@ -2574,10 +2871,15 @@ async function cancelDispatchSearch(event, pending) {
     if (order.status === "cancelled" || order.cancelled_at) {
       return reply(event.replyToken, `訂單 ${orderNo(order)} 已取消。`);
     }
-    await updateOrder(order.id, {
-      status: "cancelled",
-      cancelled_at: new Date().toISOString()
-    });
+    // 條件更新：查單後若已被接單完成，不得把 completed 覆寫成 cancelled。
+    const cancelledOrder = typeof updateOrderIfStatus === "function"
+      ? await updateOrderIfStatus(order.id, "pending", {
+          status: "cancelled", cancelled_at: new Date().toISOString() })
+      : await updateOrder(order.id, {
+          status: "cancelled", cancelled_at: new Date().toISOString() });
+    if (!cancelledOrder) {
+      return reply(event.replyToken, `訂單 ${orderNo(order)} 已處理。`);
+    }
     await createAuditLog({
       actor_type: "customer",
       action: "order.cancel_dispatch_search",
@@ -2626,7 +2928,8 @@ async function handlePostback(event) {
   try {
     const params = new URLSearchParams(event.postback?.data || "");
     const action = params.get("action");
-    const id = Number(params.get("id"));
+    const idText = String(params.get("id") || "").trim();
+    const id = /^\d{1,15}$/u.test(idText) ? Number(idText) : NaN;
     if (!["confirm", "cancel"].includes(action)) {
       return reply(event.replyToken,
         "這個操作已失效，請重新提供上下車地點試算車資，或聯絡客服協助。");
@@ -2658,10 +2961,12 @@ async function handlePostback(event) {
       // B1：報價卡取消僅 awaiting_customer（上方已檢查）+歸屬+audit。
       clearPendingQuoteOrder(event);
       clearDispatchSearchPromptForOrder(id);
-      await updateOrder(id, {
-        status: "cancelled",
-        cancelled_at: new Date().toISOString()
-      });
+      const cancelledOrder = typeof updateOrderIfStatus === "function"
+        ? await updateOrderIfStatus(id, "awaiting_customer", {
+            status: "cancelled", cancelled_at: new Date().toISOString() })
+        : await updateOrder(id, {
+            status: "cancelled", cancelled_at: new Date().toISOString() });
+      if (!cancelledOrder) return reply(event.replyToken, "這筆訂單已處理。");
       if (typeof createAuditLog === "function") {
         await createAuditLog({
           actor_type: "customer",
@@ -2691,7 +2996,12 @@ async function handlePostback(event) {
     }
 
     clearPendingQuoteOrder(event);
-    const updatedOrder = await updateOrder(id, { status: "pending" });
+    // 原子確認：連點/重送只有第一筆能把 awaiting_customer 改成 pending，
+    // 其餘回已處理，不重複派單。
+    const updatedOrder = typeof updateOrderIfStatus === "function"
+      ? await updateOrderIfStatus(id, "awaiting_customer", { status: "pending" })
+      : await updateOrder(id, { status: "pending" });
+    if (!updatedOrder) return reply(event.replyToken, "這筆訂單已處理。");
     // D8：確認建單成功即記錄（派單推送失敗也算，不重複確認建單）。
     if (typeof rememberRecentRideDispatch === "function") {
       rememberRecentRideDispatch(event, updatedOrder);
@@ -2755,7 +3065,7 @@ async function cancelIntakeRide(event, command) {
     try {
       const groupIds = [...new Set([...match.groupIds,
         ...(driverSource?.type === "group" && driverSource.groupId ? [driverSource.groupId] : [])])];
-      await pushDispatchLineMessages(groupIds, `訂單：${number}\n此單已取消，請勿前往。\n上車地點：${order.pickup}`, {
+      await pushDispatchLineMessages(groupIds, `訂單：${number}\n此單已取消，請勿前往。\n上車地點：${typeof sanitizeDispatchField === "function" ? sanitizeDispatchField(order.pickup) : order.pickup}`, {
         mentionUserId: driverSource?.userId,
         mentionGroupId: driverSource?.groupId
       });
@@ -2786,7 +3096,10 @@ async function handleDispatchBotTagged(event, incomingText) {
   }
   incomingText = normalizeMainBotMention(event, incomingText);
   const quotedGroup = event.source?.groupId === "C72bb1066c19a12f1655218370fb7f30a";
-  if (isOnlyDispatchBotMention(incomingText) && !(quotedGroup && event.message?.quotedMessageId)) {
+  // 引用綁單適用所有派單群（deliveries 皆有紀錄），不限專用群；
+  // Intake 群引用的是客人原訊息而非派單訊息，不在此綁單。
+  const quotedDispatch = inDispatchGroup && Boolean(event.message?.quotedMessageId);
+  if (isOnlyDispatchBotMention(incomingText) && !quotedDispatch) {
     const nickname = await getLineNickname(event);
     return replyMentionUser(
       event.replyToken,
@@ -2797,7 +3110,10 @@ async function handleDispatchBotTagged(event, incomingText) {
   }
 
   const completion = parseDispatchCompletionText(incomingText);
-  if (quotedGroup && event.message?.quotedMessageId) {
+  if (completion.ambiguousOrderIds) {
+    return reply(event.replyToken, "訊息中有兩個不同訂單編號，請確認後只留正確單號重新標記。");
+  }
+  if (quotedDispatch) {
     try {
       const quotedOrderId = await findDispatchQuotedOrder(event.source.groupId, event.message.quotedMessageId);
       if (quotedOrderId && completion.orderId && quotedOrderId !== completion.orderId) {
@@ -2883,9 +3199,18 @@ async function handleDispatchBotTagged(event, incomingText) {
 }
 
 function isDispatchArrivalText(text) {
-  return String(text || "")
+  return String(text || "").normalize("NFKC")
     .replace(/@(?:派單機器人(?:\s*[AＡ]?\s*[1-4])?|OTZ|[AＡ]\s*[1-4])/giu, "")
-    .split(/[\r\n]+/u).some(line => /^\s*抵達[。.!！]?\s*$/u.test(line));
+    .split(/[\r\n]+/u).some(line => {
+      // 接受「抵達」「已抵達了」「OTZ-000123 抵達」「1234/白/12 抵達」；
+      // 否定句（尚未/還沒/未抵達）與地名含抵達不算抵達回報。
+      const cleaned = line
+        .replace(/(?:(?:OTZ|SYD|NTR)[ \t]*-?[ \t]*|01-)0*\d+/giu, " ")
+        .replace(/訂單[：: \t#]*0*\d+/gu, " ")
+        .replace(/\d{4}\s*\/\s*\S+\s*\/\s*(?:準時|\d{1,2})/gu, " ")
+        .trim();
+      return /^(?:已|已經)?抵達(?:了|囉|現場)?[。.!！]?$/u.test(cleaned);
+    });
 }
 
 async function handleDispatchArrival(event, order, displayOrderNo) {
@@ -2948,6 +3273,13 @@ function parseDispatchCompletionText(text) {
   // 否則「來源車隊：NTR\n1234/白/12」會把車牌四碼誤吞成訂單序號。
   // D5：序號放寬 7 位以上（id 超過 999999 仍可接單）。
   const orderMatch = source.match(/(?:(?:OTZ|SYD|NTR)[ \t]*-?[ \t]*|01-)0*(\d+)(?!\d)/iu) || source.match(/訂單[：: \t#]*0*(\d+)(?![\d-])/u);
+  // 同一訊息出現兩個不同單號（複製錯單/手誤）視為歧義，拒絕綁單，
+  // 不默默取第一個完成錯單；同號重複（訂單:NTR-000374）不算歧義。
+  const mentionedOrderIds = new Set([
+    ...source.matchAll(/(?:(?:OTZ|SYD|NTR)[ \t]*-?[ \t]*|01-)0*(\d+)(?!\d)/giu),
+    ...source.matchAll(/訂單[：: \t#]*0*(\d+)(?![\d-])/gu)
+  ].map(match => match[1].replace(/^0+(?=\d)/u, "")));
+  const ambiguousOrderIds = mentionedOrderIds.size > 1;
   const colorPattern = "(黑色|白色|灰色|銀色|紅色|藍色|綠色|黃色|金色|橘色|紫色|棕色|咖啡色|粉紅色|粉色|米色|黑|白|灰|銀|紅|藍|綠|黃|金|橘|紫|棕|咖啡|粉紅|粉|米)";
   const sanitized = source
     .replace(/(?:50|60)\s*\/\s*20\s*\/\s*2/gu, " ")
@@ -2957,8 +3289,12 @@ function parseDispatchCompletionText(text) {
     // 尾隨 @mention（@OTZ車隊、@派單機器人等）不是接單資料
     .replace(/@[^\s@\/]+/gu, " ");
   const completion = parseDispatchCompletionSegment(sanitized, colorPattern);
+  const parsedOrderId = orderMatch ? Number(orderMatch[1]) : null;
   return {
-    orderId: orderMatch ? Number(orderMatch[1]) : null,
+    // 0/超大單號（精度遺失）不綁單，請司機補正確單號。
+    orderId: Number.isSafeInteger(parsedOrderId) && parsedOrderId > 0
+      ? parsedOrderId : null,
+    ...(ambiguousOrderIds ? { ambiguousOrderIds: true } : {}),
     fourDigits: completion.fourDigits,
     color: completion.color,
     twoDigits: completion.twoDigits
@@ -3024,26 +3360,56 @@ function getRideSearchNotice() {
   ].join("\n");
 }
 
-app.use(express.json());
+app.use(express.json({ limit: "100kb" }));
+// JSON body 非物件（null/陣列/字串）一律視為空物件，避免 req.body.xxx 拋錯 500。
+app.use((req, _res, next) => {
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+    req.body = {};
+  }
+  next();
+});
+// JSON 解析/過大錯誤回 JSON，不洩漏 stack/HTML 錯誤頁。
+app.use((error, _req, res, next) => {
+  if (error?.type === "entity.parse.failed" || error instanceof SyntaxError) {
+    return res.status(400).json({ error: "JSON 格式不正確" });
+  }
+  if (error?.type === "entity.too.large") {
+    return res.status(413).json({ error: "請求內容過大" });
+  }
+  return next(error);
+});
+
+// 所有 :id 路徑參數嚴格正整數，注入/NaN/小數一律 400 不進 DB。
+app.param("id", (req, res, next, value) => {
+  if (!parsePositiveId(value)) {
+    return res.status(400).json({ error: "編號不正確" });
+  }
+  return next();
+});
+
+// SSE ticket：以 header 驗證（admin token / driver JWT）換一次性 60 秒
+// ticket 再連 EventSource，長期 token 不進 URL/log/歷史紀錄。
+app.post("/api/admin/events-ticket", adminAuth, (_req, res) => {
+  res.json({ ticket: issueSseTicket({ isAdmin: true, driverId: null }) });
+});
+app.post("/api/driver/events-ticket", driverJwtAuth, (req, res) => {
+  res.json({ ticket: issueSseTicket({
+    isAdmin: false, driverId: req.driver.driverId }) });
+});
 
 app.get("/api/events", async (req, res) => {
-  const adminToken = String(req.query.adminToken || "");
-  const driverToken = String(req.query.driverToken || "");
-  const isAdmin = isAdminToken(adminToken);
-  let isDriver = false;
-
-  if (driverToken) {
-    try {
-      const payload = jwt.verify(driverToken, process.env.JWT_SECRET);
-      const driver = await getDriverById(payload.driverId);
-      isDriver = Boolean(driver?.is_active);
-    } catch {
-      isDriver = false;
-    }
-  }
-
-  if (!isAdmin && !isDriver) {
+  const identity = consumeSseTicket(req.query.ticket);
+  if (!identity) {
     return res.status(401).json({ error: "未授權" });
+  }
+  if (!identity.isAdmin) {
+    // 連線當下再查停用狀態，ticket 核發後被停用也不放行。
+    try {
+      const driver = await getDriverById(identity.driverId);
+      if (!driver?.is_active) return res.status(401).json({ error: "未授權" });
+    } catch {
+      return res.status(401).json({ error: "未授權" });
+    }
   }
 
   res.set({
@@ -3053,7 +3419,7 @@ app.get("/api/events", async (req, res) => {
   });
   res.flushHeaders();
   res.write(`data: ${JSON.stringify({ table: "connected", eventType: "READY" })}\n\n`);
-  realtimeClients.add(res);
+  realtimeClients.set(res, identity);
 
   const heartbeat = setInterval(() => res.write(": keepalive\n\n"), 25000);
   req.on("close", () => {
@@ -3067,21 +3433,33 @@ app.post("/api/driver/login", async (req, res) => {
     const username = String(req.body.username || "").trim();
     const password = String(req.body.password || "");
 
-    if (!username || !password) {
+    if (!username || !password || username.length > 64 || password.length > 200) {
       return res.status(400).json({ error: "請輸入帳號與密碼" });
+    }
+    // 失敗限流：同 IP+帳號 10 分鐘 10 次失敗後 429（防密碼爆破）。
+    const rateKey = clientIpKey(req, "driver-login", username.toLowerCase());
+    if (authRateLimited(rateKey, 10, 10 * 60 * 1000)) {
+      return res.status(429).json({ error: "登入失敗次數過多，請稍後再試" });
     }
 
     const driver = await getDriverByUsername(username);
 
     if (!driver || !driver.is_active || !driver.password_hash) {
+      // dummy compare 等化回應時間，避免以時序枚舉帳號是否存在/停用。
+      await bcrypt.compare(password,
+        "$2b$12$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234")
+        .catch(() => false);
+      recordAuthFailure(rateKey);
       return res.status(401).json({ error: "帳號或密碼錯誤" });
     }
 
     const valid = await bcrypt.compare(password, driver.password_hash);
 
     if (!valid) {
+      recordAuthFailure(rateKey);
       return res.status(401).json({ error: "帳號或密碼錯誤" });
     }
+    clearAuthFailures(rateKey);
 
     await updateDriver(driver.id, {
       last_login_at: new Date().toISOString(),
@@ -3095,7 +3473,7 @@ app.post("/api/driver/login", async (req, res) => {
         name: driver.name
       },
       process.env.JWT_SECRET,
-      { expiresIn: "7d" }
+      { expiresIn: "7d", algorithm: "HS256" }
     );
 
     res.json({
@@ -3112,7 +3490,8 @@ app.post("/api/driver/login", async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error("Driver login failed:", error?.message || error);
+    res.status(500).json({ error: "登入失敗，請稍後再試" });
   }
 });
 
@@ -3126,9 +3505,17 @@ app.post("/api/driver/register", async (req, res) => {
     const vehicle = String(req.body.vehicle || req.body.vehicleModel || "").trim();
     const vehicleName = String(req.body.vehicleName || "").trim();
 
-    if (!name || !username || !phone || password.length < 8) {
+    if (!name || !username || !phone || password.length < 8 || password.length > 200 ||
+        name.length > 50 || username.length > 64 || phone.length > 20 ||
+        plate.length > 20 || vehicle.length > 80 || vehicleName.length > 80) {
       return res.status(400).json({ error: "姓名、手機、帳號必填，密碼至少 8 個字元" });
     }
+    // 註冊限流：同 IP 每小時 10 次嘗試（防大量假帳號/車牌佔用）。
+    const rateKey = clientIpKey(req, "driver-register");
+    if (authRateLimited(rateKey, 10, 60 * 60 * 1000)) {
+      return res.status(429).json({ error: "註冊次數過多，請稍後再試" });
+    }
+    recordAuthFailure(rateKey);
 
     if (!/^09\d{8}$/.test(username) && !/^09\d{8}$/.test(phone)) {
       return res.status(400).json({ error: "帳號或手機請輸入 09 開頭共 10 碼電話" });
@@ -3201,7 +3588,8 @@ app.post("/api/driver/register", async (req, res) => {
       message: "註冊完成，待管理員審核啟用後即可登入"
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error("Driver register failed:", error?.message || error);
+    res.status(500).json({ error: "註冊失敗，請稍後再試" });
   }
 });
 
@@ -3235,7 +3623,10 @@ app.post("/api/admin/vehicles", adminAuth, async (req, res) => {
     const model = String(req.body.model || "").trim();
     const seats = Number(req.body.seats || 4);
 
-    if (!plate || !model || !Number.isInteger(seats) || seats < 1 || seats > 20) {
+    if (!plate || !model || plate.length > 20 || model.length > 80 ||
+        String(req.body.brand || "").length > 80 ||
+        String(req.body.color || "").length > 30 ||
+        !Number.isInteger(seats) || seats < 1 || seats > 20) {
       return res.status(400).json({ error: "車牌、車型必填，座位數需為 1～20" });
     }
 
@@ -3276,7 +3667,9 @@ app.post("/api/admin/drivers", adminAuth, async (req, res) => {
     const username = String(req.body.username || "").trim();
     const password = String(req.body.password || "");
 
-    if (!req.body.name || !username || password.length < 8) {
+    if (!req.body.name || String(req.body.name).length > 50 || !username ||
+        username.length > 64 || password.length < 8 || password.length > 200 ||
+        String(req.body.phone || "").length > 20) {
       return res.status(400).json({
         error: "姓名、帳號必填，密碼至少 8 個字元"
       });
@@ -3294,7 +3687,10 @@ app.post("/api/admin/drivers", adminAuth, async (req, res) => {
     const memberRole = allowedRoles.includes(req.body.memberRole)
       ? req.body.memberRole
       : "driver";
-    const vehicleId = req.body.vehicleId ? Number(req.body.vehicleId) : null;
+    const vehicleId = req.body.vehicleId ? parsePositiveId(req.body.vehicleId) : null;
+    if (req.body.vehicleId && !vehicleId) {
+      return res.status(400).json({ error: "車輛編號不正確" });
+    }
     const assignedVehicle = vehicleId ? await getVehicleById(vehicleId) : null;
 
     if (assignedVehicle && !assignedVehicle.is_active) {
@@ -3336,7 +3732,10 @@ app.post("/api/admin/drivers", adminAuth, async (req, res) => {
 app.post("/api/admin/drivers/:id/vehicle", adminAuth, async (req, res) => {
   try {
     const driver = await getDriverById(Number(req.params.id));
-    const vehicleId = req.body.vehicleId ? Number(req.body.vehicleId) : null;
+    const vehicleId = req.body.vehicleId ? parsePositiveId(req.body.vehicleId) : null;
+    if (req.body.vehicleId && !vehicleId) {
+      return res.status(400).json({ error: "車輛編號不正確" });
+    }
     const vehicle = vehicleId ? await getVehicleById(vehicleId) : null;
 
     if (vehicle && !vehicle.is_active) {
@@ -3378,9 +3777,9 @@ app.post("/api/admin/drivers/:id/toggle", adminAuth, async (req, res) => {
 
 app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
   try {
-    const orderId = Number(req.params.id);
-    const driverId = Number(req.body.driverId);
-    if (!Number.isInteger(orderId) || !Number.isInteger(driverId)) {
+    const orderId = parsePositiveId(req.params.id);
+    const driverId = parsePositiveId(req.body.driverId);
+    if (!orderId || !driverId) {
       return res.status(400).json({ error: "訂單或司機資料格式不正確，請重新整理後再派單" });
     }
 
@@ -3407,9 +3806,16 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
 
     await createAuditLog({ actor_type: "admin", action: "order.assign", entity_type: "order", entity_id: String(order.id), details: { driver_id: driver.id, final_fare: updated.final_fare } });
 
-    await notifyCustomer(updated, "accept");
+    // 派單已成功寫入 DB：LINE 通知失敗不可回 500 假裝派單失敗
+    // （後台重試會撞已接單），改回成功＋notification_failed 供人工確認。
+    let notificationFailed = false;
+    await notifyCustomer(updated, "accept").catch(error => {
+      notificationFailed = true;
+      logLinePushError("Admin assign customer notification failed", error);
+    });
 
-    res.json(updated);
+    res.json({ ...stripOrderForDriver(updated, driver.id),
+      notification_failed: notificationFailed });
   } catch (error) {
     if (sendClaimError(res, error)) return;
     res.status(500).json({ error: error.message });
@@ -3447,16 +3853,31 @@ app.post("/api/admin/orders/:id/action", adminAuth, async (req, res) => {
       return res.status(400).json({ error: "未知操作" });
     }
 
-    const updated = await updateOrder(order.id, values);
+    // 條件更新防競態（司機同時完成/客人同時取消不互相覆寫）。
+    const updated = typeof updateOrderIfStatus === "function"
+      ? await updateOrderIfStatus(order.id, order.status, values)
+      : await updateOrder(order.id, values);
+    if (!updated) {
+      return res.status(409).json({ error: "此訂單狀態已變更，請重新整理" });
+    }
 
     await createAuditLog({ actor_type: "admin", action: `order.${action}`, entity_type: "order", entity_id: String(order.id), details: values });
 
     if (order.assigned_driver_id) {
-      await updateDriver(order.assigned_driver_id, { status: "available" });
+      await updateDriver(order.assigned_driver_id, { status: "available" })
+        .catch(error => console.error("Driver reset after admin action failed:",
+          error?.message || error));
     }
 
-    await notifyCustomer(updated, action);
-    res.json(updated);
+    let notificationFailed = false;
+    await notifyCustomer(updated, action).catch(error => {
+      notificationFailed = true;
+      logLinePushError("Admin action customer notification failed", error);
+    });
+    // 後台無 req.driver（僅司機 JWT 有）：原寫法成功後拋錯回 500，
+    // 後台以為操作失敗重試。改以訂單指派司機判讀去敏感欄位。
+    res.json({ ...stripOrderForDriver(updated, updated.assigned_driver_id),
+      notification_failed: notificationFailed });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -3465,10 +3886,21 @@ app.post("/api/admin/orders/:id/action", adminAuth, async (req, res) => {
 app.put("/api/admin/orders/:id/fare", adminAuth, async (req, res) => {
   try {
     const amount = Number(req.body.finalFare);
-    if (!Number.isInteger(amount) || amount <= 0) {
+    if (!Number.isInteger(amount) || amount <= 0 || amount > 1000000) {
       return res.status(400).json({ error: "車資須為大於 0 的整數" });
     }
-    const updated = await updateOrder(Number(req.params.id), { final_fare: amount });
+    const order = await getOrder(Number(req.params.id));
+    // 已收款改車資會與收據金額不一致；已取消單不可改。
+    if (order.payment_status === "paid" || order.status === "cancelled") {
+      return res.status(409).json({ error: "已收款或已取消訂單不可修改車資" });
+    }
+    // 條件更新：檢查後若同時收款完成，不可再改車資與收據不一致。
+    const updated = typeof updateOrderFareIfUnpaid === "function"
+      ? await updateOrderFareIfUnpaid(order.id, amount)
+      : await updateOrder(order.id, { final_fare: amount });
+    if (!updated) {
+      return res.status(409).json({ error: "訂單狀態已變更（已收款或已取消），不可修改車資" });
+    }
     await createAuditLog({ actor_type: "admin", action: "order.fare.update", entity_type: "order", entity_id: String(updated.id), details: { final_fare: updated.final_fare } });
     res.json(updated);
   } catch (error) {
@@ -3496,11 +3928,11 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
 
     // A7：settings 數值/型別驗證，全部通過才寫入（不部分更新）。
     const numericRules = {
-      base_fare: value => Number.isFinite(value) && value > 0,
-      per_km: value => Number.isFinite(value) && value >= 0,
-      per_minute: value => Number.isFinite(value) && value >= 0,
-      night_surcharge: value => Number.isFinite(value) && value >= 0,
-      default_toll: value => Number.isFinite(value) && value >= 0
+      base_fare: value => Number.isFinite(value) && value > 0 && value <= 100000,
+      per_km: value => Number.isFinite(value) && value >= 0 && value <= 100000,
+      per_minute: value => Number.isFinite(value) && value >= 0 && value <= 100000,
+      night_surcharge: value => Number.isFinite(value) && value >= 0 && value <= 100000,
+      default_toll: value => Number.isFinite(value) && value >= 0 && value <= 100000
     };
     for (const [key, value] of entries) {
       if (key in numericRules) {
@@ -3678,6 +4110,11 @@ app.put("/api/admin/customers/:id", adminAuth, async (req, res) => {
     if (!allowedTypes.includes(req.body.customer_type)) {
       return res.status(400).json({ error: "客戶類型不正確" });
     }
+    if (String(req.body.name || "").length > 50 ||
+        String(req.body.phone || "").length > 20 ||
+        String(req.body.notes || "").length > 500) {
+      return res.status(400).json({ error: "客戶資料長度不正確" });
+    }
     const customer = await updateCustomer(Number(req.params.id), {
       name: String(req.body.name || "").trim() || null,
       phone: String(req.body.phone || "").trim() || null,
@@ -3692,15 +4129,31 @@ app.put("/api/admin/customers/:id", adminAuth, async (req, res) => {
 });
 
 app.post("/api/admin/orders/:id/payment", adminAuth, async (req, res) => {
+  const orderId = parsePositiveId(req.params.id);
+  if (!orderId) return res.status(400).json({ error: "訂單編號不正確" });
+  let claimed = null;
+  let paymentCreated = false;
   try {
-    const order = await getOrder(Number(req.params.id));
+    const order = await getOrder(orderId);
     const method = String(req.body.method || "");
     if (!["cash", "line_pay"].includes(method)) {
       return res.status(400).json({ error: "付款方式不正確" });
     }
     // A7：payment 冪等，已收款重複呼叫回既有收據，不重複建 payment。
     if (order.payment_status === "paid") {
-      const receipt = await getReceiptByOrderId(order.id);
+      let receipt = await getReceiptByOrderId(order.id);
+      if (!receipt) {
+        // 上次收款 payment 已建立但 receipt 失敗：補開收據，不重複建 payment。
+        const healAmount = Number(order.final_fare || order.estimated_fare || 0);
+        const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)()
+          .catch(() => ({}));
+        receipt = await createReceipt({
+          order_id: order.id,
+          receipt_no: `${settings.receipt_prefix || "OTZR"}-${String(order.id).padStart(8, "0")}`,
+          amount: healAmount,
+          payment_method: order.payment_method || method
+        });
+      }
       return res.json({ ok: true, already_paid: true, receipt });
     }
     if (order.status !== "completed") {
@@ -3709,11 +4162,25 @@ app.post("/api/admin/orders/:id/payment", adminAuth, async (req, res) => {
     const amount = req.body.amount === undefined || req.body.amount === null || req.body.amount === ""
       ? Number(order.final_fare || order.estimated_fare || 0)
       : Number(req.body.amount);
-    if (!Number.isInteger(amount) || amount <= 0) {
+    if (!Number.isInteger(amount) || amount <= 0 || amount > 1000000) {
       return res.status(400).json({ error: "收款金額須為大於 0 的整數" });
     }
-    const payment = await createPayment({ order_id: order.id, method, amount, status: "paid", transaction_ref: req.body.transactionRef || null, recorded_by: "admin" });
-    await updateOrder(order.id, { payment_method: method, payment_status: "paid", paid_at: new Date().toISOString() });
+    const transactionRef = req.body.transactionRef
+      ? String(req.body.transactionRef).slice(0, 100) : null;
+    // 原子搶佔收款：併發雙擊只有一筆能把未付款改 paid，另一筆回既有收據。
+    claimed = typeof updateOrderIfUnpaid === "function"
+      ? await updateOrderIfUnpaid(order.id, {
+          payment_method: method, payment_status: "paid",
+          paid_at: new Date().toISOString() })
+      : await updateOrder(order.id, {
+          payment_method: method, payment_status: "paid",
+          paid_at: new Date().toISOString() });
+    if (!claimed) {
+      const receipt = await getReceiptByOrderId(order.id);
+      return res.json({ ok: true, already_paid: true, receipt });
+    }
+    const payment = await createPayment({ order_id: order.id, method, amount, status: "paid", transaction_ref: transactionRef, recorded_by: "admin" });
+    paymentCreated = true;
     const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
     const receipt = await createReceipt({
       order_id: order.id,
@@ -3724,6 +4191,14 @@ app.post("/api/admin/orders/:id/payment", adminAuth, async (req, res) => {
     await createAuditLog({ actor_type: "admin", action: "payment.record", entity_type: "order", entity_id: String(order.id), details: { method, amount } });
     res.json({ payment, receipt });
   } catch (error) {
+    // 已搶佔但 payment 未建立就失敗：回復未付款可重試。
+    // payment 已建立、receipt 失敗時不可回復：重試會再建一筆 payment
+    // 重複收款；保留 paid，重試時走 already_paid 補開收據。
+    if (claimed && !paymentCreated) {
+      await updateOrder(claimed.id, {
+        payment_method: null, payment_status: "unpaid", paid_at: null
+      }).catch(() => {});
+    }
     res.status(500).json({ error: error.message });
   }
 });
@@ -3858,7 +4333,8 @@ app.get("/api/driver/orders", driverJwtAuth, async (req, res) => {
     const nearbyOrders = await filterNearbyPickupOrders(driver, pendingOrders);
     const visible = [...ownOrders, ...nearbyOrders];
 
-    res.json(visible);
+    // 未接單司機不看客人電話/LINE id（見 stripOrderForDriver）。
+    res.json(visible.map(order => stripOrderForDriver(order, driver.id)));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -3889,9 +4365,14 @@ app.post("/api/driver/orders/:id/claim", driverJwtAuth, async (req, res) => {
 
     await createAuditLog({ actor_type: "driver", actor_id: String(driver.id), action: "order.claim", entity_type: "order", entity_id: String(order.id), details: {} });
 
-    await notifyCustomer(updated, "accept");
+    let notificationFailed = false;
+    await notifyCustomer(updated, "accept").catch(error => {
+      notificationFailed = true;
+      logLinePushError("Driver claim customer notification failed", error);
+    });
 
-    res.json(updated);
+    res.json({ ...stripOrderForDriver(updated, driver.id),
+      notification_failed: notificationFailed });
   } catch (error) {
     if (sendClaimError(res, error)) return;
     res.status(500).json({ error: error.message });
@@ -3914,6 +4395,10 @@ app.post("/api/driver/orders/:id/action", driverJwtAuth, async (req, res) => {
     let values = {};
 
     if (action === "start") {
+      // 重複 start 冪等：不覆寫原開始時間。
+      if (order.started_at) {
+        return res.json(stripOrderForDriver(order, req.driver.driverId));
+      }
       values = { started_at: new Date().toISOString() };
     } else if (action === "complete") {
       values = {
@@ -3924,16 +4409,29 @@ app.post("/api/driver/orders/:id/action", driverJwtAuth, async (req, res) => {
       return res.status(400).json({ error: "未知操作" });
     }
 
-    const updated = await updateOrder(order.id, values);
+    // 條件更新防競態（後台同時取消/完成不互相覆寫）。
+    const updated = typeof updateOrderIfStatus === "function"
+      ? await updateOrderIfStatus(order.id, "accepted", values)
+      : await updateOrder(order.id, values);
+    if (!updated) {
+      return res.status(409).json({ error: "此訂單狀態已變更，請重新整理" });
+    }
 
     await createAuditLog({ actor_type: "driver", actor_id: String(req.driver.driverId), action: `order.${action}`, entity_type: "order", entity_id: String(order.id), details: values });
 
     if (action === "complete") {
-      await updateDriver(req.driver.driverId, { status: "available" });
+      await updateDriver(req.driver.driverId, { status: "available" })
+        .catch(error => console.error("Driver reset after complete failed:",
+          error?.message || error));
     }
 
-    await notifyCustomer(updated, action);
-    res.json(updated);
+    let notificationFailed = false;
+    await notifyCustomer(updated, action).catch(error => {
+      notificationFailed = true;
+      logLinePushError("Driver action customer notification failed", error);
+    });
+    res.json({ ...stripOrderForDriver(updated, req.driver.driverId),
+      notification_failed: notificationFailed });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -4079,7 +4577,7 @@ async function notifyCustomer(order, action, options = {}) {
     try {
       await pushLineMessage(order.customer_line_id,
         [{ type: "text", text: normalizeLineText(text) }],
-        { orderId: order.id, fleet: order.fleet || "otz" });
+        { orderId: order.id, fleet: typeof orderFleet === "function" ? orderFleet(order) : (order.fleet || "otz") });
     } catch (error) {
       const details = getLinePushErrorDetails(error);
       if (details.status === 429) {
@@ -4180,12 +4678,16 @@ function brandMessages(messages, fleet) {
 }
 
 async function pushLineMessage(to, messages, options = {}) {
+  // 舊單 customer_line_id 可能帶車隊前綴（ntr:Uxxx），LINE API 只認原始 id。
+  to = String(to || "").replace(/^(?:otz|ntr|syd)[:：](?=U)/iu, "");
   const fleet = options.fleet || (typeof currentFleet === "function" ? currentFleet : () => "otz")(options.event);
   const client = typeof getFleetLineClient === "function"
     ? getFleetLineClient(fleet) : line;
   if (!client) throw new Error(`${fleet} LINE channel not configured`);
   const branded = brandMessages(messages, fleet);
-  const result = await client.pushMessage({ to, messages: branded });
+  const result = await (typeof withLineTimeout === "function"
+    ? withLineTimeout(client.pushMessage({ to, messages: branded }))
+    : client.pushMessage({ to, messages: branded }));
   await logOutgoingMessages({ to, messages: branded, ...options, fleet });
   return result;
 }
@@ -4266,7 +4768,9 @@ async function replyMessages(replyToken, messages, options = {}) {
   messages = typeof brandMessages === "function" ? brandMessages(messages, fleet) : messages;
   for (const account of getReplyLineAccounts(fleet)) {
     try {
-      await account.client.replyMessage({ replyToken, messages });
+      await (typeof withLineTimeout === "function"
+        ? withLineTimeout(account.client.replyMessage({ replyToken, messages }))
+        : account.client.replyMessage({ replyToken, messages }));
       await logOutgoingMessages({ messages, ...options, fleet });
       return;
     } catch (error) {
@@ -4445,7 +4949,8 @@ async function recordOrderDispatch(order, groupIds, results, error = null) {
 }
 
 function dispatchFleetHeader(order, options = {}) {
-  const brand = typeof fleetBrand === "function" ? fleetBrand(order?.fleet) : "OTZ車隊";
+  const brand = typeof fleetBrand === "function"
+    ? fleetBrand(typeof orderFleet === "function" ? orderFleet(order) : order?.fleet) : "OTZ車隊";
   const isTest = options.isTest || order?.is_test || order?.ride_details === "測試單";
   return `【${brand}】${isTest ? "測試單" : ""}`;
 }
@@ -4453,7 +4958,8 @@ function dispatchFleetHeader(order, options = {}) {
 // 派單參數行是司機端參數，與客人報價費率不同（SYD 客人起跳90、派單50/20/2）。
 function dispatchSettings(order) {
   return typeof fleetDispatchSettings === "function"
-    ? fleetDispatchSettings(typeof cachedSettings !== "undefined" ? cachedSettings : {}, order?.fleet || "otz")
+    ? fleetDispatchSettings(typeof cachedSettings !== "undefined" ? cachedSettings : {},
+        typeof orderFleet === "function" ? orderFleet(order) : (order?.fleet || "otz"))
     : { rate: "60/20/2", group_rate: "50/20/2", return_bonus: 20 };
 }
 
@@ -4470,7 +4976,7 @@ function sanitizeDispatchField(value) {
     .replace(/\\+r\\+n|\\+n|\\+r/gu, " ")
     .replace(/[\r\n]+/gu, " ")
     .replace(/[{}]/gu, "")
-    .replace(/[\u0000-\u001f\u007f]/gu, " ")
+    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
 }
@@ -4485,7 +4991,7 @@ function sanitizeRideDetailsForDispatch(details) {
     .replace(/\\+r\\+n|\\+n|\\+r/gu, " ")
     .replace(/[{}]/gu, "")
     .split(/\r?\n/u)
-    .map(line => line.replace(/[\u0000-\u001f\u007f]/gu, " ").replace(/\s+/gu, " ").trim())
+    .map(line => line.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu, " ").replace(/\s+/gu, " ").trim())
     .filter(Boolean)
     .filter(line => !/^來源車隊[：:]/u.test(line) && !/^(?:備註[：:])?上車地點由客人提供(?:地址)?$/u.test(line))
     .filter((line, index, lines) => lines.indexOf(line) === index)
@@ -4571,6 +5077,7 @@ function isDispatchTestAllowed(event) {
 }
 
 async function dispatchTestOrder(event, incomingText = "") {
+  try {
   if (typeof isDispatchTestAllowed === "function" && !isDispatchTestAllowed(event)) {
     return reply(event.replyToken, "測試派單僅限派單群組或授權帳號使用。");
   }
@@ -4631,6 +5138,12 @@ async function dispatchTestOrder(event, incomingText = "") {
     return reply(event.replyToken, `測試單已建立，但派送未完成\n訂單：${orderNo(order)}\n請確認 OTZ 主帳號已加入派單群組及訊息額度。`);
   }
   return reply(event.replyToken, `測試單已派出\n訂單：${orderNo(order)}`);
+  } catch (error) {
+    // 設定/驗證/建單失敗不可沉默（群組會重傳）：明確回尚未建立。
+    console.error("Dispatch test order failed:", error?.message || error);
+    return reply(event.replyToken,
+      "測試單尚未建立：系統處理失敗，請稍後再試（未建立訂單）。");
+  }
 }
 
 async function pushDispatchLineMessages(groupIds, text, options = {}) {
@@ -4684,10 +5197,10 @@ async function pushDispatchLineMessage(groupId, text, options = {}) {
       const dispatchMessage = options.mentionUserId
         ? createUserMentionMessage(options.mentionUserId, "接單司機", text)
         : createDispatchTextMessage(text, mentionAll);
-      const response = await account.client.pushMessage({
-        to: groupId,
-        messages: [dispatchMessage]
-      });
+      const response = await (typeof withLineTimeout === "function"
+        ? withLineTimeout(account.client.pushMessage({
+            to: groupId, messages: [dispatchMessage] }))
+        : account.client.pushMessage({ to: groupId, messages: [dispatchMessage] }));
       logOutgoingMessages({ to: groupId, messages: [dispatchMessage],
         orderId: options.order?.id ?? null, meta: { dispatch: true, account: account.name } });
       if (forcedIndex === null) dispatchTokenCursor = (index + 1) % accounts.length;
@@ -4697,10 +5210,10 @@ async function pushDispatchLineMessage(groupId, text, options = {}) {
       if (details.status === 400 && !options.mentionUserId && mentionAll) {
         try {
           const plainMessage = createDispatchPlainTextMessage(text);
-          const response = await account.client.pushMessage({
-            to: groupId,
-            messages: [plainMessage]
-          });
+          const response = await (typeof withLineTimeout === "function"
+            ? withLineTimeout(account.client.pushMessage({
+                to: groupId, messages: [plainMessage] }))
+            : account.client.pushMessage({ to: groupId, messages: [plainMessage] }));
           logOutgoingMessages({ to: groupId, messages: [plainMessage],
             orderId: options.order?.id ?? null, meta: { dispatch: true, account: `${account.name}:plain` } });
           console.warn(`Dispatch mention-all failed by ${account.name}; sent plain fallback to ${groupId}`);
@@ -4887,8 +5400,14 @@ async function estimateRideFare(parsed, settings) {
           parsed.pickup, parsed.destination,
           process.env.GOOGLE_MAPS_API_KEY, settings);
       const toll = Number(settings?.default_toll ?? process.env.DEFAULT_TOLL ?? 0);
+      const fareAt = parsed.scheduledAt ? new Date(parsed.scheduledAt)
+        : (parsed.rideTime && typeof parseReservationText === "function"
+          ? (() => { const r = parseReservationText(parsed.rideTime);
+              return r?.scheduledAt ? new Date(r.scheduledAt) : new Date(); })()
+          : new Date());
       const fare = settings.donggang_night_fare_enabled !== false &&
-          isDonggangTownTrip(parsed.pickup, parsed.destination, route) && isDonggangNightFareTime()
+          isDonggangTownTrip(parsed.pickup, parsed.destination, route) &&
+          isDonggangNightFareTime(fareAt)
         ? calculateDonggangTownFare(settings)
         : calculateFare(route.distanceKm, route.durationMin, toll, settings);
       return {
@@ -5132,8 +5651,20 @@ async function replyPendingReservationTime(event, rideConfirmation, reservation,
   let requirement = parsed.vehicleRequirement;
   if (vehicleSignal) requirement = mergeVehicleRequirement(requirement, vehicleSignal);
   const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
+  // 改預約時間可能跨東港深夜150時段邊界，車資須依新時間重估。
+  let reestimatedFare = parsed.estimatedFare;
+  if (parsed.pickup && parsed.destination && typeof estimateRideFare === "function") {
+    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)()
+      .catch(() => null);
+    const estimate = settings
+      ? await estimateRideFare({ ...parsed, scheduledAt: checked.scheduledAt }, settings)
+        .catch(() => null)
+      : null;
+    if (Number.isFinite(estimate?.estimatedFare)) reestimatedFare = estimate.estimatedFare;
+  }
   rideConfirmation.parsed = {
     ...parsed,
+    estimatedFare: reestimatedFare,
     rideTime: checked.rideTime,
     scheduledAt: checked.scheduledAt,
     isReservation: checked.isReservation,
@@ -5153,7 +5684,13 @@ async function replyQuoteReservationTime(event, reservation) {
   const checked = checkReservationTime(reservation);
   if (checked.error) return reply(event.replyToken, `⚠️ ${checked.error}`);
   const pending = getPendingQuoteOrder(event);
-  const order = pending ? await getOrder(pending.orderId) : null;
+  let order = null;
+  try {
+    order = pending ? await getOrder(pending.orderId) : null;
+  } catch (error) {
+    console.error("Quote order lookup failed:", error?.message || error);
+    return reply(event.replyToken, "目前無法確認訂單狀態，請稍後再試。");
+  }
   if (!pending || !order || order.status !== "awaiting_customer") {
     clearPendingQuoteOrder(event);
     rememberPendingRideTime(event, checked);
@@ -5161,14 +5698,48 @@ async function replyQuoteReservationTime(event, reservation) {
     return reply(event.replyToken,
       `已記下預約時間：${checked.rideTime}。\n請提供上下車地點，我幫您試算車資。`);
   }
-  const updatedOrder = await updateOrder(order.id, {
-    ride_time: checked.rideTime,
-    is_reservation: checked.isReservation,
-    scheduled_at: checked.scheduledAt
-  });
-  pending.createdAt = Date.now();
   const requirement = pending.requirement;
   const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
+  // 改預約時間可能跨東港深夜150時段邊界，報價卡金額須依新時間重估，
+  // 否則客人確認的是舊時段價格。
+  if (order.pickup && order.destination && typeof estimateRideFare === "function") {
+    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)()
+      .catch(() => null);
+    const estimate = settings
+      ? await estimateRideFare(
+          { pickup: order.pickup, destination: order.destination,
+            scheduledAt: checked.scheduledAt }, settings).catch(() => null)
+      : null;
+    if (Number.isFinite(estimate?.estimatedFare)) {
+      pending.baseEstimatedFare = estimate.estimatedFare;
+    }
+  }
+  // 條件更新：重估期間訂單若已被確認/取消，不可改已派單的時間/車資，
+  // 也不可重發報價卡讓客人對已處理訂單按確認。
+  let updatedOrder;
+  try {
+    updatedOrder = typeof updateOrderIfStatus === "function"
+      ? await updateOrderIfStatus(order.id, "awaiting_customer", {
+          ride_time: checked.rideTime,
+          is_reservation: checked.isReservation,
+          scheduled_at: checked.scheduledAt,
+          estimated_fare: pending.baseEstimatedFare + surcharge.total
+        })
+      : await updateOrder(order.id, {
+          ride_time: checked.rideTime,
+          is_reservation: checked.isReservation,
+          scheduled_at: checked.scheduledAt,
+          estimated_fare: pending.baseEstimatedFare + surcharge.total
+        });
+  } catch (error) {
+    console.error("Quote reservation time update failed:", error?.message || error);
+    return reply(event.replyToken, "目前無法更新預約時間，請稍後再試。");
+  }
+  if (!updatedOrder) {
+    clearPendingQuoteOrder(event);
+    return reply(event.replyToken, "這筆訂單已處理。");
+  }
+  pending.createdAt = Date.now();
   return replyMessages(event.replyToken, [
     { type: "text", text:
       `已記下預約時間：${checked.rideTime}。\n` +
@@ -5208,7 +5779,13 @@ function clearPendingQuoteOrder(event) {
 
 async function replyQuoteVehicleChange(event, signal) {
   const pending = getPendingQuoteOrder(event);
-  const order = pending ? await getOrder(pending.orderId) : null;
+  let order = null;
+  try {
+    order = pending ? await getOrder(pending.orderId) : null;
+  } catch (error) {
+    console.error("Quote order lookup failed:", error?.message || error);
+    return reply(event.replyToken, "目前無法確認訂單狀態，請稍後再試。");
+  }
   if (!pending || !order || order.status !== "awaiting_customer") {
     clearPendingQuoteOrder(event);
     rememberPendingVehicleRequirement(event, signal);
@@ -5218,11 +5795,27 @@ async function replyQuoteVehicleChange(event, signal) {
   const requirement = mergeVehicleRequirement(pending.requirement, signal);
   const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
   const totalEstimatedFare = pending.baseEstimatedFare + surcharge.total;
-  const updatedOrder = await updateOrder(order.id, {
-    estimated_fare: totalEstimatedFare,
-    passengers: requirement.passengers ?? order.passengers,
-    ride_details: mergeRideDetailsWithVehicle(order.ride_details, requirement, surcharge)
-  });
+  let updatedOrder;
+  try {
+    updatedOrder = typeof updateOrderIfStatus === "function"
+      ? await updateOrderIfStatus(order.id, "awaiting_customer", {
+          estimated_fare: totalEstimatedFare,
+          passengers: requirement.passengers ?? order.passengers,
+          ride_details: mergeRideDetailsWithVehicle(order.ride_details, requirement, surcharge)
+        })
+      : await updateOrder(order.id, {
+          estimated_fare: totalEstimatedFare,
+          passengers: requirement.passengers ?? order.passengers,
+          ride_details: mergeRideDetailsWithVehicle(order.ride_details, requirement, surcharge)
+        });
+  } catch (error) {
+    console.error("Quote vehicle change update failed:", error?.message || error);
+    return reply(event.replyToken, "目前無法更新車型需求，請稍後再試。");
+  }
+  if (!updatedOrder) {
+    clearPendingQuoteOrder(event);
+    return reply(event.replyToken, "這筆訂單已處理。");
+  }
   pending.requirement = requirement;
   pending.createdAt = Date.now();
   const label = vehicleRequirementLabel(requirement);
@@ -5323,13 +5916,18 @@ async function stopHumanHandoff(sourceKey) {
 
 async function setLineSourceMuted(sourceKey, muted) {
   if (!sourceKey) return;
-  const mutedSources = await getMutedLineSources();
-  if (muted) {
-    mutedSources.add(sourceKey);
-  } else {
-    mutedSources.delete(sourceKey);
-  }
-  await updateSetting(LINE_MUTED_SOURCES_SETTING, [...mutedSources]);
+  const task = async () => {
+    const mutedSources = await getMutedLineSources();
+    if (muted) {
+      mutedSources.add(sourceKey);
+    } else {
+      mutedSources.delete(sourceKey);
+    }
+    await updateSetting(LINE_MUTED_SOURCES_SETTING, [...mutedSources]);
+  };
+  // 讀-改-寫序列化：兩位客人同時轉真人/恢復不可互相覆寫靜音名單。
+  return typeof withSettingsWriteLock === "function"
+    ? withSettingsWriteLock(task) : task();
 }
 
 function normalizeLineText(value) {
@@ -5360,7 +5958,18 @@ function sendClaimError(res, error) {
 }
 
 function adminAuth(req, res, next) {
+  // 後台 token 失敗限流：同 IP 10 分鐘 60 次失敗後 429（防 token 爆破；
+  // 正常 refresh 一次 6 個請求，額度足夠誤填重試）。
+  const rateKey = typeof clientIpKey === "function"
+    ? clientIpKey(req, "admin-auth") : null;
+  if (rateKey && typeof authRateLimited === "function" &&
+      authRateLimited(rateKey, 60, 10 * 60 * 1000)) {
+    return res.status(429).json({ error: "嘗試次數過多，請稍後再試" });
+  }
   if (!isAdminToken(req.get("x-admin-token"))) {
+    if (rateKey && typeof recordAuthFailure === "function") {
+      recordAuthFailure(rateKey);
+    }
     return res.status(401).json({ error: "未授權" });
   }
   next();
@@ -5385,7 +5994,7 @@ async function driverJwtAuth(req, res, next) {
   }
 
   try {
-    req.driver = jwt.verify(token, process.env.JWT_SECRET);
+    req.driver = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ["HS256"] });
   } catch {
     return res.status(401).json({ error: "登入已過期，請重新登入" });
   }
@@ -5403,5 +6012,5 @@ async function driverJwtAuth(req, res, next) {
 }
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.6.2 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.6.3 listening on ${port}`);
 });

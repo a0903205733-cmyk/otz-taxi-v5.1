@@ -23,26 +23,33 @@ export function parseVehicleRequirement(text) {
   const input = String(text || "").trim();
   if (!input) return null;
 
+  // 先剝除被否定的車型（不要七人座要休旅＝休旅；取消七人座改一般車＝一般），
+  // 否則否定詞後面的替代車型會被舊車型蓋掉而多收加價。
+  const negatedVehicle = /(?:不用|不要|取消|不需|無需|免)\s*(?:七人座|7人座|七座|7座|休旅車|休旅|SUV)/iu.test(input);
+  const positive = input.replace(
+    /(?:不用|不要|取消|不需|無需|免)\s*(?:七人座|7人座|七座|7座|休旅車|休旅|SUV)/giu, " ");
   let vehicleType = null;
-  if (/(?:不用|不要|取消|改回|改成|換成|換回)?\s*(?:一般|普通|標準)(?:車|車型|轎車)?|轎車|不用七人座|不要七人座|不用休旅|不要休旅/u.test(input) &&
-      !/(?:七人座|7人座|休旅|SUV)/iu.test(input.replace(/不用七人座|不要七人座|不用休旅|不要休旅/gu, ""))) {
-    vehicleType = "standard";
-  } else if (/(?:七人座|7人座|七座|7座)/u.test(input)) {
+  if (/(?:七人座|7人座|七座|7座)/u.test(positive)) {
     vehicleType = "seven_seater";
-  } else if (/(?:休旅車|休旅|SUV)/iu.test(input)) {
+  } else if (/(?:休旅車|休旅|SUV)/iu.test(positive)) {
     vehicleType = "suv";
+  } else if (negatedVehicle ||
+      /(?:改回|改成|換成|換回|要|用)?\s*(?:一般|普通|標準)(?:車|車型|轎車)|轎車/u.test(positive) ||
+      /^(?:一般|普通|標準)[。!！~～\s]*$/u.test(positive.trim())) {
+    vehicleType = "standard";
   }
 
   // 人數：「五個人」「6人」「五位」；「七人座」的人不算人數，先剝掉車型詞。
   const withoutVehicle = input.replace(/(?:七人座|7人座|七座|7座)/gu, " ");
   let passengers = null;
-  const bigSmall = withoutVehicle.match(/([零〇一二兩三四五六七八九十\d]+)\s*大\s*([零〇一二兩三四五六七八九十\d]+)\s*小/u);
+  const bigSmall = withoutVehicle.match(/(?<![零〇一二兩三四五六七八九十\d])([零〇一二兩三四五六七八九十\d]{1,4})(?![零〇一二兩三四五六七八九十\d])\s*大\s*(?<![零〇一二兩三四五六七八九十\d])([零〇一二兩三四五六七八九十\d]{1,4})(?![零〇一二兩三四五六七八九十\d])\s*小/u);
   if (bigSmall) {
     const a = toCount(bigSmall[1]);
     const b = toCount(bigSmall[2]);
     if (a !== null && b !== null) passengers = a + b;
   } else {
-    const match = withoutVehicle.match(/(?:人數|乘客)?[：:\s]*([零〇一二兩三四五六七八九十\d]+)\s*(?:位|個人|人)(?:乘客)?/u);
+    const match = withoutVehicle.match(/(?:人數|乘客)[：:\s]*([零〇一二兩三四五六七八九十\d]{1,4})(?![零〇一二兩三四五六七八九十\d])\s*(?:位|個人|人)?(?:乘客)?/u) ||
+      withoutVehicle.match(/(?<![零〇一二兩三四五六七八九十\d])([零〇一二兩三四五六七八九十\d]{1,4})(?![零〇一二兩三四五六七八九十\d])\s*(?:位|個人|人)(?:乘客)?/u);
     if (match) passengers = toCount(match[1]);
   }
   if (passengers !== null && (!Number.isInteger(passengers) || passengers <= 0 || passengers > 20)) {

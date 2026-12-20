@@ -58,10 +58,10 @@ export function parseRideRequest(text) {
     routeText
       .replace(/(?:要|需要|指定)?\s*(?:七人座|7人座|七座|7座|休旅車|休旅|SUV)/giu, " ")
       .replace(/(?:要|需要|指定)?\s*(?:[89]|八|九|十)\s*(?:[-~～至]\s*(?:[89]|九|十)\s*)?(?:人)?座/gu, " ")
-      .replace(/(?:及|和)?\s*(?:[零〇一二兩三四五六七八九十\d]+\s*(?:個|件)\s*)?(?:大咖|大|小)?\s*\d*\s*(?:吋|寸)?\s*(?:行李箱|登機箱|行李)/gu, " ")
-      .replace(/直\s*(?:\d{2,}|[一二兩三四五六七八九十百千]{2,})/gu, " "))
+      .replace(/(?:及|和)?\s*(?:(?<![零〇一二兩三四五六七八九十\d])[零〇一二兩三四五六七八九十\d]{1,4}(?![零〇一二兩三四五六七八九十\d])\s*(?:個|件)\s*)?(?:大咖|大|小)?\s*\d{0,4}(?!\d)\s*(?:吋|寸)?\s*(?:行李箱|登機箱|行李)/gu, " ")
+      .replace(/直\s*(?:\d{2,}(?!\d)|[一二兩三四五六七八九十百千]{2,10})/gu, " "))
     .replace(/(?:我要|我想要|想要|需要|指定)\s*(?=[,，、\s]|$)/gu, " ")
-    .replace(/(?:要\s*)?[一二兩三四五六七八九十\d]+\s*台車/gu, " ")
+    .replace(/(?:要\s*)?(?<![一二兩三四五六七八九十\d])[一二兩三四五六七八九十\d]{1,4}(?![一二兩三四五六七八九十\d])\s*台車/gu, " ")
     .replace(/^我要叫車\s*[,：:]*/u, "")
     .replace(/^叫車\s*[,：:]*/u, "")
     .replace(/\s+/g, " ")
@@ -123,6 +123,12 @@ export function parseScheduledAt(rideTime, now = new Date()) {
     month = Number(dateMatch[2]);
     day = Number(dateMatch[3]);
     explicitDate = true;
+    // 不存在日期（2/30、13/1、12/32、非閏年 2/29）不得被 Date 溢位
+    // 默默改成別天建預約單；回 null 讓呼叫端請客人重新確認。
+    const probe = new Date(Date.UTC(year, month - 1, day));
+    if (month < 1 || month > 12 || day < 1 ||
+        probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 ||
+        probe.getUTCDate() !== day) return null;
   }
 
   const base = new Date(Date.UTC(year, month - 1, day));
@@ -148,7 +154,8 @@ export function parseScheduledAt(rideTime, now = new Date()) {
   const clock = parseClock(text);
   if (!clock) return null;
   let { hour, minute } = clock;
-  if (/(下午|晚上|傍晚|晚間|今晚)/.test(text) && hour < 12) hour += 12;
+  if (/(晚上|晚間|今晚)/.test(text) && hour === 12) hour = 24; // 晚上12點＝當日結束的午夜
+  else if (/(下午|晚上|傍晚|晚間|今晚)/.test(text) && hour < 12) hour += 12;
   if (/(凌晨|半夜)/.test(text) && hour === 12) hour = 0;
   if (/中午/.test(text) && hour < 11) hour += 12;
 
@@ -214,7 +221,7 @@ export function isGroupRideRequest(text, parsed) {
 }
 
 export function hasRideIntent(text) {
-  return /我要叫車|幫我叫車|叫車|要\s*[一二兩三四五六七八九十\d]+\s*台車|需要\s*[一二兩三四五六七八九十\d]*\s*台車/u.test(String(text || ""));
+  return /我要叫車|幫我叫車|叫車|要\s*(?<![一二兩三四五六七八九十\d])[一二兩三四五六七八九十\d]{1,4}(?![一二兩三四五六七八九十\d])\s*台車|需要\s*(?<![一二兩三四五六七八九十\d])[一二兩三四五六七八九十\d]{0,4}(?![一二兩三四五六七八九十\d])\s*台車/u.test(String(text || ""));
 }
 
 export function isPlaceholderPlace(value) {
@@ -298,8 +305,8 @@ export function stripAddressPostalCode(value) {
 
 export function normalizeAddressInput(value) {
   return stripAddressPostalCode(value)
-    .replace(/([村里])\d+鄰/u, "$1")
-    .replace(/(\d+)之(\d+)(?=\s*(?:上車|$))/u, "$1-$2號")
+    .replace(/([村里])(?<!\d)\d{1,4}(?!\d)鄰/u, "$1")
+    .replace(/(?<!\d)(\d{1,6})(?!\d)之(?<!\d)(\d{1,6})(?!\d)(?=\s*(?:上車|$))/u, "$1-$2號")
     .replace(
     /^((?:(?:台灣|臺灣)?屏東縣)?東港)(?!鎮)(?=\s*[\p{Script=Han}]+(?:路|街|大道)(?:[一二三四五六七八九十\d]+段)?(?:\d|$))/u,
     "$1鎮"
@@ -399,19 +406,22 @@ function cleanFormPlace(value, stopPattern) {
 
 function extractPassengerCount(text) {
   const source = String(text || "").replace(/(?:七人座|7人座|七座|7座)/gu, " ");
-  let match = source.match(/([零〇一二兩三四五六七八九十\d]+)\s*大\s*([零〇一二兩三四五六七八九十\d]+)\s*小/u);
-  if (match) return toCount(match[1]) + toCount(match[2]);
-  match = source.match(/(?:人數|乘客)[：:\s]*([零〇一二兩三四五六七八九十\d]+)\s*(?:位|個人|人)?/u);
+  let match = source.match(/(?<![零〇一二兩三四五六七八九十\d])([零〇一二兩三四五六七八九十\d]{1,4})(?![零〇一二兩三四五六七八九十\d])\s*大\s*(?<![零〇一二兩三四五六七八九十\d])([零〇一二兩三四五六七八九十\d]{1,4})(?![零〇一二兩三四五六七八九十\d])\s*小/u);
+  if (match) {
+    const big = toCount(match[1]); const small = toCount(match[2]);
+    return big === null || small === null ? null : big + small;
+  }
+  match = source.match(/(?:人數|乘客)[：:\s]*([零〇一二兩三四五六七八九十\d]{1,4})(?![零〇一二兩三四五六七八九十\d])\s*(?:位|個人|人)?/u);
   if (match) return toCount(match[1]);
-  match = source.match(/([零〇一二兩三四五六七八九十\d]+)\s*(?:位|個人|人)(?:乘客)?/u);
+  match = source.match(/(?<![零〇一二兩三四五六七八九十\d])([零〇一二兩三四五六七八九十\d]{1,4})(?![零〇一二兩三四五六七八九十\d])\s*(?:位|個人|人)(?:乘客)?/u);
   return match ? toCount(match[1]) : null;
 }
 
 function removePassengerText(text) {
   return String(text || "")
-    .replace(/[零〇一二兩三四五六七八九十\d]+\s*大\s*[零〇一二兩三四五六七八九十\d]+\s*小/gu, " ")
-    .replace(/(?:人數|乘客)[：:\s]*[零〇一二兩三四五六七八九十\d]+\s*(?:位|個人|人)?/gu, " ")
-    .replace(/[零〇一二兩三四五六七八九十\d]+\s*(?:位|個人|人)(?:大人|成人|乘客)?/gu, " ");
+    .replace(/(?<![零〇一二兩三四五六七八九十\d])[零〇一二兩三四五六七八九十\d]{1,4}(?![零〇一二兩三四五六七八九十\d])\s*大\s*(?<![零〇一二兩三四五六七八九十\d])[零〇一二兩三四五六七八九十\d]{1,4}(?![零〇一二兩三四五六七八九十\d])\s*小/gu, " ")
+    .replace(/(?:人數|乘客)[：:\s]*[零〇一二兩三四五六七八九十\d]{1,4}(?![零〇一二兩三四五六七八九十\d])\s*(?:位|個人|人)?/gu, " ")
+    .replace(/(?<![零〇一二兩三四五六七八九十\d])[零〇一二兩三四五六七八九十\d]{1,4}(?![零〇一二兩三四五六七八九十\d])\s*(?:位|個人|人)(?:大人|成人|乘客)?/gu, " ");
 }
 
 function toCount(value) {
@@ -446,7 +456,7 @@ export function extractSingleAddressPickup(value) {
 // 不要交給 AI 自由發揮（AI 無法建單，更不可宣稱已安排尋車）。
 export function isRideRequestOnlyText(value) {
   const text = String(value || "").trim();
-  return /^(?:哈嘍|哈囉|你好|您好|早安|午安|晚安)?[，,\s]*(?:請問|請|麻煩(?:你|您)?)?\s*(?:幫我|替我)?\s*(?:我想|我想要|想要|想|我要|要|需要)?\s*叫車(?:喔|哦|啊|呀|啦|了|謝謝(?:你|您)?|麻煩了)?[。!！~～\s]*$/u.test(text) ||
+  return /^(?:哈嘍|哈囉|你好|您好|早安|午安|晚安)?[，,\s]*(?:請問|請|麻煩(?:你|您)?)?\s*(?:幫我|替我)?\s*(?:我想|我想要|想要|想|我要|要|需要)?\s*(?:叫車|預約叫車|訂車|約車|派車|用車)(?:喔|哦|啊|呀|啦|了|謝謝(?:你|您)?|麻煩了)?[。!！~～\s]*$/u.test(text) ||
     /^(?:請問)?(?:可以|能)叫車嗎[?？。!！~～\s]*$/u.test(text);
 }
 
@@ -491,11 +501,13 @@ export function isPaymentNoticeText(value) {
   const text = String(value || "").normalize("NFKC").trim();
   if (!text) return false;
   if (/(?:後五碼|末五碼|帳號後|帳戶後)/u.test(text)) return true;
-  if (/(?:已|已經|剛剛?|完成)(?:轉帳|匯款|付款|付清|付好|付了|支付)/u.test(text)) return true;
-  if (/(?:轉帳|匯款|付款|支付)(?:完成|好了|成功)/u.test(text)) return true;
+  if (/(?:已|已經|剛剛?|完成)(?:轉帳|匯款|付款|付清|付好|付了|支付|付)/u.test(text)) return true;
+  if (/(?:轉帳|匯款|付款|付錢|支付)(?:完成|好了|成功|了|囉|喔)/u.test(text)) return true;
+  if (/(?:街口|line\s*pay)\s*(?:付|支付)(?:好了|完成|了|囉)/iu.test(text)) return true;
   if (/(?:轉帳|匯款|款項|錢)(?:已|已經)?(?:轉|匯|付)(?:過去|過去了|好了|完成|出去了?)/u.test(text)) return true;
   if (/(?:街口|line\s*pay|銀行|郵局)?\s*(?:帳戶|帳號).{0,12}(?:收到|入帳|確認)/iu.test(text)) return true;
-  if (/(?:請|麻煩).{0,8}(?:確認|查看|看看|查).{0,8}(?:收款|入帳|收到|轉帳|匯款)/u.test(text)) return true;
+  // 「請確認收到（預約）」不是付款通知；須帶收款/入帳/轉帳等金錢語境。
+  if (/(?:請|麻煩).{0,8}(?:確認|查看|看看|查).{0,8}(?:收款|入帳|轉帳|匯款|收到.{0,4}(?:錢|款))/u.test(text)) return true;
   if (/(?:有沒有|是否|確認).{0,6}(?:收到|入帳)/u.test(text) &&
       /(?:轉帳|匯款|付款|街口|line\s*pay|帳戶|帳號|\$\s*\d|\d+\s*元)/iu.test(text)) return true;
   return false;

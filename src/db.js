@@ -1,10 +1,22 @@
 import { createClient } from "@supabase/supabase-js";
 import crypto from "crypto";
 
+// DB 請求一律 10 秒 timeout：Supabase/PostgREST 掛住時不可無限卡死
+// webhook 同源佇列與 API 請求；逾時以錯誤降級（呼叫端回覆失敗/稍後再試，
+// 不假裝成功）。呼叫端已帶 signal 時以其為準。
+const DB_TIMEOUT_MS = 10000;
+function fetchWithTimeout(input, init = {}) {
+  return fetch(input, {
+    ...init,
+    signal: init.signal || AbortSignal.timeout(DB_TIMEOUT_MS)
+  });
+}
+
 const db = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SECRET_KEY,
-  { auth: { persistSession: false, autoRefreshToken: false } }
+  { auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: fetchWithTimeout } }
 );
 
 export async function createOrder(values) {
@@ -12,7 +24,11 @@ export async function createOrder(values) {
   if (!error) return data;
   // v5.5 fleet 欄位 migration 未跑時退回相容寫法（來源另記在 ride_details），
   // 不讓訂單因欄位未建而失敗；migration 跑完後自動寫入 fleet 欄位。
-  if (values?.fleet && /fleet/iu.test(error.message || "")) {
+  // 只在「fleet 欄位不存在」類錯誤重試：其他含 fleet 字樣的錯誤
+  // （連線/逾時等）重送 insert 可能在第一筆其實已寫入時造成重複訂單。
+  if (values?.fleet &&
+      /(?:column|schema cache)[^\n]*fleet|fleet[^\n]*(?:column|does not exist)/iu
+        .test(error.message || "")) {
     const { fleet, ...rest } = values;
     const retry = await db.from("orders").insert(rest).select("*").single();
     if (retry.error) throw retry.error;
@@ -39,6 +55,37 @@ export async function updateOrder(id, values) {
   if (error) throw error;
   if (!data) throw new Error("ORDER_NOT_FOUND");
   return data;
+}
+
+// 條件式更新：僅當訂單仍為預期狀態才更新，回 null 代表已被處理
+// （防報價卡連點/重送造成重複派單的競態）。
+export async function updateOrderIfStatus(id, expectedStatus, values) {
+  const { data, error } = await db.from("orders").update(values)
+    .eq("id", id).eq("status", expectedStatus).select("*").maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+
+// 收款原子搶佔：僅已完成且未付款才標記 paid，回 null 代表已被收款
+// （防雙擊/併發重複建 payment）。
+export async function updateOrderIfUnpaid(id, values) {
+  const { data, error } = await db.from("orders").update(values)
+    .eq("id", id).eq("status", "completed")
+    .or("payment_status.is.null,payment_status.neq.paid")
+    .select("*").maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+
+// 改車資條件更新：僅未收款且未取消才改，避免與收款競態時
+// 車資在已收款後被改掉、與收據金額不一致。回 null 代表狀態已變。
+export async function updateOrderFareIfUnpaid(id, amount) {
+  const { data, error } = await db.from("orders").update({ final_fare: amount })
+    .eq("id", id).neq("status", "cancelled")
+    .or("payment_status.is.null,payment_status.neq.paid")
+    .select("*").maybeSingle();
+  if (error) throw error;
+  return data || null;
 }
 
 export async function claimOrder(orderId, driverId, finalFare = null) {
@@ -78,10 +125,12 @@ export async function updateDriver(id, values) {
 
 
 export async function getDriverByUsername(username) {
+  // ilike pattern 跳脫：%/_ 不得當萬用字元匹配他人帳號（登入/註冊查重）。
+  const pattern = String(username || "").replace(/[\\%_]/gu, "\\$&");
   const { data, error } = await db
     .from("drivers")
     .select("*")
-    .ilike("username", username)
+    .ilike("username", pattern)
     .maybeSingle();
 
   if (error) throw error;

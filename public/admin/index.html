@@ -163,8 +163,8 @@ async function addVehicle(){
 async function toggleVehicle(id){await api(`/api/admin/vehicles/${id}/toggle`,{method:"POST"});await refresh()}
 
 function renderVehicles(){
-  vehicles.innerHTML=vehicleData.length?vehicleData.map(v=>`<div class="card"><b>${esc(v.plate)}</b><br>${esc([v.brand,v.model].filter(Boolean).join(" "))}<br>顏色：${esc(v.color||"—")}｜座位：${v.seats}<br>狀態：${v.is_active?"啟用":"停用"}<br><br><button class="${v.is_active?"red":"green"}" onclick="toggleVehicle(${v.id})">${v.is_active?"停用":"啟用"}</button></div>`).join(""):"尚未建立車輛";
-  dVehicleId.innerHTML='<option value="">未指派車輛</option>'+vehicleData.filter(v=>v.is_active).map(v=>`<option value="${v.id}">${esc(v.plate)}｜${esc(v.model)}</option>`).join("");
+  vehicles.innerHTML=vehicleData.length?vehicleData.map(v=>`<div class="card"><b>${esc(v.plate)}</b><br>${esc([v.brand,v.model].filter(Boolean).join(" "))}<br>顏色：${esc(v.color||"—")}｜座位：${Number(v.seats)||0}<br>狀態：${v.is_active?"啟用":"停用"}<br><br><button class="${v.is_active?"red":"green"}" onclick="toggleVehicle(${Number(v.id)||0})">${v.is_active?"停用":"啟用"}</button></div>`).join(""):"尚未建立車輛";
+  dVehicleId.innerHTML='<option value="">未指派車輛</option>'+vehicleData.filter(v=>v.is_active).map(v=>`<option value="${Number(v.id)||0}">${esc(v.plate)}｜${esc(v.model)}</option>`).join("");
 }
 
 async function toggleDriver(id){
@@ -186,7 +186,7 @@ function renderDrivers(){
       角色：${esc(d.member_role||"driver")}<br>
       狀態：${esc(d.status)}<br>
       啟用：${d.is_active?"是":"否"}<br><br>
-      <button class="${d.is_active?"red":"green"}" onclick="toggleDriver(${d.id})">
+      <button class="${d.is_active?"red":"green"}" onclick="toggleDriver(${Number(d.id)||0})">
         ${d.is_active?"停用":"啟用"}
       </button>
     </div>`).join(""):"尚未建立司機";
@@ -195,21 +195,21 @@ function renderDrivers(){
 function renderOrders(){
   const card=o=>`
     <div class="order">
-      <b>${String(o.fleet||"otz").toUpperCase()}-${String(o.id).padStart(6,"0")}</b>｜${esc(o.status)}${o.is_reservation?"｜📅 預約單":""}
+      <b>${esc(String(o.fleet||"otz").toUpperCase())}-${String(Number(o.id)||0).padStart(6,"0")}</b>｜${esc(o.status)}${o.is_reservation?"｜📅 預約單":""}
       <div class="route">${esc(o.pickup)} → ${esc(o.destination)}</div>
       ${o.ride_details?`<div class="meta">特殊要求／備註：${esc(o.ride_details).replace(/\n/g,"<br>")}</div>`:""}
       <div class="meta">
-        預約：${esc(o.ride_time||"未提供")}｜車資：${o.destination==="尚未提供"?"待確認":`${o.final_fare||o.estimated_fare||0} 元`}<br>
+        預約：${esc(o.ride_time||"未提供")}｜車資：${o.destination==="尚未提供"?"待確認":`${Number(o.final_fare||o.estimated_fare)||0} 元`}<br>
         司機：${esc(o.driver_name||"未指派")}
         ｜付款：${esc(o.payment_status||"unpaid")}
       </div>
       <div class="actions">
-        ${o.status==="pending"?`<button class="green" onclick="assign(${o.id},${o.estimated_fare||0})">派單</button>`:""}
-        ${o.status==="accepted"?`<button class="blue" onclick="orderAction(${o.id},'complete')">完成</button>`:""}
-        ${!["completed","cancelled"].includes(o.status)?`<button class="gray" onclick="editFare(${o.id},${o.final_fare||o.estimated_fare||0})">修改車資</button>`:""}
-        ${!["completed","cancelled"].includes(o.status)?`<button class="red" onclick="orderAction(${o.id},'cancel')">取消</button>`:""}
-        <button class="gray" onclick="rebook(${o.id})">再次叫車</button>
-        ${o.status==="completed"&&o.payment_status!=="paid"?`<button onclick="recordPayment(${o.id},${o.final_fare||o.estimated_fare||0})">收款</button>`:""}
+        ${o.status==="pending"?`<button class="green" onclick="assign(${Number(o.id)||0},${Number(o.estimated_fare)||0})">派單</button>`:""}
+        ${o.status==="accepted"?`<button class="blue" onclick="orderAction(${Number(o.id)||0},'complete')">完成</button>`:""}
+        ${!["completed","cancelled"].includes(o.status)?`<button class="gray" onclick="editFare(${Number(o.id)||0},${Number(o.final_fare||o.estimated_fare)||0})">修改車資</button>`:""}
+        ${!["completed","cancelled"].includes(o.status)?`<button class="red" onclick="orderAction(${Number(o.id)||0},'cancel')">取消</button>`:""}
+        <button class="gray" onclick="rebook(${Number(o.id)||0})">再次叫車</button>
+        ${o.status==="completed"&&o.payment_status!=="paid"?`<button onclick="recordPayment(${Number(o.id)||0},${Number(o.final_fare||o.estimated_fare)||0})">收款</button>`:""}
       </div>
     </div>`;
   const active=orderData.filter(o=>!["completed","cancelled"].includes(o.status));
@@ -225,12 +225,12 @@ async function editFare(id,current){const value=prompt("最終車資",current);i
 function renderSettings(){sFleetName.value=settingsData.fleet_name||"OTZ 車隊";sBaseFare.value=settingsData.base_fare??60;sPerKm.value=settingsData.per_km??20;sPerMinute.value=settingsData.per_minute??2;sNight.value=settingsData.night_surcharge??0;sToll.value=settingsData.default_toll??0;sWelcome.value=settingsData.line_welcome_message||"";sIgnored.value=(settingsData.ignored_keywords||[]).join(",")}
 async function saveSettings(){await api("/api/admin/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({fleet_name:sFleetName.value,base_fare:Number(sBaseFare.value),per_km:Number(sPerKm.value),per_minute:Number(sPerMinute.value),night_surcharge:Number(sNight.value),default_toll:Number(sToll.value),line_welcome_message:sWelcome.value,ignored_keywords:sIgnored.value.split(",").map(x=>x.trim()).filter(Boolean)})});await refresh()}
 
-function renderCustomers(){customers.innerHTML=customerData.length?customerData.map(c=>`<div class="card"><b>${esc(c.name||"LINE 客戶")}</b><br>電話：${esc(c.phone||"未登記")}<br>類型：${esc(c.customer_type)}<br>車隊：${esc((c.fleet||"otz").toUpperCase())}<br>真人專屬：${c.human_only?"開（機器人不回復）":"關"}<br><button class="gray" onclick="editCustomer(${c.id})">編輯</button> <button class="${c.human_only?"red":"green"}" onclick="toggleHumanOnly(${c.id},${c.human_only?"false":"true"})">${c.human_only?"取消真人專屬":"設為真人專屬"}</button></div>`).join(""):"尚無客戶資料"}
+function renderCustomers(){customers.innerHTML=customerData.length?customerData.map(c=>`<div class="card"><b>${esc(c.name||"LINE 客戶")}</b><br>電話：${esc(c.phone||"未登記")}<br>類型：${esc(c.customer_type)}<br>車隊：${esc((c.fleet||"otz").toUpperCase())}<br>真人專屬：${c.human_only?"開（機器人不回復）":"關"}<br><button class="gray" onclick="editCustomer(${Number(c.id)||0})">編輯</button> <button class="${c.human_only?"red":"green"}" onclick="toggleHumanOnly(${Number(c.id)||0},${c.human_only?"false":"true"})">${c.human_only?"取消真人專屬":"設為真人專屬"}</button></div>`).join(""):"尚無客戶資料"}
 async function toggleHumanOnly(id,enabled){if(!confirm(enabled?"設為真人專屬後，機器人將完全不回復這位客人，確定？":"取消真人專屬，恢復機器人回復？"))return;await api(`/api/admin/customers/${id}/human-only`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({human_only:enabled})});await refresh()}
 async function editCustomer(id){const c=customerData.find(x=>x.id===id);const name=prompt("姓名",c.name||"");if(name===null)return;const phone=prompt("電話",c.phone||"");if(phone===null)return;const customer_type=prompt("類型：regular／vip／blacklist",c.customer_type);if(!customer_type)return;const notes=prompt("備註",c.notes||"");await api(`/api/admin/customers/${id}`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,phone,customer_type,notes})});await refresh()}
 function renderAudit(){auditLogs.innerHTML=auditData.slice(0,50).map(a=>`<div>${new Date(a.created_at).toLocaleString()}｜${esc(a.actor_type)}｜${esc(a.action)}｜${esc(a.entity_type)} ${esc(a.entity_id||"")}</div>`).join("")||"尚無操作紀錄"}
 
-function connectRealtime(){if(eventSource||!token)return;eventSource=new EventSource(`/api/events?adminToken=${encodeURIComponent(token)}`);eventSource.onmessage=()=>refresh();eventSource.onerror=()=>{eventSource.close();eventSource=null;setTimeout(connectRealtime,3000)}}
+async function connectRealtime(){if(eventSource||!token)return;try{const{ ticket }=await api("/api/admin/events-ticket",{method:"POST"});eventSource=new EventSource(`/api/events?ticket=${encodeURIComponent(ticket)}`);eventSource.onmessage=()=>refresh();eventSource.onerror=()=>{eventSource.close();eventSource=null;setTimeout(connectRealtime,3000)}}catch{setTimeout(connectRealtime,3000)}}
 function notifyNewOrders(){const pending=new Set(orderData.filter(o=>o.status==="pending").map(o=>o.id));const added=[...pending].filter(id=>!previousPending.has(id));if(previousPending.size&&added.length){const body=`新增 ${added.length} 筆待接訂單`;beep();notifyNativeApp(body);if("Notification" in window&&Notification.permission==="granted")new Notification("OTZ 新訂單",{body})}previousPending=pending;if("Notification" in window&&Notification.permission==="default")Notification.requestPermission()}
 function notifyNativeApp(body){if(window.OTZApp&&typeof window.OTZApp.notifyNewOrder==="function")window.OTZApp.notifyNewOrder("OTZ 新訂單",body)}
 function beep(){const AudioContextClass=window.AudioContext||window.webkitAudioContext;if(!AudioContextClass)return;const c=new AudioContextClass(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=880;g.gain.value=.12;o.start();o.stop(c.currentTime+.25)}

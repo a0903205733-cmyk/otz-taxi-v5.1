@@ -6,6 +6,9 @@ import { LruTtlCache, apiCacheEnabled, ROUTE_CACHE_MAX, ROUTE_TTL_MS } from "./a
 // 只用在首次查詢的報價，不進快取，命中時報價時間用一般 duration（預估）。
 // 只在記憶體，不寫 DB/log。司機 ETA（getPickupEtaMinutes）不快取。
 const routeCache = new LruTtlCache({ max: ROUTE_CACHE_MAX });
+// Routes API 必須有 timeout：無 timeout 時 Google 端掛住會連帶卡死
+// 該客人的同源事件佇列（後續確認/取消全排隊）。與 locations/ai 一致 8 秒。
+const TIMEOUT_MS = 8000;
 export const __routeCacheForTests = routeCache;
 
 function routeCacheKey(origin, destination) {
@@ -73,7 +76,8 @@ export async function getRouteBetweenLocations(originLocation, destinationLocati
       computeAlternativeRoutes: true,
       languageCode: "zh-TW",
       units: "METRIC"
-    })
+    }),
+    signal: AbortSignal.timeout(TIMEOUT_MS)
   });
 
   const raw = await response.text();
@@ -138,7 +142,8 @@ export async function getPickupEtaMinutes(latitude, longitude, pickup, apiKey) {
       computeAlternativeRoutes: true,
       languageCode: "zh-TW",
       units: "METRIC"
-    })
+    }),
+    signal: AbortSignal.timeout(TIMEOUT_MS)
   });
 
   const raw = await response.text();

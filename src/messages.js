@@ -1,11 +1,11 @@
-import { fleetBrand, fleetCode, fleetFareSettings, fleetReservationCancelReminder } from "./fleets.js";
+import { fleetBrand, fleetCode, fleetFareSettings, fleetReservationCancelReminder, orderFleet } from "./fleets.js";
 
 // 訂單編號依來源車隊前綴（SYD-/NTR-/OTZ-），序號為 orders 共用流水號，不重號。
 // 接受 orderNo(order)、orderNo(id, fleet)；未給車隊時預設 OTZ（舊單相容）。
 export const orderNo = (idOrOrder, fleet) => {
   const isOrder = idOrOrder && typeof idOrOrder === "object";
   const id = isOrder ? idOrOrder.id : idOrOrder;
-  const code = fleetCode(fleet || (isOrder ? idOrOrder.fleet : undefined));
+  const code = fleetCode(fleet || (isOrder ? orderFleet(idOrOrder) : undefined));
   return `${code}-${String(id).padStart(6, "0")}`;
 };
 
@@ -26,7 +26,7 @@ export function pickupOnlyFlex(order) {
       header: {
         type: "box", layout: "vertical",
         contents: [
-          { type: "text", text: `🚕 ${fleetBrand(order.fleet)}`, weight: "bold", size: "xl" },
+          { type: "text", text: `🚕 ${fleetBrand(orderFleet(order))}`, weight: "bold", size: "xl" },
           { type: "text", text: "叫車需求已送出", size: "sm", color: "#777777" }
         ]
       },
@@ -49,7 +49,16 @@ export function pickupOnlyFlex(order) {
 // settings 為呼叫端已載入的設定（可為全域 settings 或該車隊 fare settings）；
 // 未傳時退回車隊預設。低消/取消提醒依實際設定顯示，不再永遠用預設值。
 export function quoteFlex(order, settings = null) {
-  const fareCfg = fleetFareSettings(settings || {}, order.fleet || "otz", {});
+  const fleet = orderFleet(order);
+  const recomputed = fleetFareSettings(settings || {}, fleet, {});
+  // settings 已是該車隊解析後的費率（如 env FARE_<車隊>_* 覆寫結果）時
+  // 直接採用其數值，避免重算時 env 覆寫遺失、顯示低消與實際報價不一致。
+  const fareCfg = settings?.fleet === fleet
+    ? { ...recomputed, ...Object.fromEntries(
+        ["base_fare", "per_km", "per_minute", "min_fare", "cancellation_fee",
+         "reservation_cancel_notice_minutes"].filter(key =>
+          Number.isFinite(Number(settings[key]))).map(key => [key, Number(settings[key])])) }
+    : recomputed;
   const cancelReminder = order.is_reservation
     ? fleetReservationCancelReminder(fareCfg) : "";
   const row = (label, value) => ({
@@ -70,7 +79,7 @@ export function quoteFlex(order, settings = null) {
         type: "box",
         layout: "vertical",
         contents: [
-          { type: "text", text: `🚖 ${fleetBrand(order.fleet)}`, weight: "bold", size: "xl" },
+          { type: "text", text: `🚖 ${fleetBrand(orderFleet(order))}`, weight: "bold", size: "xl" },
           { type: "text", text: "叫車估價", size: "sm", color: "#777777" }
         ]
       },

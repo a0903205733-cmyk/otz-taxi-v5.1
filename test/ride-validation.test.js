@@ -767,7 +767,8 @@ for (const fareIntent of [false, true]) {
     }
     assert.equal(calls.orders.length, 0);
     // fare-intent/試算請求解析不出地點改回引導文字，不再沉默；仍不寫入任何地址。
-    assert.equal(calls.replies.length, fareIntent ? 5 : 2);
+    // 第8輪：無 pending 的裸 1/2 也回引導（pending 遺失/過期不沉默），各多 2 則。
+    assert.equal(calls.replies.length, fareIntent ? 7 : 4);
     for (const text of calls.replies) assert.ok(/(?:上車|下車|上下車)地點|真人客服/u.test(text), text);
     assert.equal(calls.confirmations.length, 0);
     assert.equal(calls.customerWrites, 0);

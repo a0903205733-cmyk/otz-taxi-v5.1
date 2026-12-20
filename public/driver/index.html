@@ -132,21 +132,21 @@ async function refresh(){
     const orders=await api("/api/driver/orders");
     notifyNewOrders(orders);
     list.innerHTML=orders.length?orders.map(card).join(""):"<div class='card'>目前沒有訂單</div>";
-  }catch(e){list.innerHTML=`<div class='card'>${e.message}</div>`}
+  }catch(e){list.innerHTML=`<div class='card'>${esc(e.message)}</div>`}
 }
 
 function card(o){
   const mine=Number(o.assigned_driver_id)===Number(me.id);
   return `<section class="card">
-    <b>${String(o.fleet||"otz").toUpperCase()}-${String(o.id).padStart(6,"0")}</b>${o.is_reservation?"｜📅 預約單":""}
+    <b>${esc(String(o.fleet||"otz").toUpperCase())}-${String(Number(o.id)||0).padStart(6,"0")}</b>${o.is_reservation?"｜📅 預約單":""}
     <div class="route">${esc(o.pickup)} → ${esc(o.destination)}</div>
       ${o.ride_details?`<div class="meta">特殊要求／備註：${esc(o.ride_details).replace(/\n/g,"<br>")}</div>`:""}
     <div class="meta">
       預約：${esc(o.ride_time||"未提供")}<br>
-      人數：${o.passengers||"未提供"} 位<br>
-      車資：${o.destination==="尚未提供"?"待確認":`${o.final_fare||o.estimated_fare||0} 元`}
+      人數：${Number(o.passengers)||"未提供"} 位<br>
+      車資：${o.destination==="尚未提供"?"待確認":`${Number(o.final_fare||o.estimated_fare)||0} 元`}
     </div>
-    ${o.status==="pending"&&o.pickup_eta_minutes!=null?`<div class="meta">距上車點：約 ${o.pickup_eta_minutes} 分鐘／${o.pickup_distance_km} 公里（Google 最佳駕車路線）</div>`:""}
+    ${o.status==="pending"&&o.pickup_eta_minutes!=null?`<div class="meta">距上車點：約 ${Number(o.pickup_eta_minutes)||0} 分鐘／${Number(o.pickup_distance_km)||0} 公里（Google 最佳駕車路線）</div>`:""}
     <div class="actions">
       ${o.status==="pending"?`<button data-claim="${Number(o.id)}">我要接單</button>`:""}
       ${mine&&o.status==="accepted"&&!o.started_at?`<button class="blue" data-order-action="start" data-order-id="${Number(o.id)}">開始行程</button>`:""}
@@ -236,11 +236,14 @@ function locationError(error){
   locationStatus.textContent=`GPS：${messages[error.code]||error.message}`;
 }
 
-function connectRealtime(){
+async function connectRealtime(){
   if(eventSource||!authToken)return;
-  eventSource=new EventSource(`/api/events?driverToken=${encodeURIComponent(authToken)}`);
-  eventSource.onmessage=()=>refresh();
-  eventSource.onerror=()=>{eventSource.close();eventSource=null;setTimeout(connectRealtime,3000)};
+  try{
+    const { ticket }=await api("/api/driver/events-ticket",{method:"POST"});
+    eventSource=new EventSource(`/api/events?ticket=${encodeURIComponent(ticket)}`);
+    eventSource.onmessage=()=>refresh();
+    eventSource.onerror=()=>{eventSource.close();eventSource=null;setTimeout(connectRealtime,3000)};
+  }catch{setTimeout(connectRealtime,3000)}
 }
 
 function notifyNewOrders(orders){

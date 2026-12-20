@@ -84,7 +84,7 @@ export function parseMapsUrl(rawUrl) {
   const dataCoords = href.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/u);
   if (dataCoords) location = parseCoordinatePair(dataCoords[1], dataCoords[2]);
   if (!location) {
-    for (const key of ["q", "query", "ll", "center", "destination", "daddr"]) {
+    for (const key of ["origin", "q", "query", "ll", "center", "destination", "daddr"]) {
       const value = url.searchParams.get(key);
       const match = value?.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/u);
       if (match) {
@@ -105,8 +105,18 @@ export function parseMapsUrl(rawUrl) {
   let placeName = "";
   const placeMatch = url.pathname.match(/\/maps\/place\/([^/]+)/u);
   if (placeMatch) placeName = decodePlaceName(placeMatch[1]);
+  // 路線連結（/maps/dir/起點/終點/@地圖中心）：起點才是上車地點，
+  // @ 座標只是地圖中心，不可當上車座標。
+  const dirSegments = url.pathname.split("/maps/dir/")[1]?.split("/") || null;
+  if (dirSegments) {
+    const origin = decodePlaceName(dirSegments[0] || "");
+    const originCoords = origin.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/u);
+    // dir 連結的 @/!3d!4d 多為地圖中心或終點座標，一律不當上車座標。
+    location = originCoords ? parseCoordinatePair(originCoords[1], originCoords[2]) : null;
+    if (!originCoords && origin && !origin.startsWith("data=")) placeName = origin;
+  }
   if (!placeName) {
-    for (const key of ["q", "query", "destination", "daddr"]) {
+    for (const key of ["origin", "q", "query", "destination", "daddr"]) {
       const value = url.searchParams.get(key);
       if (value && !/^\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*$/u.test(value)) {
         placeName = decodePlaceName(value);

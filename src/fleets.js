@@ -35,6 +35,18 @@ export function fleetCode(fleet) {
   return FLEETS[normalizeFleet(fleet)].code;
 }
 
+// 訂單實際來源車隊：fleet 欄位為主；fleet migration 未跑時欄位不存在，
+// 改讀 ride_details 的「來源車隊：NTR/SYD」標記（createLineRideOrder 寫入）；
+// 兩者皆無視為 OTZ 舊單。歸屬/編號/品牌/派單參數/通知一律以此判定，
+// 避免 NTR/SYD 單被當 OTZ 單跨車隊確認/取消或用錯品牌與參數。
+export function orderFleet(order) {
+  const raw = String(order?.fleet || "").trim().toLowerCase();
+  if (FLEET_IDS.includes(raw)) return raw;
+  const marker = String(order?.ride_details || "")
+    .match(/來源車隊[：:]\s*(OTZ|NTR|SYD)/iu);
+  return marker ? marker[1].toLowerCase() : "otz";
+}
+
 // 每車隊 LINE channel 金鑰。OTZ 相容既有變數名
 // （LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN），
 // 新命名 LINE_CHANNEL_SECRET_OTZ / LINE_CHANNEL_ACCESS_TOKEN_OTZ 亦可，

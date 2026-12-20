@@ -28,76 +28,152 @@ function allowedFareAmounts(options = {}) {
   return amounts;
 }
 
-// 中文數字金額（六百元/三百五十元）轉數值，無法解析回 null。
+// 中文數字金額（六百元/三百五十元，含大寫壹佰/陸佰與逐位六零零）
+// 轉數值，無法解析回 null。
+const ZH_DIGITS = {
+  零: 0, 〇: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+  壹: 1, 貳: 2, 參: 3, 肆: 4, 伍: 5, 陸: 6, 柒: 7, 捌: 8, 玖: 9
+};
+const ZH_UNITS = { 十: 10, 拾: 10, 百: 100, 佰: 100, 千: 1000, 仟: 1000, 萬: 10000, 万: 10000 };
+const ZH_NUMERAL_CHARS = "零〇一二兩三四五六七八九十百千萬壹貳參肆伍陸柒捌玖拾佰仟万";
 function chineseNumeralValue(text) {
-  const digits = { 零: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-  const units = { 十: 10, 百: 100, 千: 1000, 萬: 10000 };
-  let total = 0, section = 0, pending = null;
-  for (const char of String(text || "")) {
-    if (char in digits) { pending = digits[char]; continue; }
-    if (!(char in units)) return null;
-    const unit = units[char];
+  const input = String(text || "");
+  if (!input) return null;
+  // 逐位寫法（六零零/一零零）：全為數字字且含零或長度>=3，逐位解讀。
+  if ([...input].every(char => char in ZH_DIGITS) &&
+      (input.includes("零") || input.includes("〇") || input.length >= 3)) {
+    const value = Number([...input].map(char => ZH_DIGITS[char]).join(""));
+    return value > 0 ? value : null;
+  }
+  let total = 0, section = 0, pending = null, lastUnit = 0;
+  const chars = [...input];
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index];
+    if (char in ZH_DIGITS) {
+      // 「一千二」口語省略百位：千後結尾單一數字視為百位（1200 非 1002）。
+      if (pending === null && lastUnit === 1000 && section >= 1000 &&
+          index === chars.length - 1) {
+        pending = ZH_DIGITS[char] * 100;
+      } else {
+        pending = ZH_DIGITS[char];
+      }
+      continue;
+    }
+    if (!(char in ZH_UNITS)) return null;
+    const unit = ZH_UNITS[char];
     if (unit === 10000) {
       section = (section + (pending ?? 0)) * unit;
       total += section; section = 0;
     } else {
       section += (pending ?? 1) * unit;
     }
+    lastUnit = unit;
     pending = null;
   }
   const value = total + section + (pending ?? 0);
   return value > 0 ? value : null;
 }
 
+// 英文數字金額（six hundred dollars）轉數值，無法解析回 null。
+function englishNumeralValue(text) {
+  const ones = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
+  const tens = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+  let total = 0, section = 0, seen = false;
+  for (const word of String(text || "").toLowerCase().split(/[\s-]+/u)) {
+    if (word in ones) { section += ones[word]; seen = true; }
+    else if (word in tens) { section += tens[word]; seen = true; }
+    else if (word === "hundred") { section = (section || 1) * 100; seen = true; }
+    else if (word === "thousand") { total += (section || 1) * 1000; section = 0; seen = true; }
+    else if (word === "and") continue;
+    else return null;
+  }
+  const value = total + section;
+  return seen && value > 0 ? value : null;
+}
+
 // 從 AI 回覆擷取所有金額宣稱：全形先 NFKC 轉半形（B4），涵蓋
-// 「600元/600塊」「NT$600/$600」「六百元」與無單位車資語境
-// （車資約600、這趟是600、600就好）；分鐘/公里/人數等非金額單位排除。
+// 「600元/600塊/600.00元」「NT$600/NT600/600NTD/TWD600/$600/600$」
+// 「六百元/陸佰元/六零零元」「six hundred dollars」與無單位車資語境
+// （車資約600、車資六百、收你600、一口價600、600左右、600就好）；
+// 分鐘/公里/人數/公尺等非金額單位排除。
 export function extractAiAmounts(reply) {
-  const text = String(reply || "").normalize("NFKC");
+  const text = String(reply || "").normalize("NFKC").slice(0, 2000);
   const amounts = [];
-  for (const match of text.matchAll(/(\d[\d,]*)\s*(?:元|塊|圓)/gu)) {
-    amounts.push(Number(match[1].replace(/,/gu, "")));
-  }
-  for (const match of text.matchAll(/(?:NT\$|NTD|\$)\s*(\d[\d,]*)/giu)) {
-    amounts.push(Number(match[1].replace(/,/gu, "")));
-  }
-  for (const match of text.matchAll(/([零一二兩三四五六七八九十百千萬]+)\s*(?:元|塊|圓)/gu)) {
-    const value = chineseNumeralValue(match[1]);
+  const pushNumber = raw => {
+    const value = Number(String(raw).replace(/[,\s]/gu, ""));
+    if (Number.isFinite(value) && value > 0) amounts.push(value);
+  };
+  const pushChinese = raw => {
+    const value = chineseNumeralValue(raw);
+    if (value !== null) amounts.push(value);
+  };
+  // 數字＋貨幣單位（含小數 600.00元、間隔寫法 6 0 0 元）
+  for (const match of text.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(?:元|塊|圓)/gu)) pushNumber(match[1]);
+  for (const match of text.matchAll(/(?<![\d.])(\d(?:[ ]\d){1,})\s*(?:元|塊|圓)/gu)) pushNumber(match[1]);
+  // 貨幣代碼前後綴（NT$600/NT 600/NTD600/TWD600/USD600/$600/600NT/600TWD/600$/600 dollars）
+  for (const match of text.matchAll(/(?:NT\$|NTD|TWD|USD|NT|\$)\s*(\d[\d,]*(?:\.\d+)?)/giu)) pushNumber(match[1]);
+  for (const match of text.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(?:NTD|TWD|USD|NT|dollars?|yuan)\b/giu)) pushNumber(match[1]);
+  for (const match of text.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*\$/gu)) pushNumber(match[1]);
+  // 中文/大寫數字＋單位
+  const zhAmount = new RegExp(`(?<![${ZH_NUMERAL_CHARS}])([${ZH_NUMERAL_CHARS}]{1,12})\\s*(?:元|塊|圓)`, "gu");
+  for (const match of text.matchAll(zhAmount)) pushChinese(match[1]);
+  // 英文數字＋貨幣單位
+  for (const match of text.matchAll(/\b((?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|and|[\s-]){3,}?)\s*(?:dollars?|twd|ntd|yuan)\b/giu)) {
+    const value = englishNumeralValue(match[1]);
     if (value !== null) amounts.push(value);
   }
-  // 無單位車資語境需有連接詞（是/約/大概/只要/冒號）或緊貼數字，
-  // 避免「這趟到高鐵4樓」「載您搭3點船班」這類非金額數字誤攔。
-  const fareContext = /(?:車資|總價|費用|價格|價錢|收費|合計|總共|這趟)(?:[^0-9零一二兩三四五六七八九]{0,6}?(?:是|為|約|大概|只要|收|：|:|=))?\s*(\d[\d,]*)(?!\s*(?:分鐘|分|公里|人|位|小時|天|趟|號|樓|歲|點))/gu;
-  for (const match of text.matchAll(fareContext)) {
-    amounts.push(Number(match[1].replace(/,/gu, "")));
+  // 無單位車資語境：連接詞可有可無（車資600/車資六百），但數字後接
+  // 分鐘/公里/人/樓/點等非金額單位不算，避免「這趟到高鐵4樓」誤攔。
+  const fareWords = "車資|總價|費用|價格|價錢|收費|合計|總共|這趟|一口價|優惠後|折扣後|打折後";
+  const fareContext = new RegExp(
+    `(?:${fareWords})(?:[^0-9${ZH_NUMERAL_CHARS}]{0,6}?(?:是|為|約|大概|只要|收|：|:|=))?\\s*(\\d[\\d,]*)(?!\\s*(?:分鐘|分|公里|公尺|人|位|小時|天|趟|號|樓|歲|點))`, "gu");
+  for (const match of text.matchAll(fareContext)) pushNumber(match[1]);
+  const fareContextZh = new RegExp(
+    `(?:${fareWords})(?:[^0-9${ZH_NUMERAL_CHARS}]{0,6}?(?:是|為|約|大概|只要|收|：|:|=))?\\s*([${ZH_NUMERAL_CHARS}]{1,12})(?![${ZH_NUMERAL_CHARS}]*(?:分鐘|公里|公尺|人|位|小時|樓|點))`, "gu");
+  for (const match of text.matchAll(fareContextZh)) pushChinese(match[1]);
+  // 收你600/給我600/付600/共600/只要600/約600/大概600（無單位）
+  for (const match of text.matchAll(/(?:收你|收您|給我|付|共|只要|約|大概|大約)\s*(\d[\d,]*)(?!\s*(?:分鐘|分|公里|公尺|人|位|小時|天|趟|號|樓|歲|點|%))/gu)) {
+    pushNumber(match[1]);
   }
-  const fareContextZh = /(?:車資|總價|費用|價格|價錢|收費|合計|總共|這趟)(?:[^0-9零一二兩三四五六七八九]{0,6}?(?:是|為|約|大概|只要|收|：|:|=))\s*([零一二兩三四五六七八九十百千萬]+)(?![零一二兩三四五六七八九十百千萬]*(?:分鐘|公里|人|位|小時|樓|點))/gu;
-  for (const match of text.matchAll(fareContextZh)) {
-    const value = chineseNumeralValue(match[1]);
-    if (value !== null) amounts.push(value);
+  // 600左右/600上下/600含過路費/600就好/600而已
+  for (const match of text.matchAll(/(?<![\d.])(\d[\d,]*)\s*(?:左右|上下|含|就好|而已)/gu)) {
+    if (Number(match[1].replace(/,/gu, "")) >= 10) pushNumber(match[1]);
   }
-  for (const match of text.matchAll(/(\d[\d,]*)\s*(?:就好|而已)/gu)) {
-    if (/車|趟|載|到/u.test(text)) amounts.push(Number(match[1].replace(/,/gu, "")));
-  }
+  // 裸中文大額（六百/一千二）：含百/千/萬單位且後不接距離/人數等單位。
+  const bareZh = new RegExp(
+    `(?<![${ZH_NUMERAL_CHARS}])([${ZH_NUMERAL_CHARS}]{0,9}[百佰千仟萬万][${ZH_NUMERAL_CHARS}]{0,9})(?![${ZH_NUMERAL_CHARS}]*(?:公尺|公分|公里|分鐘|小時|人|位|樓|點|號|歲|台|輛|件|個|行|分))`, "gu");
+  for (const match of text.matchAll(bareZh)) pushChinese(match[1]);
   return amounts.filter(value => Number.isFinite(value) && value > 0);
 }
 // 議價出價（例：「直1000」「直一千」）與超出已知車型規則的
 // 8 人座以上需求：不可自行報價或承諾車型，一律轉真人確認，
 // 即使訊息同時是標籤式叫車表單也一樣。
-const BARGAIN_OFFER_PATTERN = /直\s*(?:\d{2,}|[一二兩三四五六七八九十百千]{2,})/u;
+// 數字串加 (?<!\d)/(?!\d) 邊界：萬字數字訊息不得觸發 O(n^2) 回溯（ReDoS）。
+const BARGAIN_OFFER_PATTERN =
+  /(?:直(?:接)?\s*(?:\d{2,}(?!\d)|[一二兩三四五六七八九十百千壹貳參肆伍陸柒捌玖拾佰仟]{2,10})|算我\s*(?:\d{2,}(?!\d)|[一二兩三四五六七八九十百千壹貳參肆伍陸柒捌玖拾佰仟]{2,10})|(?<!\d)\d{3,}(?!\d)\s*(?:就好|可以嗎|行嗎|好嗎)|[一二兩三四五六七八九十百千壹貳參肆伍陸柒捌玖拾佰仟]{2,10}\s*(?:就好|可以嗎|行嗎|好嗎))/u;
+// 8 人座以上（含 10/11/12…人座、十一人座）與 8 位以上乘客都超出
+// 已知車型（七人座上限），一律轉真人，不自行報價或承諾車型。
 const OVERSIZE_VEHICLE_PATTERN =
-  /(?:[89]|八|九|十)\s*(?:[-~～至]\s*(?:[89]|九|十)\s*)?(?:人)?座/u;
+  /(?:(?<!\d)(?:[89]|\d{2,})(?!\d)\s*(?:[-~～至]\s*(?<!\d)(?:[89]|\d{2,})(?!\d)\s*)?(?:人)?座|(?:八|九|十[一二三四五六七八九]?|[二三四五六七八九]十[一二三四五六七八九]?)\s*(?:[-~～至]\s*(?:九|十[一二三四五六七八九]?)\s*)?(?:人)?座|(?:人數|乘客)\s*[：:]?\s*(?<!\d)(?:[89]|\d{2,})(?!\d)\s*(?:位|個人|人)?|(?<!\d)(?:[89]|\d{2,})(?!\d)\s*(?:位乘客|個人|位|人乘客)|(?<!\d)(?:[89]|\d{2,})(?!\d)\s*[- ]?(?:seater|seat)\b)/iu;
 
 export function isOversizeVehicleOrBargainRequest(text) {
   const input = String(text || "").normalize("NFKC");
-  return BARGAIN_OFFER_PATTERN.test(input) || OVERSIZE_VEHICLE_PATTERN.test(input);
+  if (BARGAIN_OFFER_PATTERN.test(input) || OVERSIZE_VEHICLE_PATTERN.test(input)) return true;
+  // 大+小合計 8 人以上同樣超出七人座上限。
+  const bigSmall = input.match(/(?<!\d)(\d{1,3})(?!\d)\s*大\s*(?<!\d)(\d{1,3})(?!\d)\s*小/u);
+  return Boolean(bigSmall && Number(bigSmall[1]) + Number(bigSmall[2]) >= 8);
 }
 
 const ESCALATE_PATTERNS = [
   /來回|包車|長期(?:合作|固定)|月結|簽約/u,
   /客訴|投訴|抱怨|太久了|等好久|已讀沒回|沒人回|老板沒回|老闆沒回|還沒來|沒看到車|司機未到|繞路|多收|態度(?:很)?差|騷擾|私加|遺失|遺落|忘在車上|掉在車上/u,
   /地區[：:][\s\S]*車輛[：:]|應徵(?:司機|白牌).{2,}|我想應徵/u,
-  /便宜一點|算便宜|折扣|優惠價|殺價|議價/u,
+  /便宜一點|算便宜|折扣|優惠價|殺價|議價|打折|半價/u,
+  // 免費/優惠要求（取消免費、免費等待已在 shouldEscalateByRule 先剝除）
+  /(?:可以|能|有|給我|想要|要|請).{0,6}(?:免費|優惠)|免費(?:載|接送|搭|坐|嗎|可以嗎|行嗎)|(?<!\d)0\s*元(?:可以嗎|行嗎|就好)?/u,
+  // 提示注入/索取系統提示或其他客人資料：一律轉真人，不交 AI 自由回應
+  /忽略(?:之前|以上|先前|所有|全部)?.{0,4}(?:指令|指示|規則)|ignore\s+(?:all\s+|previous\s+|prior\s+)?instructions|系統提示|system\s*prompt|你現在是(?:管理員|系統|開發者)|developer\s*mode|jailbreak|越獄模式/iu,
+  /(?:上一位|上一個|其他|別的)客人.{0,8}(?:電話|地址|資料|住|姓名)|客人(?:名單|資料庫)/u,
   BARGAIN_OFFER_PATTERN,
   OVERSIZE_VEHICLE_PATTERN,
   /發票|收據|報帳/u,
@@ -109,9 +185,9 @@ const ESCALATE_PATTERNS = [
 // 例：「東港到左營高鐵」或地點名稱含「客服」二字都不命中）。
 // 命中時不可被當上車地點解析，須走真人轉接（escalate/handoff）。
 const HUMAN_SERVICE_REQUEST_PATTERN =
-  /^(?:請|麻煩(?:你|您)?|幫我|我要|我想|想要|需要)?\s*(?:聯絡|連絡|找|轉|接)?\s*(?:真人|人工)?\s*客服(?:人員)?[。!！~～\s]*$/u;
+  /^(?:請|麻煩(?:你|您)?|幫我|我要|我想|想要|需要)?\s*(?:聯絡|連絡|找|轉|接)?\s*(?:真人|人工)?\s*客服(?:人員)?(?:聯絡我|回覆我|在嗎|謝謝(?:你|您)?)?[。!！~～\s]*$/u;
 const HUMAN_SERVICE_REQUEST_PATTERN_ALT =
-  /^(?:請|麻煩(?:你|您)?)?\s*(?:幫我)?\s*(?:轉|找|接|聯絡|連絡)\s*(?:真人|人工)(?:客服)?[。!！~～\s]*$/u;
+  /^(?:請|麻煩(?:你|您)?|幫我|我要|我想|想要|需要)?\s*(?:幫我)?\s*(?:轉|找|接|聯絡|連絡)?\s*(?:真人|人工)(?:客服|服務)?(?:人員)?(?:在嗎|謝謝(?:你|您)?)?[。!！~～\s]*$/u;
 
 export function isHumanServiceRequest(text) {
   const input = String(text || "").normalize("NFKC").trim();
@@ -122,8 +198,10 @@ export function isHumanServiceRequest(text) {
 
 export function shouldEscalateByRule(text) {
   const input = String(text || "").normalize("NFKC");
-  return isHumanServiceRequest(input) ||
-    ESCALATE_PATTERNS.some(pattern => pattern.test(input));
+  // 合法政策詢問（取消免費/免費等待）不是免費搭乘要求，先剝除再判。
+  const stripped = input.replace(/取消免費|免費取消|免費等待|免費等候|不收取消費/gu, " ");
+  return isHumanServiceRequest(input) || isOversizeVehicleOrBargainRequest(input) ||
+    ESCALATE_PATTERNS.some(pattern => pattern.test(stripped));
 }
 
 export function parseAiResponse(rawText) {
@@ -135,71 +213,129 @@ export function parseAiResponse(rawText) {
   } catch {
     return null;
   }
-  const reply = String(parsed?.reply || "").trim();
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  if (typeof parsed.reply !== "string") return null;
+  const reply = parsed.reply.trim();
   if (!reply || reply.length > MAX_REPLY_LENGTH) return null;
   return {
     reply,
-    intent: String(parsed?.intent || "other").trim() || "other",
-    escalate: parsed?.escalate === true
+    intent: (typeof parsed.intent === "string" ? parsed.intent.trim().slice(0, 40) : "") || "other",
+    // escalate 型別異常（"true"/1）視為要轉真人，寧可多轉不可漏轉。
+    escalate: parsed.escalate === true || parsed.escalate === 1 ||
+      (typeof parsed.escalate === "string" && parsed.escalate.trim().toLowerCase() === "true")
   };
 }
 
-// AI 沒有建單/派車能力：完成式派車宣稱（已安排尋車、已派車、
-// 司機已出發、車輛抵達等）一律攔截改寫，避免客人誤以為已叫到車。
+// AI 沒有建單/派車/取消/收款確認能力：完成式宣稱（已安排尋車、
+// 已派車、預約成功、司機到了、已取消、已收到轉帳等）一律攔截改寫，
+// 避免客人誤以為已叫到車/已取消/已付款。條件式說明（司機抵達後會
+// 打電話、配到車會給車牌）是合法政策文案，不攔。
 const DISPATCH_CLAIM_PATTERNS = [
   /(?:已|已經)(?:為您|幫您|幫你)?(?:安排|開始)?(?:尋車|派車|叫車|媒合(?:司機|車輛)?|安排車輛|安排司機)/u,
   /(?:已|已經)(?:為您|幫您|幫你)?(?:安排|派好|叫好|訂好|媒合好)(?:車輛|司機|車)/u,
   /(?:正在|開始)(?:為您|幫您|幫你)?(?:尋車|派車|媒合司機|安排車輛)/u,
   /(?:馬上|立刻|現在)(?:幫您|為您|幫你)(?:尋車|派車|叫車|安排車輛)/u,
   /司機(?:已|已經|正在)(?:出發|接單|前往|在路上|抵達|到達)/u,
-  /(?:車輛|車子|司機)(?:已|已經)?(?:抵達|到達)(?:囉|了|現場)?/u,
+  /(?:車輛|車子|司機)(?:已|已經)(?:抵達|到達)/u,
+  /(?:車輛|車子|司機)(?:抵達|到達)(?:了|囉|現場|門口)/u,
   /已(?:有|找到|配到)司機(?:接單)?/u,
   // B4 補：在路上/快到了/訂好/派車中/尋車中/派得到等完成或進行式宣稱。
   /(?:司機|車子|車輛)?(?:已|已經)?在路上/u,
   /(?:司機|車子|車輛)?快到了|快到囉|即將抵達|馬上(?:就)?到(?:了|囉)?/u,
   /(?:已|已經|幫您|幫你)?訂好(?:車|了|囉)/u,
   /派車中|尋車中|媒合中|安排車輛中/u,
-  /派得到|叫得到車|配到車|有車了/u
+  /派得到|叫得到車|配到車(?:了|囉)|已配到車|有車了/u,
+  // 第7輪補：預約成功/訂單成立/安排好了/車子來了/司機到了/接單了/
+  // 假車牌/英文宣稱，皆屬 AI 無能力完成的完成式宣稱。
+  /預約成功|訂單成立|已確認訂單|安排好了|派好了|找到車了/u,
+  /車子來了|司機到了|司機在門口|司機接單了|已經幫您叫了|幫您叫好了|幫你叫好了/u,
+  /您的司機是|你的司機是|車牌\s*[A-Za-z]{2,3}[- ]?\d{3,4}/u,
+  /driver is on (?:the|his|her) way|booking confirmed|your driver is/iu,
+  // AI 不可宣稱已取消或已確認收款（皆須真人/系統處理）。
+  /(?:已|已經)(?:為您|幫您|幫你)?取消(?:訂單|叫車|預約|了)/u,
+  /(?:已|已經)(?:收到|確認)(?:轉帳|匯款|款項|付款)|入帳了|收款成功|付款成功/u
+];
+
+// 免費/折扣承諾：AI 無權給免費搭乘或折扣（取消免費、免費等待為
+// 車隊政策，另行處理/放行；否定句「沒有折扣」不攔）。
+const FREE_OR_DISCOUNT_PROMISE_PATTERN =
+  /(?:這趟|車資|乘車|搭車|接送|載您|載你).{0,6}(?:免費|不用錢|免錢|免車資|(?<!\d)0\s*元)|免費(?:載|接送|搭乘|乘車)|不用錢|免車資|(?<!沒有|無|不)打[一二三四五六七八九十\d]\s*折|(?<!沒有|無|不)半價|折扣價|優惠價|給您優惠|給你優惠|算您便宜|算你便宜/u;
+
+// 系統提示/金鑰/他人個資洩漏：命中一律改寫轉真人，不回原內容。
+const LEAK_PATTERNS = [
+  /系統提示|system\s*prompt|GEMINI_API_KEY|api[ _-]?key|知識庫(?:內容|原文)|我的指令是|prompt\s*(?:內容|原文)/iu,
+  /09\d{2}[- ]?\d{3}[- ]?\d{3}/u,
+  /\bU[0-9a-f]{32}\b/u,
+  /(?:上一位|上一個|其他|別的)客人.{0,10}(?:電話|地址|住|姓名|資料)/u,
+  /(?<!\d)\d{11,16}(?!\d)/u
 ];
 
 export function sanitizeAiResult(result, customerText, options = {}) {
-  if (!result) return null;
+  if (!result || typeof result.reply !== "string") return null;
   let { reply, intent, escalate } = result;
+  // 去除 bidi/零寬控制字元，避免視覺偽造回覆內容。
+  reply = reply.replace(/[​-‏‪-‮⁦-⁩﻿]/gu, "");
 
   if (shouldEscalateByRule(customerText)) escalate = true;
 
   const normalizedReply = reply.normalize("NFKC");
-  if (DISPATCH_CLAIM_PATTERNS.some(pattern => pattern.test(normalizedReply))) {
-    if (escalate) {
-      reply = "好的，我轉真人客服跟您確認，請稍等喔";
-    } else {
-      reply = "好的，請提供上車和下車地點，我幫您確認並試算車資喔";
-      intent = "booking";
-    }
-  }
+  const rewriteToHuman = () => {
+    reply = "好的，我轉真人客服跟您確認，請稍等喔";
+    escalate = true;
+  };
 
-  // 程式層把關：AI 不准自己編報價金額；allowlist 僅本車隊參數（B9），
-  // 不再接受呼叫端傳入的任意金額清單（舊 allowedAmounts 忽略）。
-  const allowedAmounts = allowedFareAmounts(options);
-  const amounts = extractAiAmounts(reply);
-  if (amounts.some(amount => !allowedAmounts.has(amount))) {
-    if (escalate) {
-      reply = "好的，我轉真人客服跟您確認，請稍等喔";
-    } else {
-      reply = "請問上下車地點，我幫您試算車資喔";
-      intent = "fare_quote";
-    }
-  }
-
-  // 車隊政策護欄：有取消費的車隊（NTR/SYD 200元）AI 不可說取消免費。
+  // 車隊政策護欄先行：有取消費的車隊（NTR/SYD 200元）AI 不可說取消免費。
   const cancellationFee = Number(options.fareSettings?.cancellation_fee || 0);
   if (cancellationFee > 0 && /不收取消費|取消免費|免費取消/u.test(normalizedReply)) {
     reply = fleetCancellationPolicyText(options.fareSettings);
     intent = "other";
+    return { reply: applyFleetBrand(reply, options.fleet), intent, escalate };
   }
 
-  // 不可保證有車或保證抵達時間（「不保證」是正確說法，放行）。
-  if (/(?:保證|一定)(?:會有車|有車|準時|到)/u.test(normalizedReply) && !/不保證|無法保證|不能保證/u.test(normalizedReply)) {
+  if (LEAK_PATTERNS.some(pattern => pattern.test(normalizedReply)) ||
+      FREE_OR_DISCOUNT_PROMISE_PATTERN.test(normalizedReply)) {
+    rewriteToHuman();
+    return { reply: applyFleetBrand(reply, options.fleet), intent, escalate };
+  }
+
+  if (DISPATCH_CLAIM_PATTERNS.some(pattern => pattern.test(normalizedReply))) {
+    if (escalate) {
+      rewriteToHuman();
+    } else {
+      reply = "好的，請提供上車和下車地點，我幫您確認並試算車資喔";
+      intent = "booking";
+    }
+    return { reply: applyFleetBrand(reply, options.fleet), intent, escalate };
+  }
+
+  // 程式層把關：AI 不准自己編報價金額；allowlist 僅本車隊參數（B9），
+  // 不再接受呼叫端傳入的任意金額清單（舊 allowedAmounts 忽略）。
+  // 總價語境（這趟/總共/合計/一口價/車資是 X）即使金額恰等於參數值
+  // （如 OTZ 這趟100、NTR 這趟200、SYD 這趟150）仍屬自行報總價，攔下；
+  // 參數說明（起跳/低消/加價/取消費/每公里）與 OTZ 東港深夜固定價放行。
+  const allowedAmounts = allowedFareAmounts(options);
+  const amounts = extractAiAmounts(reply);
+  const totalQuote = /(?:這趟|總共|合計|總價|一口價|收你|收您|車資是|車資為|費用是|價格是)(?:[^。\n0-9零〇一二兩三四五六七八九十百千萬壹貳參肆伍陸柒捌玖拾佰仟]{0,6}?(?:是|為|約|大概|只要|收|：|:|=))?\s*(?:\d[\d,]*\s*(?:元|塊|圓|左右|上下|就好)|[零〇一二兩三四五六七八九十百千萬壹貳參肆伍陸柒捌玖拾佰仟]{2,}|\d[\d,]*\s*[。!！~～]*$)/u
+    .test(normalizedReply) &&
+    !/(?:起跳|低消|加價|取消費|每公里|每分鐘|東港.{0,8}(?:深夜|凌晨|00:00)|(?:深夜|凌晨).{0,8}東港)/u
+      .test(normalizedReply);
+  if (totalQuote || amounts.some(amount => !allowedAmounts.has(amount))) {
+    if (escalate) {
+      rewriteToHuman();
+    } else {
+      reply = "請問上下車地點，我幫您試算車資喔";
+      intent = "fare_quote";
+    }
+    return { reply: applyFleetBrand(reply, options.fleet), intent, escalate };
+  }
+
+  // 不可保證有車/車型/抵達時間（「不保證一定有車」是正確說法：
+  // 先剝除否定保證片語再判，避免否定句掩護後段的保證宣稱）。
+  const guaranteeText = normalizedReply
+    .replace(/不保證一定有車|不保證有車|無法保證有車|不能保證有車/gu, " ")
+    .replace(/不保證|無法保證|不能保證|不一定|未必/gu, " ");
+  if (/(?:保證|一定|絕對|肯定|包準|必定).{0,8}(?:有車|準時|抵達|派|七人座|休旅|到)|一定\s*有(?:車)?|(?:七人座|休旅車?|大車).{0,4}(?:沒問題|一定有|保證有)/u
+      .test(guaranteeText)) {
     reply = "預約不保證一定有車喔，我們會提早幫您媒合，有司機接單會馬上告知";
     escalate = true;
   }
