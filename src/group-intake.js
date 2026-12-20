@@ -1,16 +1,29 @@
 import { parseRideRequest } from "./parser.js";
+import { getFleetChannelConfig } from "./fleets.js";
 
 const DEFAULT_GROUPS = [
   "C0b0d5b3bce8b7d9cfe8eb2e133afeafa"
 ];
+
+// 客人/群組自填地點進派單訊息前清理（D1）：去除 {}（textV2 substitution
+// 偽造）、字面 \n/\r\n 與實際換行轉空白，避免偽造另一行派單格式。
+export function sanitizeDispatchField(value) {
+  return String(value ?? "")
+    .replace(/\\+r\\+n|\\+n|\\+r/gu, " ")
+    .replace(/[\r\n]+/gu, " ")
+    .replace(/[{}]/gu, "")
+    .replace(/[\u0000-\u001f\u007f]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
 
 export function formatIntakeDispatch(order) {
   if (order.ride_details !== "百回+30") return null;
   return [
     `訂單：01-${String(order.id).padStart(5, "0")}`,
     "60/20/2",
-    `上車地點：${order.pickup}`,
-    order.destination && order.destination !== "尚未提供" ? `下車地點：${order.destination}` : "",
+    `上車地點：${sanitizeDispatchField(order.pickup)}`,
+    order.destination && order.destination !== "尚未提供" ? `下車地點：${sanitizeDispatchField(order.destination)}` : "",
     "百回+30"
   ].filter(Boolean).join("\n");
 }
@@ -25,18 +38,27 @@ export function getIntakeGroupIds() {
     .map(value => value.trim()).filter(Boolean);
 }
 
+// D10：token 改走 getFleetChannelConfig("otz")（支援新舊變數名與引號清理），
+// bot info 查詢失敗降級回 "" 不拋錯，客人流程不被擋（Intake 暫停、
+// destination 路由檢查跳過）；失敗結果短暫快取避免每則訊息重打 API。
 export async function getMainBotId() {
-  const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
+  const token = getFleetChannelConfig("otz").accessToken;
   if (!token) return "";
   if (botCache.token === token && botCache.expiresAt > Date.now()) return botCache.id;
-  const response = await fetch("https://api.line.me/v2/bot/info", {
-    headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000)
-  });
-  if (!response.ok) throw new Error(`Main bot identity lookup failed: ${response.status}`);
-  const info = await response.json();
-  if (!info.userId) throw new Error("Main bot identity missing");
-  botCache = { token, id: info.userId, expiresAt: Date.now() + 3600000 };
-  return info.userId;
+  try {
+    const response = await fetch("https://api.line.me/v2/bot/info", {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000)
+    });
+    if (!response.ok) throw new Error(`Main bot identity lookup failed: ${response.status}`);
+    const info = await response.json();
+    if (!info.userId) throw new Error("Main bot identity missing");
+    botCache = { token, id: info.userId, expiresAt: Date.now() + 3600000 };
+    return info.userId;
+  } catch (error) {
+    console.error("Main bot identity lookup failed; degrading without intake routing:", error?.message || error);
+    botCache = { token, id: "", expiresAt: Date.now() + 60000 };
+    return "";
+  }
 }
 
 export function parseIntakeMention(event, mainBotId) {

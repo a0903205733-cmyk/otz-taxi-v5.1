@@ -272,9 +272,11 @@ export async function cancelIntakeBeforeArrival(orderId) {
 }
 
 export async function completeDispatchOrder(orderId) {
+  // D6：結案限 pending（awaiting_customer 報價未確認不可接單結案），
+  // 條件寫入 UPDATE 本身避免競態。
   const { data, error } = await db.from("orders").update({
     status: "completed", completed_at: new Date().toISOString()
-  }).eq("id", orderId).neq("status", "cancelled").neq("status", "completed")
+  }).eq("id", orderId).eq("status", "pending")
     .is("cancelled_at", null).is("completed_at", null).select("*").maybeSingle();
   if (error) throw error;
   return data;

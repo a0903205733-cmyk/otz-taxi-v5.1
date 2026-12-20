@@ -46,8 +46,10 @@ export function pickupOnlyFlex(order) {
   };
 }
 
-export function quoteFlex(order) {
-  const fareCfg = fleetFareSettings({}, order.fleet || "otz", {});
+// settings 為呼叫端已載入的設定（可為全域 settings 或該車隊 fare settings）；
+// 未傳時退回車隊預設。低消/取消提醒依實際設定顯示，不再永遠用預設值。
+export function quoteFlex(order, settings = null) {
+  const fareCfg = fleetFareSettings(settings || {}, order.fleet || "otz", {});
   const cancelReminder = order.is_reservation
     ? fleetReservationCancelReminder(fareCfg) : "";
   const row = (label, value) => ({

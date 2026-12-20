@@ -244,7 +244,7 @@ test("second completion accepts only standalone arrival and not the ETA label", 
   for (const text of ["抵達時間：15", "尚未抵達", "快抵達", "車牌/顏色/抵達時間：9820/白/15"]) {
     assert.equal(context.isDispatchArrivalText(text), false);
   }
-  const event = { replyToken: "reply", source: { userId: "driver-id" } };
+  const event = { replyToken: "reply", source: { type: "group", groupId: "C72bb1066c19a12f1655218370fb7f30a", userId: "driver-id" } };
   const message = "訂單：OTZ-000123\n抵達 @派單機器人2";
   await context.handleDispatchBotTagged(event, message);
   assert.equal(pushes[0].to, "customer");
