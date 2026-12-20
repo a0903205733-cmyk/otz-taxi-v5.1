@@ -35,7 +35,7 @@ import {
 } from "./vehicle-surcharge.js";
 import {
   createOrder, listOrders, getOrder, updateOrder, updateOrderIfStatus, updateOrderIfUnpaid, updateOrderFareIfUnpaid, claimOrder,
-  listDrivers, createDriver, updateDriver, deleteAllDrivers, deletePendingOrders,
+  listDrivers, createDriver, updateDriver, deleteAllDrivers, deletePendingOrders, cleanupExpiredOrders,
   getDriverByUsername, getDriverById,
   listVehicles, getVehicleById, createVehicle, updateVehicle,
   subscribeToFleetChanges, listSettings, updateSetting,
@@ -865,11 +865,11 @@ setInterval(() => {
     console.error("Driver missed-order sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.7 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.8 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.6.7",
+    version: "5.6.8",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -4237,7 +4237,7 @@ app.post("/api/admin/drivers", adminAuth, async (req, res) => {
 
 
 
-// v5.6.7：刪除全部未處理訂單（pending／尋車中，不可逆）。
+// v5.6.8：刪除全部未處理訂單（pending＋awaiting_customer，不可逆）。
 // 需 admin token＋確認文字；進行中/已完成/已取消保留；寫 audit log。
 app.delete("/api/admin/orders/pending", adminAuth, async (req, res) => {
   try {
@@ -6793,6 +6793,28 @@ async function driverJwtAuth(req, res, next) {
   }
 }
 
+// v5.6.8：已完成/已取消超過三天自動刪除——啟動時跑一次，之後每日定時。
+async function runOrderCleanup() {
+  try {
+    const result = await cleanupExpiredOrders();
+    if (result.deleted_orders > 0) {
+      await createAuditLog({
+        actor_type: "system",
+        action: "order.auto_cleanup",
+        entity_type: "order",
+        entity_id: "expired",
+        details: result
+      }).catch(() => {});
+    }
+    return result;
+  } catch (error) {
+    console.error("Order auto cleanup failed:", error?.message || error);
+    return null;
+  }
+}
+runOrderCleanup();
+setInterval(runOrderCleanup, 24 * 60 * 60 * 1000).unref?.();
+
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.6.5 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.6.8 listening on ${port}`);
 });

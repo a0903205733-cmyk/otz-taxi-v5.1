@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-// v5.6.7 刪除全部司機帳號：adminAuth 保護、確認文字、訂單保留、
+// v5.6.8 刪除全部司機帳號：adminAuth 保護、確認文字、訂單保留、
 // 刪除後列表空、audit log、後台二次確認按鈕。
 const serverSource = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 const dbSource = readFileSync(new URL("../src/db.js", import.meta.url), "utf8");
 const adminHtml = readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("version 5.6.7", () => assert.equal(pkg.version, "5.6.7"));
+test("version 5.6.8", () => assert.equal(pkg.version, "5.6.8"));
 
 test("API 路由存在且掛 adminAuth（未授權擋下）", () => {
   assert.match(serverSource,
@@ -95,7 +95,7 @@ test("刪除未處理訂單 API：adminAuth＋確認文字＋audit", () => {
   assert.match(body, /action: "order\.delete_pending_all"/u);
 });
 
-test("deletePendingOrders：只刪 pending，進行中/已完成/取消/待確認保留", async () => {
+test("deletePendingOrders：刪 pending＋待確認，進行中/已完成/取消保留", async () => {
   const start = dbSource.indexOf("export async function deletePendingOrders()");
   assert.ok(start >= 0);
   const fnSource = dbSource.slice(start, dbSource.indexOf("\n}\n", start) + 3)
@@ -110,6 +110,7 @@ test("deletePendingOrders：只刪 pending，進行中/已完成/取消/待確�
     const chain = {
       delete() { return chain; },
       eq(col, val) { filter = row => row[col] === val; return chain; },
+      in(col, vals) { filter = row => vals.includes(row[col]); return chain; },
       async select() {
         const matched = tables[table].filter(filter);
         tables[table] = tables[table].filter(row => !matched.includes(row));
@@ -121,9 +122,9 @@ test("deletePendingOrders：只刪 pending，進行中/已完成/取消/待確�
   const ctx = vm.createContext({ db: fakeDb });
   vm.runInContext(fnSource, ctx);
   const result = await ctx.deletePendingOrders();
-  assert.equal(result.deleted_orders, 2);
+  assert.equal(result.deleted_orders, 3);
   assert.deepEqual(tables.orders.map(o => o.status),
-    ["accepted", "completed", "cancelled", "awaiting_customer"]);
+    ["accepted", "completed", "cancelled"]);
 });
 
 test("後台未處理訂單刪除按鈕＋二次確認", () => {

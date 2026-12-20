@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.3.6</title>
+<title>OTZ 車隊管理後台 V5.6.8</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -44,7 +44,7 @@ details.panel>.details-body{padding:0 16px 16px}
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.3.6</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.6.8</span><span id="msg"></span></header>
 <main>
 <section class="panel toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
@@ -258,7 +258,8 @@ function renderDrivers(){
 
 let completedAutoOpened=false;
 const ORDER_PRIORITY={pending:0,accepted:1};
-const ORDER_STATUS_LABEL={pending:"待處理／尋車中",accepted:"已接單／進行中",completed:"已完成",cancelled:"已取消"};
+const ORDER_STATUS_LABEL={pending:"待處理／尋車中",awaiting_customer:"待客人確認",accepted:"已接單／進行中",completed:"已完成",cancelled:"已取消"};
+const PAYMENT_STATUS_LABEL={unpaid:"未付款",paid:"已付款",partial:"部分付款",refunded:"已退款"};
 function orderPriority(o){return ORDER_PRIORITY[o.status]??2}
 function sortOrdersByPriority(list){
   return [...list].sort((a,b)=>orderPriority(a)-orderPriority(b)||(Number(a.id)||0)-(Number(b.id)||0));
@@ -288,7 +289,7 @@ function renderOrders(){
       <div class="meta">
         預約：${esc(o.ride_time||"未提供")}｜車資：${o.destination==="尚未提供"?"待確認":`${Number(o.final_fare||o.estimated_fare)||0} 元`}<br>
         司機：${esc(o.driver_name||"未指派")}
-        ｜付款：${esc(o.payment_status||"unpaid")}
+        ｜付款：${esc(PAYMENT_STATUS_LABEL[o.payment_status]||o.payment_status||"未付款")}
       </div>
       <div class="actions">
         ${o.status==="pending"?`<button class="green" onclick="assign(${Number(o.id)||0},${Number(o.estimated_fare)||0})">派單</button>`:""}

@@ -124,15 +124,32 @@ export async function updateDriver(id, values) {
 }
 
 
-// v5.6.7：刪除全部未處理訂單（status=pending／尋車中）。
-// 已接單進行中、已完成、已取消、awaiting_customer 報價待確認皆保留。
+// v5.6.8：刪除全部未處理訂單（pending 尋車中＋awaiting_customer 待客人確認）。
+// 已接單進行中（accepted）、已完成、已取消保留。
 export async function deletePendingOrders() {
   const { data: deleted, error } = await db.from("orders")
     .delete()
-    .eq("status", "pending")
+    .in("status", ["pending", "awaiting_customer"])
     .select("id");
   if (error) throw error;
   return { deleted_orders: (deleted || []).length };
+}
+
+// v5.6.8：自動清理——已完成/已取消超過三天自動刪除，三天內保留。
+// 以 completed_at/cancelled_at 為準，缺值時退回 created_at；剛好三天不刪（嚴格小於）。
+export async function cleanupExpiredOrders(now = new Date()) {
+  const cutoff = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString();
+  let deleted = 0;
+  for (const [status, stamp] of [["completed", "completed_at"], ["cancelled", "cancelled_at"]]) {
+    const { data, error } = await db.from("orders")
+      .delete()
+      .eq("status", status)
+      .or(`${stamp}.lt.${cutoff},and(${stamp}.is.null,created_at.lt.${cutoff})`)
+      .select("id");
+    if (error) throw error;
+    deleted += (data || []).length;
+  }
+  return { deleted_orders: deleted, cutoff };
 }
 
 // v5.6.7：刪除全部司機帳號。訂單紀錄保留：先把 orders.assigned_driver_id

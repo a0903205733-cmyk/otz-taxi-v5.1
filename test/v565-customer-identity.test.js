@@ -17,13 +17,13 @@ const okProfile = name => ({
   ok: true, status: 200, json: async () => ({ displayName: name })
 });
 
-test("version 5.6.7 in package.json/package-lock/server", () => {
-  assert.equal(pkg.version, "5.6.7");
-  assert.equal(lock.version, "5.6.7");
-  assert.equal(lock.packages[""].version, "5.6.7");
+test("version 5.6.8 in package.json/package-lock/server", () => {
+  assert.equal(pkg.version, "5.6.8");
+  assert.equal(lock.version, "5.6.8");
+  assert.equal(lock.packages[""].version, "5.6.8");
   assert.ok(pkg.scripts.test.includes("test/v565-customer-identity.test.js"));
-  assert.match(serverSource, /V5\.6\.7 is running/u);
-  assert.match(serverSource, /version: "5\.6\.7"/u);
+  assert.match(serverSource, /V5\.6\.8 is running/u);
+  assert.match(serverSource, /version: "5\.6\.8"/u);
 });
 
 test("stored id parsing: otz raw, ntr/syd prefix stripped; mask last 4", () => {
