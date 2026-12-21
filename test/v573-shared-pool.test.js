@@ -11,7 +11,7 @@ import {
 } from "../src/v570.js";
 import { meterRatesForFleet } from "../src/meter.js";
 
-// v5.7.4 司機池全車隊共用：任何車隊訂單可派給任何上線司機
+// v5.7.5 司機池全車隊共用：任何車隊訂單可派給任何上線司機
 // （單人遞補：一張單同時只派最近一人、拒絕/15 秒逾時遞補下一位、
 // 已拒不重派；20 分鐘車程、餘額不足不派規則不變）；費率/低消/回金
 // 依訂單所屬車隊（SYD 50/20/2 低消150 回金百位數×10+40、
@@ -22,13 +22,13 @@ const adminHtml = readFileSync(new URL("../public/admin/index.html", import.meta
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
 
-test("version 5.7.4（package/lock/admin/server health）", () => {
-  assert.equal(pkg.version, "5.7.4");
-  assert.equal(lock.version, "5.7.4");
-  assert.equal(lock.packages[""].version, "5.7.4");
-  assert.match(serverSource, /V5\.7\.4 is running/u);
-  assert.match(serverSource, /version: "5\.7\.4"/u);
-  assert.match(adminHtml, /OTZ 車隊管理後台 V5\.7\.4/u);
+test("version 5.7.5（package/lock/admin/server health）", () => {
+  assert.equal(pkg.version, "5.7.5");
+  assert.equal(lock.version, "5.7.5");
+  assert.equal(lock.packages[""].version, "5.7.5");
+  assert.match(serverSource, /V5\.7\.5 is running/u);
+  assert.match(serverSource, /version: "5\.7\.5"/u);
+  assert.match(adminHtml, /OTZ 車隊管理後台 V5\.7\.5/u);
   assert.ok(pkg.scripts.test.includes("test/v573-shared-pool.test.js"));
 });
 

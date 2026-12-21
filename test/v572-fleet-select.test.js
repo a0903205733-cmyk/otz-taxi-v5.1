@@ -16,7 +16,7 @@ import { meterRatesForFleet } from "../src/meter.js";
 // v5.7.2 車隊選擇：司機歸屬（settings 對照表免 migration）、
 // 每車隊回金（定案 OTZ ×10+0 / SYD ×10+40 / NTR ×10+50，
 // 應收套低消 OTZ100/SYD150/NTR120 後計算）、後台篩選與回金統計、
-// API 契約。v5.7.4：司機池三車隊共用（原跨車隊擋單測試改為
+// API 契約。v5.7.5：司機池三車隊共用（原跨車隊擋單測試改為
 // 共用池允許），歸屬僅顯示/統計，費率/低消/回金依訂單車隊。
 const serverSource = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 const dbSource = readFileSync(new URL("../src/db.js", import.meta.url), "utf8");
@@ -24,10 +24,10 @@ const adminHtml = readFileSync(new URL("../public/admin/index.html", import.meta
 const driverHtml = readFileSync(new URL("../public/driver/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("version 5.7.4", () => {
-  assert.equal(pkg.version, "5.7.4");
-  assert.match(serverSource, /V5\.7\.4 is running/u);
-  assert.match(adminHtml, /V5\.7\.4/u);
+test("version 5.7.5", () => {
+  assert.equal(pkg.version, "5.7.5");
+  assert.match(serverSource, /V5\.7\.5 is running/u);
+  assert.match(adminHtml, /V5\.7\.5/u);
   assert.ok(pkg.scripts.test.includes("test/v572-fleet-select.test.js"));
 });
 
@@ -137,7 +137,7 @@ test("後台改回金：部分更新合併、驗證乘數與固定加額", () =>
   assert.ok(normalizeFleetRebateInput({ syd: {} }, {}).error);
 });
 
-// ---- 共用司機池派單（v5.7.4）----
+// ---- 共用司機池派單（v5.7.5）----
 const ORDER = { id: 1, status: "pending", estimated_fare: 970,
   pickup_latitude: 22.687, pickup_longitude: 120.307 };
 const mkDriver = (id, lat, lng, extra = {}) => ({

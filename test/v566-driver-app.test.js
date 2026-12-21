@@ -31,7 +31,7 @@ function baseContext(extra = {}) {
     fleetBrand: fleet => ({ otz: "OTZ車隊", syd: "SYD車隊", ntr: "NTR車隊" })[fleet] || "OTZ車隊",
     orderNo: order => `${String(order.fleet || "otz").toUpperCase()}-${String(order.id).padStart(6, "0")}`,
     dispatchSettings: order => FLEET_DISPATCH[order?.fleet || "otz"],
-    // 歸屬車隊 helper stub（v5.7.4 共用池，僅顯示/統計語意）
+    // 歸屬車隊 helper stub（v5.7.5 共用池，僅顯示/統計語意）
     resolveDriverFleet: async driver => driver?.fleet || "otz",
     readDriverFleetMap: async () => ({}),
     driverMatchesOrderFleet: (driver, order, map = {}) =>

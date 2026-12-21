@@ -472,7 +472,7 @@ test("round9: DB timeout, narrow fleet retry, intake source guard", () => {
 });
 
 test("round10: version and test script include round910 suite", () => {
-  assert.equal(packageJson.version, "5.7.4");
+  assert.equal(packageJson.version, "5.7.5");
   assert.ok(packageJson.scripts.test.includes("test/v563-round910.test.js"));
   assert.ok(packageJson.scripts.test.includes("test/v563-round78.test.js"));
   // 條件更新守門：確認/取消/完成/收款皆不得回退無條件 update

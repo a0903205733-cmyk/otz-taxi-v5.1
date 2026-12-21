@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.7.4</title>
+<title>OTZ 車隊管理後台 V5.7.5</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -54,7 +54,7 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.7.4</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.7.5</span><span id="msg"></span></header>
 <main>
 <details class="panel" id="loginPanel"><summary>管理登入</summary><div class="details-body"><div class="toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
@@ -79,6 +79,21 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 
 <details class="panel" id="walletPanel" open><summary>💰 儲值／回金（司機錢包加值） <span class="badge alert" id="walletLowCount">0</span></summary><div class="details-body">
   <div class="meta" style="margin-bottom:10px">司機餘額不足不可接單、不派單；低於 100 元會提醒。選司機輸入金額按「儲值加值」，或用快速金額。回金依訂單車隊扣：OTZ 百位數×10、SYD 百位數×10＋40、NTR 百位數×10＋50。</div>
+  <div class="card" style="margin-bottom:12px">
+    <b>認帳號儲值</b><div class="meta">輸入司機帳號（電話帳號）查詢，確認暱稱／車隊／餘額無誤後再加值，避免加錯人。</div>
+    <div class="form" style="margin-top:8px">
+      <input id="topupAccount" placeholder="司機帳號（電話）" inputmode="tel" style="flex:1">
+      <button class="blue" onclick="lookupTopupAccount()">查帳號</button>
+    </div>
+    <div id="topupAccountResult" class="meta" style="margin-top:8px"></div>
+    <div class="form" id="topupAccountForm" style="margin-top:8px;display:none">
+      <input id="topupAccountAmount" type="number" min="1" step="10" value="500" style="width:130px" aria-label="加值金額">
+      <button class="gray" onclick="document.getElementById('topupAccountAmount').value=100">100</button>
+      <button class="gray" onclick="document.getElementById('topupAccountAmount').value=500">500</button>
+      <button class="gray" onclick="document.getElementById('topupAccountAmount').value=1000">1000</button>
+      <button onclick="confirmTopupByAccount()">確認加值給此帳號</button>
+    </div>
+  </div>
   <div id="walletDrivers" class="driver-list"></div>
 </div></details>
 
@@ -515,6 +530,35 @@ function renderAdminEvents(){
       ${e.order_id?`<button class="blue" onclick="openChat(${Number(e.order_id)||0})">回覆聊天</button><button class="gray" onclick="document.getElementById('ordersPanel').scrollIntoView({behavior:'smooth'})">查看訂單</button>`:""}
       ${e.type==="low_balance"&&e.driver_id?`<button onclick="topupWallet(${Number(e.driver_id)||0})">立即加值</button>`:""}
     </div></div>`).join(""):"<div class='meta'>尚無事件</div>";
+}
+let topupLookup=null;
+async function lookupTopupAccount(){
+  const username=document.getElementById("topupAccount").value.trim();
+  const result=document.getElementById("topupAccountResult");
+  const form=document.getElementById("topupAccountForm");
+  topupLookup=null;form.style.display="none";
+  if(!username){result.textContent="請輸入司機帳號";return}
+  try{
+    const r=await api(`/api/admin/wallet/lookup?username=${encodeURIComponent(username)}`);
+    topupLookup=r;
+    result.innerHTML=`帳號：<b>${esc(r.username)}</b>｜暱稱：<b>${esc(r.driver_name||"")}</b>｜車隊：${esc(r.fleet_brand||"")}｜車牌：${esc(r.plate||"未設")}｜目前餘額：<b>${Number(r.balance)||0} 元</b>${r.is_active?"":"｜<span class='pill pending'>停用中</span>"}<br>請確認以上是本人無誤，再輸入金額加值。`;
+    form.style.display="flex";
+  }catch(e){result.textContent=e.message}
+}
+async function confirmTopupByAccount(){
+  if(!topupLookup){alert("請先查帳號確認");return}
+  const amount=Number(document.getElementById("topupAccountAmount").value);
+  if(!(amount>0)){alert("請輸入大於 0 的加值金額");return}
+  const ok=confirm(`確認加值？\n帳號：${topupLookup.username}\n暱稱：${topupLookup.driver_name||""}｜${topupLookup.fleet_brand||""}\n目前餘額：${topupLookup.balance} 元\n加值金額：${amount} 元\n加值後餘額：${Number(topupLookup.balance)+amount} 元`);
+  if(!ok)return;
+  try{
+    const r=await api("/api/admin/wallet/topup-by-account",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:topupLookup.username,confirm_username:topupLookup.username,expected_driver_id:topupLookup.driver_id,amount})});
+    alert(`加值完成：${r.driver_name}（${r.username}）餘額 ${r.balance} 元`);
+    topupLookup=null;document.getElementById("topupAccountForm").style.display="none";
+    document.getElementById("topupAccountResult").textContent="";
+    document.getElementById("topupAccount").value="";
+    await refresh();
+  }catch(e){alert(e.message)}
 }
 async function topupWallet(driverId,amountInputId){
   let amount;

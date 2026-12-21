@@ -20,10 +20,10 @@ button.green{background:var(--green)}button.blue{background:var(--blue);color:#f
 <main>
 <section id="loginCard" class="card">
   <h3 id="authTitle">司機登入</h3>
-  <input id="registerName" placeholder="使用者名稱" style="display:none">
+  <input id="registerName" placeholder="暱稱（必填）" style="display:none">
   <input id="registerPhone" placeholder="手機號碼 09xxxxxxxx" style="display:none">
-  <input id="registerPlate" placeholder="車牌號碼" style="display:none">
-  <input id="registerVehicle" placeholder="車型，例如 Toyota Wish" style="display:none">
+  <input id="registerPlate" placeholder="車牌（必填）" style="display:none">
+  <input id="registerVehicle" placeholder="車型（必填），例如 Toyota Wish" style="display:none">
   <input id="registerVehicleName" placeholder="車輛名稱，例如 白色七人座" style="display:none">
   <select id="registerFleet" style="display:none">
     <option value="otz">OTZ車隊</option>
@@ -96,6 +96,9 @@ function toggleRegister(enabled){
 }
 
 async function registerDriver(){
+  if(!registerName.value.trim()||!registerPlate.value.trim()||!registerVehicle.value.trim()){
+    loginMsg.textContent="暱稱、車牌、車型必填";return;
+  }
   try{
     const account=username.value.trim();
     const data=await api("/api/driver/register",{

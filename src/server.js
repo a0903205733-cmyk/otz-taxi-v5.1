@@ -120,13 +120,13 @@ function fleetSurcharge(requirement, fareSettings) {
     : computeVehicleSurcharge(requirement);
 }
 
-// ---- v5.7.2 司機歸屬車隊 / 每車隊回金（v5.7.4 共用司機池）----
+// ---- v5.7.2 司機歸屬車隊 / 每車隊回金（v5.7.5 共用司機池）----
 // 歸屬儲存（免 migration）：settings.driver_fleets_v572 對照表為
 // 權威來源，drivers.fleet 欄位（選用 migration）僅鏡像；既有司機
 // 無對照一律 otz。每車隊回金乘數存 settings.fleet_rebate
 // （預設 OTZ ×10+0、SYD ×10+40、NTR ×10+50），完成訂單依
 // 「訂單車隊」規則扣款，應收先套該車隊低消再算回金。
-// v5.7.4：司機池三車隊共用，任何車隊訂單可派給任何上線司機
+// v5.7.5：司機池三車隊共用，任何車隊訂單可派給任何上線司機
 // （單人遞補/20 分鐘/15 秒/餘額規則不變）；司機歸屬僅顯示/統計，
 // 不限制派單、預約專區、App 接單、SSE 推播與後台人工派單。
 const DRIVER_FLEETS_SETTING = "driver_fleets_v572";
@@ -209,7 +209,7 @@ function invalidFleetResponse(res) {
   });
 }
 
-// App 切換查看車隊（?fleet=，v5.7.4 共用司機池）：僅顯示篩選，
+// App 切換查看車隊（?fleet=，v5.7.5 共用司機池）：僅顯示篩選，
 // 未給/all 回全部三車隊，指定車隊只看該車隊訂單（不影響接單資格，
 // 跨車隊訂單照樣可接）；不合法值回 400。
 function parseDriverViewFleet(req, res) {
@@ -551,7 +551,7 @@ function taipeiDateKey(value) {
 app.get("/api/driver/reservations", driverJwtAuth, async (req, res) => {
   try {
     const orders = await listOrders();
-    // v5.7.4：預約專區全車隊可接（共用司機池；?fleet= 僅顯示篩選，
+    // v5.7.5：預約專區全車隊可接（共用司機池；?fleet= 僅顯示篩選，
     // 未給/all 看全部）；餘額逐單依訂單車隊回金規則檢查。
     const viewFleet = parseDriverViewFleet(req, res);
     if (!viewFleet) return;
@@ -650,7 +650,7 @@ async function driverCanReceiveOrder(driverId, order) {
     if (isFutureReservation(order)) return null;
     const driver = await getDriverById(driverId);
     if (!driver?.is_active || driver.status !== "available") return null;
-    // v5.7.4 共用司機池：跨車隊照推播，歸屬車隊不限制接單。
+    // v5.7.5 共用司機池：跨車隊照推播，歸屬車隊不限制接單。
     // v5.7.0 儲值回金：餘額不足不推播派單（20 分鐘派單過濾，
     // 預估回金依訂單車隊乘數）。
     if (typeof driverWalletSummary === "function" &&
@@ -1062,7 +1062,7 @@ async function findNextDispatchCandidate(order, tried) {
     await Promise.all([
       listDrivers(), readV570State(),
       rebateRuleForFleet(orderFleet(order))]);
-  // v5.7.4 共用司機池：候選不看司機歸屬車隊，任何上線司機都可派；
+  // v5.7.5 共用司機池：候選不看司機歸屬車隊，任何上線司機都可派；
   // 預估回金依訂單車隊規則（低消後百位數×乘數+固定加額；
   // 單人遞補/20 分鐘/15 秒/餘額規則不變）。
   const walletBalances = Object.fromEntries(
@@ -1179,7 +1179,7 @@ async function ensureDispatchOffer(order, { force = false } = {}) {
 
 // 全部派完無人接：回尋車中（訂單維持 pending）、後台事件、
 // 擴大通知 LINE 群組（10 分鐘內不重複擴大通知同一張）。
-// v5.7.4：App 司機池與 LINE 派單群組同為三車隊共用池；群組
+// v5.7.5：App 司機池與 LINE 派單群組同為三車隊共用池；群組
 // 接單回報（handleDispatchBotTagged）不綁司機帳號、不扣儲值回金
 // （completeDispatchOrder 無 assigned_driver_id），App 接單則依
 // 訂單車隊費率/低消/回金結算。
@@ -1512,11 +1512,11 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.4 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.5 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.7.4",
+    version: "5.7.5",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -4216,7 +4216,7 @@ async function cancelIntakeRide(event, command) {
 
 async function handleDispatchBotTagged(event, incomingText) {
   // D6：接單/抵達回報僅限派單群組與 Intake 群組，其他群組/私訊不受理。
-  // v5.7.4：LINE 群組與 App 同為三車隊共用司機池，跨車隊不擋單。
+  // v5.7.5：LINE 群組與 App 同為三車隊共用司機池，跨車隊不擋單。
   const dispatchGroupIds = typeof getDispatchGroupIds === "function"
     ? getDispatchGroupIds() : ["C72bb1066c19a12f1655218370fb7f30a"];
   const inDispatchGroup = event.source?.type === "group" &&
@@ -4629,7 +4629,7 @@ app.post("/api/driver/login", async (req, res) => {
         status: driver.status,
         fleet: driverFleetId,
         fleet_brand: fleetBrand(driverFleetId),
-        // v5.7.4 共用司機池：歸屬僅顯示/統計，可接全部三車隊訂單；
+        // v5.7.5 共用司機池：歸屬僅顯示/統計，可接全部三車隊訂單；
         // rebate_*/min_fare 為歸屬車隊顯示值，實際依訂單車隊計算。
         shared_pool: true,
         can_take_fleets: ["otz", "syd", "ntr"],
@@ -4658,10 +4658,12 @@ app.post("/api/driver/register", async (req, res) => {
     const fleet = parseFleetSelection(req.body.fleet);
     if (!fleet) return invalidFleetResponse(res);
 
-    if (!name || !username || !phone || password.length < 8 || password.length > 200 ||
+    // v5.7.5：暱稱（name）、車牌、車型必填。
+    if (!name || !username || !phone || !plate || !vehicle ||
+        password.length < 8 || password.length > 200 ||
         name.length > 50 || username.length > 64 || phone.length > 20 ||
         plate.length > 20 || vehicle.length > 80 || vehicleName.length > 80) {
-      return res.status(400).json({ error: "姓名、手機、帳號必填，密碼至少 8 個字元" });
+      return res.status(400).json({ error: "暱稱、手機、帳號、車牌、車型必填，密碼至少 8 個字元" });
     }
     // 註冊限流：同 IP 每小時 10 次嘗試（防大量假帳號/車牌佔用）。
     const rateKey = clientIpKey(req, "driver-register");
@@ -4680,7 +4682,7 @@ app.post("/api/driver/register", async (req, res) => {
     }
 
     // A4：車牌已存在拒絕註冊（避免冒用他人車輛），請聯絡管理員處理。
-    if (plate) {
+    {
       const vehicles = await listVehicles();
       if ((vehicles || []).some(item =>
           String(item.plate || "").trim().toUpperCase() === plate)) {
@@ -4689,7 +4691,7 @@ app.post("/api/driver/register", async (req, res) => {
     }
     const passwordHash = await bcrypt.hash(password, 12);
     let assignedVehicle = null;
-    if (plate && vehicle) {
+    {
       try {
         assignedVehicle = await createVehicle({
           plate,
@@ -5106,7 +5108,7 @@ app.post("/api/admin/drivers/:id/toggle", adminAuth, async (req, res) => {
 });
 
 // v5.7.2 後台改司機歸屬車隊：寫 settings 對照表（權威）並鏡像
-// drivers.fleet（欄位未建時 db.js 自動退回）。v5.7.4 共用司機池：
+// drivers.fleet（欄位未建時 db.js 自動退回）。v5.7.5 共用司機池：
 // 歸屬僅顯示/統計，改車隊不釋放目前派單、不影響接單資格。
 app.put("/api/admin/drivers/:id/fleet", adminAuth, async (req, res) => {
   try {
@@ -5158,7 +5160,7 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
       return res.status(404).json({ error: "找不到可用司機" });
     }
 
-    // v5.7.4 共用司機池：後台人工派單跨車隊不擋（不需 force）；
+    // v5.7.5 共用司機池：後台人工派單跨車隊不擋（不需 force）；
     // 費率/低消/回金依訂單車隊，歸屬僅記錄顯示/統計。
     const driverFleetId = await resolveDriverFleet(driver);
     const crossFleet = driverFleetId !== orderFleet(order);
@@ -5779,7 +5781,7 @@ app.get("/api/driver/me", driverJwtAuth, async (req, res) => {
 
     const missEntry = driverMissEntry(await readDriverMissState(), driver.id);
     const wallet = await driverWalletSummary(driver.id).catch(() => null);
-    // v5.7.2：profile 回歸屬車隊與回金規則。v5.7.4 共用司機池：
+    // v5.7.2：profile 回歸屬車隊與回金規則。v5.7.5 共用司機池：
     // 可查看/可接全部三車隊，歸屬僅顯示/統計；rebate_*/min_fare
     // 為歸屬車隊顯示值，實際費率/低消/回金依訂單車隊計算。
     const driverFleetId = await resolveDriverFleet(driver);
@@ -5858,7 +5860,7 @@ app.get("/api/driver/orders", driverJwtAuth, async (req, res) => {
   try {
     const orders = await listOrders();
     const driver = await getDriverById(req.driver.driverId);
-    // v5.7.4 共用司機池：待接單全車隊可見（實際只顯示目前單人
+    // v5.7.5 共用司機池：待接單全車隊可見（實際只顯示目前單人
     // 遞補派給我的）；?fleet= 僅顯示篩選，未給/all 看全部，
     // 已接的自己訂單永遠顯示。餘額逐單依訂單車隊規則檢查。
     const viewFleet = parseDriverViewFleet(req, res);
@@ -6012,7 +6014,7 @@ async function handleDriverClaimOrder(req, res) {
       return res.status(403).json({ error: "司機帳號已停用" });
     }
 
-    // v5.7.4 共用司機池：跨車隊可接單（即時單與預約單皆可）；
+    // v5.7.5 共用司機池：跨車隊可接單（即時單與預約單皆可）；
     // 費率/低消/回金依訂單車隊，歸屬僅記錄顯示/統計。
     const driverFleetId = await resolveDriverFleet(driver);
     const crossFleet = driverFleetId !== orderFleet(order);
@@ -6579,6 +6581,8 @@ app.get("/api/driver/wallet", driverJwtAuth, async (req, res) => {
     const rule = await rebateRuleForFleet(driverFleetId);
     res.json({
       driver_id: Number(req.driver.driverId),
+      username: driver.username || null,
+      driver_name: driver.name || null,
       fleet: driverFleetId,
       fleet_brand: fleetBrand(driverFleetId),
       rebate_multiplier: rule.multiplier,
@@ -6620,6 +6624,89 @@ app.get("/api/admin/drivers/:id/wallet", adminAuth, async (req, res) => {
   }
 });
 
+// v5.7.5 認帳號儲值：輸入司機帳號（電話帳號）查暱稱/車隊/餘額確認後加值。
+app.get("/api/admin/wallet/lookup", adminAuth, async (req, res) => {
+  try {
+    const username = String(req.query.username || "").trim();
+    if (!username) return res.status(400).json({ error: "請輸入司機帳號" });
+    const driver = await getDriverByUsername(username);
+    if (!driver) return res.status(404).json({ error: "查無此帳號，請確認帳號是否正確" });
+    const state = await readV570State();
+    const entry = walletEntry(state, driver.id);
+    const driverFleetId = await resolveDriverFleet(driver);
+    res.json({
+      driver_id: Number(driver.id), username: driver.username,
+      driver_name: driver.name, fleet: driverFleetId,
+      fleet_brand: fleetBrand(driverFleetId),
+      plate: driver.plate || null, is_active: Boolean(driver.is_active),
+      ...walletSummary(entry.balance)
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+async function topupDriverWallet(driver, amount, note) {
+  let outcome;
+  await withV570State(async state => {
+    outcome = applyWalletTransaction(state, driver.id, {
+      type: amount > 0 ? "topup" : "adjustment", amount,
+      note: note || "後台人工加值", actor: "admin"
+    });
+  });
+  await createAuditLog({ actor_type: "admin", action: "wallet.topup",
+    entity_type: "driver", entity_id: String(driver.id),
+    details: { amount, note, balance_after: outcome.balance,
+      username: driver.username || null } });
+  sendDriverEvent(driver.id, { type: "wallet_updated",
+    wallet: walletSummary(outcome.balance) });
+  void sweepDispatchOffers().catch(() => {});
+  emitAdminEvent("wallet_topup", {
+    driver_id: Number(driver.id), driver_name: driver.name,
+    title: "司機儲值加值",
+    message: `${driver.name}（${driver.username || ""}）加值 ${amount} 元，餘額 ${outcome.balance} 元`,
+    extra: { amount, balance: outcome.balance }
+  });
+  return outcome;
+}
+
+function validTopupAmount(amount, note) {
+  if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 100000) {
+    return "加值金額須為非 0 整數（上限 100000，負數為人工調整）";
+  }
+  if (amount < 0 && !note) return "人工調整（負數）須填備註";
+  return null;
+}
+
+// 認帳號加值：須帶查詢確認過的 confirm_username 與 expected_driver_id，
+// 與帳號查到的司機不一致一律拒絕，防輸錯帳號加值給別人。
+app.post("/api/admin/wallet/topup-by-account", adminAuth, async (req, res) => {
+  try {
+    const username = String(req.body.username || "").trim();
+    const confirmUsername = String(req.body.confirm_username || "").trim();
+    const expectedDriverId = Number(req.body.expected_driver_id) || 0;
+    const amount = Number(req.body.amount);
+    const note = String(req.body.note || "").trim().slice(0, 200);
+    if (!username || confirmUsername !== username || !expectedDriverId) {
+      return res.status(400).json({ error: "請先查帳號確認暱稱/車隊/餘額後再加值" });
+    }
+    const amountError = validTopupAmount(amount, note);
+    if (amountError) return res.status(400).json({ error: amountError });
+    const driver = await getDriverByUsername(username);
+    if (!driver) return res.status(404).json({ error: "查無此帳號，請確認帳號是否正確" });
+    if (Number(driver.id) !== expectedDriverId) {
+      return res.status(409).json({ error: "帳號與確認的司機不一致，請重新查詢確認" });
+    }
+    const outcome = await topupDriverWallet(driver, amount, note);
+    const driverFleetId = await resolveDriverFleet(driver);
+    res.json({ driver_id: Number(driver.id), username: driver.username,
+      driver_name: driver.name, fleet_brand: fleetBrand(driverFleetId),
+      ...walletSummary(outcome.balance), transaction: outcome.transaction });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // 後台人工加值（線上金流未接）：金額/備註寫入明細與 audit log；
 // 負數為人工調整（須填備註）。加值後推 SSE 給司機 App 更新餘額。
 app.post("/api/admin/drivers/:id/wallet/topup", adminAuth, async (req, res) => {
@@ -6627,33 +6714,9 @@ app.post("/api/admin/drivers/:id/wallet/topup", adminAuth, async (req, res) => {
     const driver = await getDriverById(Number(req.params.id));
     const amount = Number(req.body.amount);
     const note = String(req.body.note || "").trim().slice(0, 200);
-    if (!Number.isInteger(amount) || amount === 0 ||
-        Math.abs(amount) > 100000) {
-      return res.status(400).json({
-        error: "加值金額須為非 0 整數（上限 100000，負數為人工調整）" });
-    }
-    if (amount < 0 && !note) {
-      return res.status(400).json({ error: "人工調整（負數）須填備註" });
-    }
-    let outcome;
-    await withV570State(async state => {
-      outcome = applyWalletTransaction(state, driver.id, {
-        type: amount > 0 ? "topup" : "adjustment", amount,
-        note: note || "後台人工加值", actor: "admin"
-      });
-    });
-    await createAuditLog({ actor_type: "admin", action: "wallet.topup",
-      entity_type: "driver", entity_id: String(driver.id),
-      details: { amount, note, balance_after: outcome.balance } });
-    sendDriverEvent(driver.id, { type: "wallet_updated",
-      wallet: walletSummary(outcome.balance) });
-    void sweepDispatchOffers().catch(() => {});
-    emitAdminEvent("wallet_topup", {
-      driver_id: Number(driver.id), driver_name: driver.name,
-      title: "司機儲值加值",
-      message: `${driver.name} 加值 ${amount} 元，餘額 ${outcome.balance} 元`,
-      extra: { amount, balance: outcome.balance }
-    });
+    const amountError = validTopupAmount(amount, note);
+    if (amountError) return res.status(400).json({ error: amountError });
+    const outcome = await topupDriverWallet(driver, amount, note);
     res.json({ driver_id: Number(driver.id),
       ...walletSummary(outcome.balance),
       transaction: outcome.transaction });
@@ -8488,5 +8551,5 @@ runOrderCleanup();
 setInterval(runOrderCleanup, 24 * 60 * 60 * 1000).unref?.();
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.7.4 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.7.5 listening on ${port}`);
 });
