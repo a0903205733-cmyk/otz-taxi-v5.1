@@ -120,13 +120,13 @@ function fleetSurcharge(requirement, fareSettings) {
     : computeVehicleSurcharge(requirement);
 }
 
-// ---- v5.7.2 司機歸屬車隊 / 每車隊回金（v5.7.3 共用司機池）----
+// ---- v5.7.2 司機歸屬車隊 / 每車隊回金（v5.7.4 共用司機池）----
 // 歸屬儲存（免 migration）：settings.driver_fleets_v572 對照表為
 // 權威來源，drivers.fleet 欄位（選用 migration）僅鏡像；既有司機
 // 無對照一律 otz。每車隊回金乘數存 settings.fleet_rebate
 // （預設 OTZ ×10+0、SYD ×10+40、NTR ×10+50），完成訂單依
 // 「訂單車隊」規則扣款，應收先套該車隊低消再算回金。
-// v5.7.3：司機池三車隊共用，任何車隊訂單可派給任何上線司機
+// v5.7.4：司機池三車隊共用，任何車隊訂單可派給任何上線司機
 // （單人遞補/20 分鐘/15 秒/餘額規則不變）；司機歸屬僅顯示/統計，
 // 不限制派單、預約專區、App 接單、SSE 推播與後台人工派單。
 const DRIVER_FLEETS_SETTING = "driver_fleets_v572";
@@ -209,7 +209,7 @@ function invalidFleetResponse(res) {
   });
 }
 
-// App 切換查看車隊（?fleet=，v5.7.3 共用司機池）：僅顯示篩選，
+// App 切換查看車隊（?fleet=，v5.7.4 共用司機池）：僅顯示篩選，
 // 未給/all 回全部三車隊，指定車隊只看該車隊訂單（不影響接單資格，
 // 跨車隊訂單照樣可接）；不合法值回 400。
 function parseDriverViewFleet(req, res) {
@@ -551,7 +551,7 @@ function taipeiDateKey(value) {
 app.get("/api/driver/reservations", driverJwtAuth, async (req, res) => {
   try {
     const orders = await listOrders();
-    // v5.7.3：預約專區全車隊可接（共用司機池；?fleet= 僅顯示篩選，
+    // v5.7.4：預約專區全車隊可接（共用司機池；?fleet= 僅顯示篩選，
     // 未給/all 看全部）；餘額逐單依訂單車隊回金規則檢查。
     const viewFleet = parseDriverViewFleet(req, res);
     if (!viewFleet) return;
@@ -650,7 +650,7 @@ async function driverCanReceiveOrder(driverId, order) {
     if (isFutureReservation(order)) return null;
     const driver = await getDriverById(driverId);
     if (!driver?.is_active || driver.status !== "available") return null;
-    // v5.7.3 共用司機池：跨車隊照推播，歸屬車隊不限制接單。
+    // v5.7.4 共用司機池：跨車隊照推播，歸屬車隊不限制接單。
     // v5.7.0 儲值回金：餘額不足不推播派單（20 分鐘派單過濾，
     // 預估回金依訂單車隊乘數）。
     if (typeof driverWalletSummary === "function" &&
@@ -1062,7 +1062,7 @@ async function findNextDispatchCandidate(order, tried) {
     await Promise.all([
       listDrivers(), readV570State(),
       rebateRuleForFleet(orderFleet(order))]);
-  // v5.7.3 共用司機池：候選不看司機歸屬車隊，任何上線司機都可派；
+  // v5.7.4 共用司機池：候選不看司機歸屬車隊，任何上線司機都可派；
   // 預估回金依訂單車隊規則（低消後百位數×乘數+固定加額；
   // 單人遞補/20 分鐘/15 秒/餘額規則不變）。
   const walletBalances = Object.fromEntries(
@@ -1179,7 +1179,7 @@ async function ensureDispatchOffer(order, { force = false } = {}) {
 
 // 全部派完無人接：回尋車中（訂單維持 pending）、後台事件、
 // 擴大通知 LINE 群組（10 分鐘內不重複擴大通知同一張）。
-// v5.7.3：App 司機池與 LINE 派單群組同為三車隊共用池；群組
+// v5.7.4：App 司機池與 LINE 派單群組同為三車隊共用池；群組
 // 接單回報（handleDispatchBotTagged）不綁司機帳號、不扣儲值回金
 // （completeDispatchOrder 無 assigned_driver_id），App 接單則依
 // 訂單車隊費率/低消/回金結算。
@@ -1512,11 +1512,11 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.3 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.4 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.7.3",
+    version: "5.7.4",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -4216,7 +4216,7 @@ async function cancelIntakeRide(event, command) {
 
 async function handleDispatchBotTagged(event, incomingText) {
   // D6：接單/抵達回報僅限派單群組與 Intake 群組，其他群組/私訊不受理。
-  // v5.7.3：LINE 群組與 App 同為三車隊共用司機池，跨車隊不擋單。
+  // v5.7.4：LINE 群組與 App 同為三車隊共用司機池，跨車隊不擋單。
   const dispatchGroupIds = typeof getDispatchGroupIds === "function"
     ? getDispatchGroupIds() : ["C72bb1066c19a12f1655218370fb7f30a"];
   const inDispatchGroup = event.source?.type === "group" &&
@@ -4629,7 +4629,7 @@ app.post("/api/driver/login", async (req, res) => {
         status: driver.status,
         fleet: driverFleetId,
         fleet_brand: fleetBrand(driverFleetId),
-        // v5.7.3 共用司機池：歸屬僅顯示/統計，可接全部三車隊訂單；
+        // v5.7.4 共用司機池：歸屬僅顯示/統計，可接全部三車隊訂單；
         // rebate_*/min_fare 為歸屬車隊顯示值，實際依訂單車隊計算。
         shared_pool: true,
         can_take_fleets: ["otz", "syd", "ntr"],
@@ -5106,7 +5106,7 @@ app.post("/api/admin/drivers/:id/toggle", adminAuth, async (req, res) => {
 });
 
 // v5.7.2 後台改司機歸屬車隊：寫 settings 對照表（權威）並鏡像
-// drivers.fleet（欄位未建時 db.js 自動退回）。v5.7.3 共用司機池：
+// drivers.fleet（欄位未建時 db.js 自動退回）。v5.7.4 共用司機池：
 // 歸屬僅顯示/統計，改車隊不釋放目前派單、不影響接單資格。
 app.put("/api/admin/drivers/:id/fleet", adminAuth, async (req, res) => {
   try {
@@ -5158,7 +5158,7 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
       return res.status(404).json({ error: "找不到可用司機" });
     }
 
-    // v5.7.3 共用司機池：後台人工派單跨車隊不擋（不需 force）；
+    // v5.7.4 共用司機池：後台人工派單跨車隊不擋（不需 force）；
     // 費率/低消/回金依訂單車隊，歸屬僅記錄顯示/統計。
     const driverFleetId = await resolveDriverFleet(driver);
     const crossFleet = driverFleetId !== orderFleet(order);
@@ -5779,7 +5779,7 @@ app.get("/api/driver/me", driverJwtAuth, async (req, res) => {
 
     const missEntry = driverMissEntry(await readDriverMissState(), driver.id);
     const wallet = await driverWalletSummary(driver.id).catch(() => null);
-    // v5.7.2：profile 回歸屬車隊與回金規則。v5.7.3 共用司機池：
+    // v5.7.2：profile 回歸屬車隊與回金規則。v5.7.4 共用司機池：
     // 可查看/可接全部三車隊，歸屬僅顯示/統計；rebate_*/min_fare
     // 為歸屬車隊顯示值，實際費率/低消/回金依訂單車隊計算。
     const driverFleetId = await resolveDriverFleet(driver);
@@ -5858,7 +5858,7 @@ app.get("/api/driver/orders", driverJwtAuth, async (req, res) => {
   try {
     const orders = await listOrders();
     const driver = await getDriverById(req.driver.driverId);
-    // v5.7.3 共用司機池：待接單全車隊可見（實際只顯示目前單人
+    // v5.7.4 共用司機池：待接單全車隊可見（實際只顯示目前單人
     // 遞補派給我的）；?fleet= 僅顯示篩選，未給/all 看全部，
     // 已接的自己訂單永遠顯示。餘額逐單依訂單車隊規則檢查。
     const viewFleet = parseDriverViewFleet(req, res);
@@ -6012,7 +6012,7 @@ async function handleDriverClaimOrder(req, res) {
       return res.status(403).json({ error: "司機帳號已停用" });
     }
 
-    // v5.7.3 共用司機池：跨車隊可接單（即時單與預約單皆可）；
+    // v5.7.4 共用司機池：跨車隊可接單（即時單與預約單皆可）；
     // 費率/低消/回金依訂單車隊，歸屬僅記錄顯示/統計。
     const driverFleetId = await resolveDriverFleet(driver);
     const crossFleet = driverFleetId !== orderFleet(order);
@@ -8488,5 +8488,5 @@ runOrderCleanup();
 setInterval(runOrderCleanup, 24 * 60 * 60 * 1000).unref?.();
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.7.3 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.7.4 listening on ${port}`);
 });

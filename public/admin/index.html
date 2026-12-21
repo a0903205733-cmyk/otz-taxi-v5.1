@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.7.3</title>
+<title>OTZ 車隊管理後台 V5.7.4</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -54,7 +54,7 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.7.3</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.7.4</span><span id="msg"></span></header>
 <main>
 <details class="panel" id="loginPanel"><summary>管理登入</summary><div class="details-body"><div class="toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
@@ -76,6 +76,11 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
     <option value="ntr">NTR車隊</option>
   </select>
 </div></div></details>
+
+<details class="panel" id="walletPanel" open><summary>💰 儲值／回金（司機錢包加值） <span class="badge alert" id="walletLowCount">0</span></summary><div class="details-body">
+  <div class="meta" style="margin-bottom:10px">司機餘額不足不可接單、不派單；低於 100 元會提醒。選司機輸入金額按「儲值加值」，或用快速金額。回金依訂單車隊扣：OTZ 百位數×10、SYD 百位數×10＋40、NTR 百位數×10＋50。</div>
+  <div id="walletDrivers" class="driver-list"></div>
+</div></details>
 
 <details class="panel" id="fleetStatsPanel" open><summary>各車隊回金統計</summary><div class="details-body">
   <div id="fleetStats" class="grid"></div>
@@ -184,7 +189,7 @@ const FLEET_LABEL={otz:"OTZ車隊",syd:"SYD車隊",ntr:"NTR車隊"};
 function fleetOfRow(row){const f=String((row&&row.fleet)||"otz").toLowerCase();return FLEET_LABEL[f]?f:"otz"}
 function fleetFilterValue(){const el=document.getElementById("fleetFilter");return el&&FLEET_LABEL[el.value]?el.value:"all"}
 function matchesFleetFilter(row){const f=fleetFilterValue();return f==="all"||fleetOfRow(row)===f}
-function renderFleetFiltered(){renderDrivers();renderOrders();renderSummary();renderFleetStats()}
+function renderFleetFiltered(){renderDrivers();renderOrders();renderSummary();renderFleetStats();renderWalletPanel()}
 let previousPending=new Set(),eventSource=null,adminEventData=[],chatOrderId=null;
 
 adminToken.value=token;
@@ -243,6 +248,7 @@ async function refresh(){
     renderSettings();
     renderSummary();
     renderFleetStats();
+    renderWalletPanel();
     await loadAdminEvents().catch(()=>{});
     connectRealtime();
     msg.textContent="已更新";
@@ -334,7 +340,8 @@ function renderDrivers(){
       <button class="${d.is_active?"red":"green"}" onclick="toggleDriver(${Number(d.id)||0})">
         ${d.is_active?"停用":"啟用"}
       </button>
-      <button onclick="topupWallet(${Number(d.id)||0})">儲值加值</button>
+      <input id="topup-amount-${Number(d.id)||0}" type="number" min="1" step="10" value="500" style="width:110px" aria-label="加值金額">
+      <button onclick="topupWallet(${Number(d.id)||0},'topup-amount-${Number(d.id)||0}')">💰 儲值加值</button>
       <button class="gray" onclick="showWallet(${Number(d.id)||0})">回金明細</button>
       <div id="wallet-${Number(d.id)||0}" class="meta"></div>
     </div>`).join(""):(driverData.length?"此車隊尚無司機":"尚未建立司機");
@@ -402,6 +409,24 @@ async function rebook(id){const rideTime=prompt("新的預約時間（可留空�
 async function recordPayment(id,amount){const method=prompt("付款方式：cash 或 line_pay","cash");if(!method)return;await api(`/api/admin/orders/${id}/payment`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({method,amount})});await refresh()}
 async function editFare(id,current){const value=prompt("最終車資",current);if(value===null)return;await api(`/api/admin/orders/${id}/fare`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({finalFare:Number(value)})});await refresh()}
 
+function renderWalletPanel(){
+  const el=document.getElementById("walletDrivers");if(!el)return;
+  const list=driverData.filter(d=>matchesFleetFilter(d));
+  const low=list.filter(d=>d.is_active&&d.wallet_low_balance).length;
+  const badge=document.getElementById("walletLowCount");if(badge)badge.textContent=low;
+  el.innerHTML=list.length?list.map(d=>`
+    <div class="card">
+      <b>${esc(d.name)}</b>｜${FLEET_LABEL[fleetOfRow(d)]}｜${d.is_active?"啟用":"停用"}<br>
+      儲值餘額：<b style="font-size:1.2em">${Number(d.wallet_balance)||0} 元</b>${d.wallet_low_balance?' <span class="pill pending">餘額不足／低於100</span>':""}<br>
+      <input id="wallet-amount-${Number(d.id)||0}" type="number" min="1" step="10" value="500" style="width:110px" aria-label="加值金額">
+      <button class="gray" onclick="document.getElementById('wallet-amount-${Number(d.id)||0}').value=100">100</button>
+      <button class="gray" onclick="document.getElementById('wallet-amount-${Number(d.id)||0}').value=500">500</button>
+      <button class="gray" onclick="document.getElementById('wallet-amount-${Number(d.id)||0}').value=1000">1000</button>
+      <button onclick="topupWallet(${Number(d.id)||0},'wallet-amount-${Number(d.id)||0}')">💰 儲值加值</button>
+      <button class="gray" onclick="showWallet(${Number(d.id)||0},'wallet-detail')">扣款／加值明細</button>
+      <div id="wallet-detail-${Number(d.id)||0}" class="meta"></div>
+    </div>`).join(""):(driverData.length?"此車隊尚無司機（切換上方車隊篩選查看）":"尚未建立司機，先到「新增司機帳號」建立");
+}
 function renderFleetStats(){
   const el=document.getElementById("fleetStats");if(!el)return;
   if(!fleetStatsData||!fleetStatsData.fleets){el.innerHTML="<div class='meta'>尚無統計</div>";return}
@@ -491,15 +516,18 @@ function renderAdminEvents(){
       ${e.type==="low_balance"&&e.driver_id?`<button onclick="topupWallet(${Number(e.driver_id)||0})">立即加值</button>`:""}
     </div></div>`).join(""):"<div class='meta'>尚無事件</div>";
 }
-async function topupWallet(driverId){
-  const amount=prompt("加值金額（元）","500");if(amount===null)return;
+async function topupWallet(driverId,amountInputId){
+  let amount;
+  if(amountInputId){const el=document.getElementById(amountInputId);amount=el?el.value:""}
+  else{amount=prompt("加值金額（元）","500");if(amount===null)return}
+  if(!(Number(amount)>0)){alert("請輸入大於 0 的加值金額");return}
   const note=prompt("備註（可留空）","")||"";
   try{const r=await api(`/api/admin/drivers/${driverId}/wallet/topup`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({amount:Number(amount),note})});
   alert(`加值完成，餘額 ${r.balance} 元`);await refresh()}catch(e){alert(e.message)}
 }
-async function showWallet(driverId){
+async function showWallet(driverId,targetPrefix){
   try{const r=await api(`/api/admin/drivers/${driverId}/wallet`);
-  const el=document.getElementById(`wallet-${driverId}`);
+  const el=document.getElementById(`${targetPrefix||"wallet"}-${driverId}`);
   if(el)el.innerHTML=`餘額 ${r.balance} 元${r.low_balance?"（低餘額）":""}<br>`+(r.transactions.slice(0,10).map(t=>`${esc(new Date(t.at).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"}))}｜${t.type==="rebate"?"回金扣款":t.type==="topup"?"加值":"調整"} ${Number(t.amount)>0?"+":""}${Number(t.amount)||0}｜餘額 ${Number(t.balance_after)||0}${t.order_id?`｜訂單 #${Number(t.order_id)}`:""}${t.note?`｜${esc(t.note)}`:""}`).join("<br>")||"尚無明細");
   }catch(e){alert(e.message)}
 }

@@ -316,7 +316,7 @@ test("S57 接單餘額不足擋下（403 WALLET_INSUFFICIENT）", () => {
   assert.match(serverSource, /儲值餘額不足，無法接單，請聯絡車隊後台加值/);
 });
 test("S58 派單過濾：20 分鐘推播/列表/預約專區都過濾餘額不足", () => {
-  // v5.7.3：列表/預約逐單依訂單車隊規則，推播/接單走 walletCheckForOrder
+  // v5.7.4：列表/預約逐單依訂單車隊規則，推播/接單走 walletCheckForOrder
   const filters = serverSource.match(/walletCanAcceptOrder\(wallet\.balance, order\.estimated_fare,/g) || [];
   const checks = serverSource.match(/walletCheckForOrder\(wallet\.balance, order\)/g) || [];
   assert.ok(filters.length + checks.length >= 3,
