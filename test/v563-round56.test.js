@@ -341,7 +341,7 @@ assert.match(serverSource, /consumeSseTicket\(req\.query\.ticket\)/);
 // v5.6.6：司機 SSE 收白名單摘要事件（逐司機派單過濾），完整 payload 僅後台
 assert.match(serverSource, /buildDriverRealtimeEvent\(event\)/);
 assert.match(serverSource, /identity\?\.isAdmin/);
-assert.match(serverSource, /driverCanReceiveOrder\(identity\.driverId, event\.new\)/);
+assert.match(serverSource, /ensureDispatchOffer\(event\.new\)/);
 });
 
 test("round6: driver order view strips customer LINE id/phone; id validation", () => {

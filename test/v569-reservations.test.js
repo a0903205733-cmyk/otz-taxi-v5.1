@@ -19,7 +19,7 @@ function loadFunctions(context, names) {
   return context;
 }
 
-test("version 5.6.9", () => assert.equal(pkg.version, "5.6.9"));
+test("version 5.7.0", () => assert.equal(pkg.version, "5.7.0"));
 
 test("isFutureReservation：30 分鐘後預約才進專區", () => {
   const ctx = loadFunctions(vm.createContext({ console }), ["isFutureReservation"]);

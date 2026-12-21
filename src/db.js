@@ -529,3 +529,31 @@ export async function listLatestCustomerMessages(limit = 1000) {
     return {};
   }
 }
+
+// v5.7.0：audit_logs 作為聊天/軌跡的逐訂單儲存（免 migration）。
+// 與 createAuditLog 不同：失敗丟錯、回傳整列（聊天/軌跡寫入須確認成功）。
+export async function createAuditRecord(values) {
+  const { data, error } = await db.from("audit_logs").insert(values)
+    .select("*").single();
+  if (error) throw error;
+  return data;
+}
+
+export async function listAuditByEntity(
+  action, entityType, entityId, limit = 200, descending = false) {
+  const { data, error } = await db.from("audit_logs").select("*")
+    .eq("action", action).eq("entity_type", entityType)
+    .eq("entity_id", String(entityId))
+    .order("created_at", { ascending: !descending })
+    .limit(Math.min(Math.max(Number(limit) || 200, 1), 500));
+  if (error) throw error;
+  return data || [];
+}
+
+// v5.7.0：軌跡保存 3 天，逾期刪除（沿用每日清理機制擴充）。
+export async function deleteExpiredAuditRecords(action, cutoffIso) {
+  const { data, error } = await db.from("audit_logs").delete()
+    .eq("action", action).lt("created_at", cutoffIso).select("id");
+  if (error) throw error;
+  return (data || []).length;
+}

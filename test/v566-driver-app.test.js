@@ -360,8 +360,9 @@ test("SSE 推播資格：離線/載客中/超距不推，線上近距才推", as
   assert.equal(await far.ctx.driverCanReceiveOrder(7, NEAR_ORDER), null);
   const near = dispatchContext(18, { getDriverById: async () => DRIVER_NEAR });
   assert.ok(await near.ctx.driverCanReceiveOrder(7, NEAR_ORDER));
-  // SSE 訂閱路徑確實逐司機過濾 order_available
-  assert.ok(serverSource.includes("driverCanReceiveOrder(identity.driverId, event.new)"));
+  // 單人遞補派單：order_available 只推目前被派司機，不再廣播
+  assert.ok(serverSource.includes("ensureDispatchOffer(event.new)"));
+  assert.ok(serverSource.includes("notifyOfferedDriver(order, committed, eta)"));
 });
 
 // --- 防呆：連續未接自動下線 ---

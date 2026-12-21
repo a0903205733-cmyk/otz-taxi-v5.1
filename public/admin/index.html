@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.6.9</title>
+<title>OTZ 車隊管理後台 V5.7.0</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -39,12 +39,19 @@ details.panel>summary::-webkit-details-marker{display:none}
 details.panel>summary::after{content:"▸";float:right;color:var(--muted)}
 details.panel[open]>summary::after{content:"▾"}
 details.panel>.details-body{padding:0 16px 16px}
+.event-list{display:grid;gap:8px}.event{background:var(--panel2);border-left:5px solid var(--blue);border-radius:10px;padding:10px 12px}
+.event.urge,.event.low_balance,.event.arrived_notify_failed{border-left-color:var(--red)}
+.event.chat_message{border-left-color:var(--amber)}.event.order_completed{border-left-color:var(--green)}
+.chat-box{display:grid;gap:8px;max-height:420px;overflow:auto;margin-bottom:10px}
+.chat-msg{background:var(--panel2);border-radius:10px;padding:8px 12px;max-width:85%}
+.chat-msg.admin{justify-self:end;background:#3a3320}.chat-msg img{max-width:240px;border-radius:8px;display:block;margin-top:6px}
+textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11px 14px;background:var(--panel2);color:var(--text);flex:1}
 @media(max-width:900px){.driver-list,.vehicle-list,.customer-list{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:560px){.summary{grid-template-columns:repeat(2,1fr)}.driver-list,.vehicle-list,.customer-list{grid-template-columns:1fr}.toolbar input,.toolbar button{flex:1}.form input,.form select,.form button{width:100%}.actions button{flex:1}}
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.6.9</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.7.0</span><span id="msg"></span></header>
 <main>
 <section class="panel toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
@@ -57,6 +64,29 @@ details.panel>.details-body{padding:0 16px 16px}
   <a class="stat" id="statHumanCard" href="#customersPanel"><b id="statHuman">–</b><span>真人待處理</span></a>
   <a class="stat" href="#driversPanel"><b id="statDrivers">–</b><span>啟用司機</span></a>
 </nav>
+
+<section class="panel" id="eventsPanel">
+  <h2>即時事件（司機聊天／催客／低餘額／抵達完成） <span class="badge alert" id="eventCount">0</span></h2>
+  <div id="adminEvents" class="event-list"><div class="meta">尚無事件</div></div>
+</section>
+
+<section class="panel" id="chatPanel" hidden>
+  <h2 id="chatTitle">訂單聊天</h2>
+  <div id="chatMessages" class="chat-box"></div>
+  <div class="form">
+    <textarea id="chatText" rows="2" placeholder="回覆司機…"></textarea>
+    <input id="chatImage" type="file" accept="image/jpeg,image/png,image/webp">
+    <button onclick="sendChat()">送出</button>
+    <button class="gray" onclick="closeChat()">關閉</button>
+  </div>
+</section>
+
+<section class="panel" id="trackPanel" hidden>
+  <h2 id="trackTitle">路線圖</h2>
+  <div id="trackMeta" class="meta"></div>
+  <canvas id="trackCanvas" width="900" height="480" style="width:100%;background:#141519;border:1px solid var(--line);border-radius:12px"></canvas>
+  <div class="actions"><button class="gray" onclick="trackPanel.hidden=true">關閉路線圖</button></div>
+</section>
 
 <section class="panel" id="ordersPanel">
   <h2>訂單（待處理／尋車中優先） <span class="badge alert" id="activeOrderCount">0</span></h2>
@@ -130,7 +160,7 @@ details.panel>.details-body{padding:0 16px 16px}
 <script>
 let token=localStorage.getItem("otzAdmin")||"";
 let driverData=[],orderData=[],vehicleData=[],customerData=[],auditData=[],settingsData={};
-let previousPending=new Set(),eventSource=null;
+let previousPending=new Set(),eventSource=null,adminEventData=[],chatOrderId=null;
 adminToken.value=token;
 
 async function api(url,opt={}){
@@ -168,6 +198,7 @@ async function refresh(){
     renderAudit();
     renderSettings();
     renderSummary();
+    await loadAdminEvents().catch(()=>{});
     connectRealtime();
     msg.textContent="已更新";
   }catch(e){msg.textContent=e.message}
@@ -248,10 +279,14 @@ function renderDrivers(){
       狀態：${esc(d.status)}<br>
       啟用：${d.is_active?"是":"否"}<br>
       連續未接：${Number(d.miss_count)||0}/${Number(d.miss_limit)||5}${d.auto_offline_at?`｜自動下線：${esc(d.auto_offline_reason||"")}（${esc(d.auto_offline_at)}）`:""}<br>
+      儲值餘額：<b>${Number(d.wallet_balance)||0} 元</b>${d.wallet_low_balance?' <span class="pill pending">餘額不足</span>':""}<br>
       定位：${d.location_maps_url?`<a href="${esc(d.location_maps_url)}" target="_blank" rel="noopener">${Number(d.current_latitude).toFixed(5)}, ${Number(d.current_longitude).toFixed(5)}</a>`:"尚無定位"}${d.location_age_seconds!=null?`（最後更新 ${d.location_age_seconds<60?d.location_age_seconds+" 秒前":Math.floor(d.location_age_seconds/60)+" 分鐘前"}）`:""}<br><br>
       <button class="${d.is_active?"red":"green"}" onclick="toggleDriver(${Number(d.id)||0})">
         ${d.is_active?"停用":"啟用"}
       </button>
+      <button onclick="topupWallet(${Number(d.id)||0})">儲值加值</button>
+      <button class="gray" onclick="showWallet(${Number(d.id)||0})">回金明細</button>
+      <div id="wallet-${Number(d.id)||0}" class="meta"></div>
     </div>`).join(""):"尚未建立司機";
 }
 
@@ -290,6 +325,10 @@ function renderOrders(){
         預約：${esc(o.ride_time||"未提供")}｜車資：${o.destination==="尚未提供"?"待確認":`${Number(o.final_fare||o.estimated_fare)||0} 元`}<br>
         司機：${esc(o.driver_name||"未指派")}
         ｜付款：${esc(PAYMENT_STATUS_LABEL[o.payment_status]||o.payment_status||"未付款")}
+        ${o.arrived_at?`<br>抵達：${esc(new Date(o.arrived_at).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"}))}｜催客：${Number(o.urge_count)||0} 次｜等候費：${Number(o.waiting&&o.waiting.waiting_fee)||0} 元`:""}
+        ${o.status==="pending"&&o.dispatch_offer?`<br>派單：${o.dispatch_offer.status==="exhausted"?`已派 ${Number(o.dispatch_offer.attempt)||0} 位皆未接，尋車中（已擴大通知）`:`第 ${Number(o.dispatch_offer.attempt)||0} 位｜${esc(o.dispatch_offer.current_driver_name||"司機")}｜倒計時 <span data-deadline="${esc(o.dispatch_offer.deadline_at||"")}">${Number(o.dispatch_offer.countdown_seconds)||0}</span> 秒`}`:""}
+        ${o.cancellation_fee!=null?`<br>取消費記錄：${Number(o.cancellation_fee)||0} 元（未自動收費）`:""}
+        ${o.rebate?`<br>回金扣款：${Number(o.rebate.amount)||0} 元`:""}
       </div>
       <div class="actions">
         ${o.status==="pending"?`<button class="green" onclick="assign(${Number(o.id)||0},${Number(o.estimated_fare)||0})">派單</button>`:""}
@@ -298,6 +337,8 @@ function renderOrders(){
         ${!["completed","cancelled"].includes(o.status)?`<button class="red" onclick="orderAction(${Number(o.id)||0},'cancel')">取消</button>`:""}
         <button class="gray" onclick="rebook(${Number(o.id)||0})">再次叫車</button>
         ${o.status==="completed"&&o.payment_status!=="paid"?`<button onclick="recordPayment(${Number(o.id)||0},${Number(o.final_fare||o.estimated_fare)||0})">收款</button>`:""}
+        <button class="blue" onclick="openChat(${Number(o.id)||0})">司機聊天${Number(o.chat_unread_count)?`（${Number(o.chat_unread_count)} 未讀）`:""}</button>
+        ${o.has_track?`<button class="gray" onclick="viewTrack(${Number(o.id)||0})">路線圖</button>`:""}
       </div>
     </div>`;
   const active=sortOrdersByPriority(orderData.filter(o=>!["completed","cancelled"].includes(o.status)));
@@ -338,7 +379,7 @@ async function toggleBotPause(id,paused){if(!confirm(paused?"暫停機器人 2 �
 async function editCustomer(id){const c=customerData.find(x=>x.id===id);const name=prompt("姓名",c.name||"");if(name===null)return;const phone=prompt("電話",c.phone||"");if(phone===null)return;const customer_type=prompt("類型：regular／vip／blacklist",c.customer_type);if(!customer_type)return;const notes=prompt("備註",c.notes||"");await api(`/api/admin/customers/${id}`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,phone,customer_type,notes})});await refresh()}
 function renderAudit(){auditLogs.innerHTML=auditData.slice(0,50).map(a=>`<div>${new Date(a.created_at).toLocaleString()}｜${esc(a.actor_type)}｜${esc(a.action)}｜${esc(a.entity_type)} ${esc(a.entity_id||"")}</div>`).join("")||"尚無操作紀錄"}
 
-async function connectRealtime(){if(eventSource||!token)return;try{const{ ticket }=await api("/api/admin/events-ticket",{method:"POST"});eventSource=new EventSource(`/api/events?ticket=${encodeURIComponent(ticket)}`);eventSource.onmessage=()=>refresh();eventSource.onerror=()=>{eventSource.close();eventSource=null;setTimeout(connectRealtime,3000)}}catch{setTimeout(connectRealtime,3000)}}
+async function connectRealtime(){if(eventSource||!token)return;try{const{ ticket }=await api("/api/admin/events-ticket",{method:"POST"});eventSource=new EventSource(`/api/events?ticket=${encodeURIComponent(ticket)}`);eventSource.onmessage=e=>{try{const d=JSON.parse(e.data);if(d.type==="admin_event"&&d.event){adminEventData=[d.event,...adminEventData].slice(0,50);renderAdminEvents();beep()}}catch{}refresh()};eventSource.onerror=()=>{eventSource.close();eventSource=null;setTimeout(connectRealtime,3000)}}catch{setTimeout(connectRealtime,3000)}}
 function notifyNewOrders(){const pending=new Set(orderData.filter(o=>o.status==="pending").map(o=>o.id));const added=[...pending].filter(id=>!previousPending.has(id));if(previousPending.size&&added.length){const body=`新增 ${added.length} 筆待接訂單`;beep();notifyNativeApp(body);if("Notification" in window&&Notification.permission==="granted")new Notification("OTZ 新訂單",{body})}previousPending=pending;if("Notification" in window&&Notification.permission==="default")Notification.requestPermission()}
 function notifyNativeApp(body){if(window.OTZApp&&typeof window.OTZApp.notifyNewOrder==="function")window.OTZApp.notifyNewOrder("OTZ 新訂單",body)}
 function beep(){const AudioContextClass=window.AudioContext||window.webkitAudioContext;if(!AudioContextClass)return;const c=new AudioContextClass(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=880;g.gain.value=.12;o.start();o.stop(c.currentTime+.25)}
@@ -378,7 +419,75 @@ async function orderAction(id,action){
   }catch(e){alert(e.message)}
 }
 
+const EVENT_LABEL={chat_message:"司機聊天",urge:"催客",low_balance:"低餘額",arrived:"司機抵達",arrived_notify_failed:"抵達推播失敗",order_completed:"訂單完成",waiting_cancelled:"等候逾時取消",wallet_topup:"儲值加值"};
+async function loadAdminEvents(){const r=await api("/api/admin/events?limit=50");adminEventData=r.events||[];renderAdminEvents()}
+function renderAdminEvents(){
+  eventCount.textContent=adminEventData.length;
+  adminEvents.innerHTML=adminEventData.length?adminEventData.map(e=>`<div class="event ${esc(e.type)}"><b>${esc(EVENT_LABEL[e.type]||e.title||e.type)}</b>｜${esc(new Date(e.at).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"}))}<br>${esc(e.message||"")}
+    <div class="actions">
+      ${e.order_id?`<button class="blue" onclick="openChat(${Number(e.order_id)||0})">回覆聊天</button><button class="gray" onclick="document.getElementById('ordersPanel').scrollIntoView({behavior:'smooth'})">查看訂單</button>`:""}
+      ${e.type==="low_balance"&&e.driver_id?`<button onclick="topupWallet(${Number(e.driver_id)||0})">立即加值</button>`:""}
+    </div></div>`).join(""):"<div class='meta'>尚無事件</div>";
+}
+async function topupWallet(driverId){
+  const amount=prompt("加值金額（元）","500");if(amount===null)return;
+  const note=prompt("備註（可留空）","")||"";
+  try{const r=await api(`/api/admin/drivers/${driverId}/wallet/topup`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({amount:Number(amount),note})});
+  alert(`加值完成，餘額 ${r.balance} 元`);await refresh()}catch(e){alert(e.message)}
+}
+async function showWallet(driverId){
+  try{const r=await api(`/api/admin/drivers/${driverId}/wallet`);
+  const el=document.getElementById(`wallet-${driverId}`);
+  if(el)el.innerHTML=`餘額 ${r.balance} 元${r.low_balance?"（低餘額）":""}<br>`+(r.transactions.slice(0,10).map(t=>`${esc(new Date(t.at).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"}))}｜${t.type==="rebate"?"回金扣款":t.type==="topup"?"加值":"調整"} ${Number(t.amount)>0?"+":""}${Number(t.amount)||0}｜餘額 ${Number(t.balance_after)||0}${t.order_id?`｜訂單 #${Number(t.order_id)}`:""}${t.note?`｜${esc(t.note)}`:""}`).join("<br>")||"尚無明細");
+  }catch(e){alert(e.message)}
+}
+async function openChat(orderId){
+  chatOrderId=orderId;chatPanel.hidden=false;
+  try{const r=await api(`/api/admin/orders/${orderId}/chat`);
+  chatTitle.textContent=`訂單聊天 ${r.order_no}｜${r.driver_name||"未指派司機"}`;
+  chatMessages.innerHTML=r.messages.length?r.messages.map(m=>`<div class="chat-msg ${m.sender==="admin"?"admin":""}"><b>${m.sender==="admin"?"後台":"司機"}</b>｜${esc(new Date(m.created_at).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"}))}<br>${esc(m.text||"")}${m.image?`<img alt="聊天照片" src="data:${esc(m.image.mime)};base64,${m.image.data_base64}">`:""}</div>`).join(""):"<div class='meta'>尚無訊息</div>";
+  chatPanel.scrollIntoView({behavior:"smooth"});
+  }catch(e){alert(e.message)}
+}
+function closeChat(){chatPanel.hidden=true;chatOrderId=null}
+async function sendChat(){
+  if(!chatOrderId)return;
+  const body={text:chatText.value.trim()};
+  const file=chatImage.files&&chatImage.files[0];
+  if(file){
+    if(file.size>1024*1024){alert("照片大小上限 1MB");return}
+    body.image_data_url=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(file)});
+  }
+  if(!body.text&&!body.image_data_url){alert("請輸入訊息或選照片");return}
+  try{await api(`/api/admin/orders/${chatOrderId}/chat`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  chatText.value="";chatImage.value="";await openChat(chatOrderId)}catch(e){alert(e.message)}
+}
+async function viewTrack(orderId){
+  try{const r=await api(`/api/admin/orders/${orderId}/track`);
+  trackPanel.hidden=false;
+  trackTitle.textContent=`路線圖 ${r.order_no}`;
+  trackMeta.innerHTML=`${esc(r.pickup)} → ${esc(r.destination)}｜車資 ${Number(r.final_fare)||0} 元｜軌跡 ${r.points.length} 點${r.meter?`｜跳錶 ${r.meter.distance_km} 公里 / ${r.meter.duration_min} 分鐘`:""}｜保存至 ${esc(r.expires_at?new Date(r.expires_at).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"}):"")}`;
+  drawTrack(r.points);
+  trackPanel.scrollIntoView({behavior:"smooth"});
+  }catch(e){alert(e.message)}
+}
+function drawTrack(points){
+  const ctx=trackCanvas.getContext("2d"),W=trackCanvas.width,H=trackCanvas.height;
+  ctx.clearRect(0,0,W,H);ctx.fillStyle="#141519";ctx.fillRect(0,0,W,H);
+  if(!points.length)return;
+  const lats=points.map(p=>p.lat),lngs=points.map(p=>p.lng);
+  const minLat=Math.min(...lats),maxLat=Math.max(...lats),minLng=Math.min(...lngs),maxLng=Math.max(...lngs);
+  const pad=40,spanLat=Math.max(maxLat-minLat,0.001),spanLng=Math.max(maxLng-minLng,0.001);
+  const xy=p=>[pad+(p.lng-minLng)/spanLng*(W-2*pad),H-pad-(p.lat-minLat)/spanLat*(H-2*pad)];
+  ctx.strokeStyle="#33343b";ctx.lineWidth=1;
+  for(let i=1;i<6;i++){ctx.beginPath();ctx.moveTo(W*i/6,0);ctx.lineTo(W*i/6,H);ctx.stroke();ctx.beginPath();ctx.moveTo(0,H*i/6);ctx.lineTo(W,H*i/6);ctx.stroke()}
+  ctx.strokeStyle="#d8b64f";ctx.lineWidth=4;ctx.lineJoin="round";ctx.beginPath();
+  points.forEach((p,i)=>{const[x,y]=xy(p);i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke();
+  const dot=(p,color,label)=>{const[x,y]=xy(p);ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,9,0,7);ctx.fill();ctx.fillStyle="#fff";ctx.font="bold 15px sans-serif";ctx.fillText(label,x+13,y+5)};
+  dot(points[0],"#1fc76a","上車");dot(points[points.length-1],"#e45151","下車");
+}
 function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[c]))}
+setInterval(()=>{document.querySelectorAll("[data-deadline]").forEach(el=>{const left=Math.max(0,Math.ceil((Date.parse(el.dataset.deadline)-Date.now())/1000));el.textContent=left})},1000);
 if(token)refresh();
 </script>
 </body>
