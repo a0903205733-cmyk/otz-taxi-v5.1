@@ -18,6 +18,10 @@ import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, for
 import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
 import { meterRatesForFleet, parseOrderSurcharge, computeMeterFare, accumulateTrackMeters } from "./meter.js";
 import {
+  MONITOR_THRESHOLDS, evaluateMonitor, summarizeHealth,
+  buildVersionInfo, shouldEmitAlert
+} from "./monitor.js";
+import {
   cancellationFeeForFleet, rebateForFare, walletSummary, walletCanAcceptOrder,
   stripFleetPrefixFromLineId, buildArrivalMessage, shouldNotifyArrival,
   computeWaitingFee, evaluateUrge, waitingStatus, sanitizeTrack,
@@ -1512,27 +1516,101 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.5 is running"));
-app.get("/health", async (_req, res) => {
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.6 is running"));
+// v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
+// AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
+// （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
+async function collectHealthChecks({ deep = false } = {}) {
+  const fleets = fleetChannelStatus();
   const checks = {
-    app: "ok",
-    version: "5.7.5",
-    line: Boolean(getFleetChannelConfig("otz").configured),
-    fleets: fleetChannelStatus(),
-    google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
-    supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
-    jwt: Boolean(process.env.JWT_SECRET),
-    realtime: true
+    app: { ok: true, detail: "running" },
+    fleets: {
+      ok: Object.values(fleets).every(f => f.configured),
+      detail: Object.entries(fleets)
+        .map(([id, f]) => `${id}:${f.configured ? "ok" : "未設定"}`).join(" ")
+    },
+    google_maps: { ok: Boolean(process.env.GOOGLE_MAPS_API_KEY),
+      detail: process.env.GOOGLE_MAPS_API_KEY ? "key 已設定" : "缺 GOOGLE_MAPS_API_KEY" },
+    gemini_ai: { ok: Boolean(process.env.GEMINI_API_KEY),
+      detail: process.env.GEMINI_API_KEY ? "key 已設定" : "缺 GEMINI_API_KEY（AI 客服停用）" },
+    supabase_config: {
+      ok: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY),
+      detail: "SUPABASE_URL/SECRET_KEY" },
+    jwt: { ok: Boolean(process.env.JWT_SECRET), detail: "JWT_SECRET" },
+    admin_token: { ok: Boolean(process.env.ADMIN_TOKEN), detail: "ADMIN_TOKEN" },
+    dispatch_group: { ok: getDispatchGroupIds().length > 0,
+      detail: `派單群組 ${getDispatchGroupIds().length} 個` },
+    review_key: { ok: Boolean(process.env.REVIEW_KEY),
+      detail: process.env.REVIEW_KEY ? "每日檢討接口已啟用" : "未設定（檢討接口停用）" }
   };
+  if (deep) {
+    const started = Date.now();
+    try {
+      await Promise.race([
+        loadSettings(),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("timeout")), 5000))
+      ]);
+      checks.database = { ok: true,
+        detail: `連線正常 ${Date.now() - started}ms` };
+    } catch (error) {
+      checks.database = { ok: false,
+        detail: `DB 連線失敗：${error?.message || error}` };
+    }
+    const monitor = lastMonitorResult?.summary;
+    checks.dispatch_state = {
+      ok: !lastMonitorResult ||
+        !lastMonitorResult.findings.some(f => f.severity === "critical"),
+      detail: monitor
+        ? `待接 ${monitor.immediate_pending} 單、在線司機 ${monitor.online_drivers} 位`
+        : "監控尚未掃描"
+    };
+  }
+  return { checks, fleets };
+}
 
-  const healthy = Object.entries(checks)
-    .filter(([key]) => !["version", "fleets"].includes(key))
-    .every(([, value]) => value === "ok" || value === true);
-
-  res.status(healthy ? 200 : 503).json({
-    status: healthy ? "ok" : "degraded",
-    ...checks,
+app.get("/health", async (req, res) => {
+  const deep = req.query.deep === "1" || req.query.deep === "true";
+  const { checks, fleets } = await collectHealthChecks({ deep });
+  const summary = summarizeHealth(checks);
+  // 相容舊欄位（line/google_maps/supabase/realtime 布林）
+  res.status(summary.status === "ok" ? 200 : 503).json({
+    status: summary.status,
+    app: "ok",
+    version: "5.7.6",
+    line: Boolean(getFleetChannelConfig("otz").configured),
+    fleets,
+    google_maps: checks.google_maps.ok,
+    supabase: checks.supabase_config.ok,
+    jwt: checks.jwt.ok,
+    realtime: true,
+    checks,
+    failed: summary.failed,
+    monitor: lastMonitorResult ? {
+      checked_at: lastMonitorResult.summary.checked_at,
+      ...lastMonitorResult.summary,
+      findings: lastMonitorResult.findings.length
+    } : null,
     time: new Date().toISOString()
+  });
+});
+
+// v5.7.6 更新檢查：app 啟動/前景時查新版提示。
+// ?app_version=0.6.5&app_version_code=12 → update_available/force_update。
+// 最新版可用 env 覆寫（發新版 app 時改 Railway env 即可，不需部署）。
+app.get("/api/version", (req, res) => {
+  res.json({
+    ok: true,
+    ...buildVersionInfo({
+      backendVersion: "5.7.6",
+      latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
+      latestAppVersionCode:
+        process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
+      minAppVersionCode: process.env.MIN_DRIVER_APP_VERSION_CODE || 0,
+      appVersion: req.query.app_version,
+      appVersionCode: req.query.app_version_code
+    }),
+    server_time: new Date().toISOString()
   });
 });
 
@@ -6728,6 +6806,141 @@ app.post("/api/admin/drivers/:id/wallet/topup", adminAuth, async (req, res) => {
   }
 });
 
+
+// ---- v5.7.6 監控機器人（查錯/自動派單檢查/自動修復）----
+// 每 30 秒掃描：卡單自動重派（單人遞補）、offer 卡住修復、
+// 派完無人接重試、無司機在線/預約到期/待確認逾時/錢包異常警示
+// 進後台即時處置（同警示 5 分鐘節流）；處置紀錄記憶體保留 100 筆
+// ＋ audit_logs（action=monitor.*）。OTZ_MONITOR=off 可停用。
+const monitorActions = [];
+const monitorAlertAt = new Map();
+let lastMonitorResult = null;
+let monitorRunning = false;
+
+function recordMonitorAction(action) {
+  const record = { at: new Date().toISOString(), ...action };
+  monitorActions.unshift(record);
+  monitorActions.splice(100);
+  createAuditLog({ actor_type: "system", actor_id: "monitor",
+    action: `monitor.${action.type}`,
+    entity_type: action.order_id ? "order" : "system",
+    entity_id: String(action.order_id || "monitor"),
+    details: record }).catch(() => {});
+  return record;
+}
+
+function emitMonitorAlert(finding, order) {
+  const key = `${finding.type}:${finding.order_id || "global"}`;
+  const now = Date.now();
+  if (!shouldEmitAlert(monitorAlertAt.get(key), now)) return false;
+  monitorAlertAt.set(key, now);
+  emitAdminEvent("monitor_alert", {
+    order_id: finding.order_id,
+    order_no: order ? orderNo(order) : null,
+    driver_id: finding.driver_id || null,
+    title: finding.severity === "critical" ? "🚨 監控警示" : "⚠️ 監控提醒",
+    message: (order ? `${orderNo(order)} ` : "") + finding.message,
+    extra: { type: finding.type, severity: finding.severity }
+  });
+  return true;
+}
+
+async function runMonitorScan() {
+  if (monitorRunning || process.env.OTZ_MONITOR === "off") {
+    return lastMonitorResult;
+  }
+  monitorRunning = true;
+  try {
+    const [orders, drivers, offers, v570State] = await Promise.all([
+      listOrders(), listDrivers(), readDispatchOffers(), readV570State()
+    ]);
+    const result = evaluateMonitor({
+      orders, offers, drivers, wallets: v570State.wallets || {}
+    });
+    lastMonitorResult = result;
+    const ordersById = new Map(orders.map(o => [Number(o.id), o]));
+    for (const finding of result.findings) {
+      const order = finding.order_id
+        ? ordersById.get(finding.order_id) : null;
+      try {
+        if (finding.action === "redispatch" && order) {
+          const offer = await ensureDispatchOffer(order, { force: true });
+          recordMonitorAction({ type: finding.type,
+            order_id: finding.order_id, order_no: orderNo(order),
+            result: offer?.status || "none",
+            driver_id: offer?.current_driver_id || null,
+            message: finding.message });
+          emitMonitorAlert(finding, order);
+        } else if (finding.action === "repair_offer") {
+          if (finding.type === "stale_offer") {
+            await clearDispatchOffer(finding.order_id);
+          } else if (order) {
+            await ensureDispatchOffer(order, { force: true });
+          }
+          recordMonitorAction({ type: finding.type,
+            order_id: finding.order_id,
+            order_no: order ? orderNo(order) : null,
+            result: "repaired", message: finding.message });
+        } else if (finding.action === "alert") {
+          if (emitMonitorAlert(finding, order)) {
+            recordMonitorAction({ type: finding.type,
+              order_id: finding.order_id,
+              order_no: order ? orderNo(order) : null,
+              result: "alerted", message: finding.message });
+          }
+        }
+      } catch (error) {
+        console.error("Monitor action failed:", finding.type,
+          error?.message || error);
+      }
+    }
+    return result;
+  } catch (error) {
+    console.error("Monitor scan failed:", error?.message || error);
+    emitAdminEvent("monitor_alert", {
+      title: "🚨 監控掃描失敗",
+      message: `監控機器人掃描失敗：${error?.message || error}`,
+      extra: { type: "monitor_scan_failed", severity: "critical" }
+    });
+    return lastMonitorResult;
+  } finally {
+    monitorRunning = false;
+  }
+}
+
+const monitorIntervalMs = Math.max(
+  Number(process.env.OTZ_MONITOR_INTERVAL_MS) ||
+    MONITOR_THRESHOLDS.scan_interval_ms, 5000);
+setTimeout(() => { runMonitorScan().catch(() => {}); }, 10000).unref?.();
+setInterval(() => { runMonitorScan().catch(() => {}); },
+  monitorIntervalMs).unref?.();
+
+// 後台監控狀態：健康檢查＋最近掃描摘要＋自動處置紀錄。
+app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
+  const { checks } = await collectHealthChecks({ deep: true });
+  const health = summarizeHealth(checks);
+  res.json({
+    ok: true,
+    version: "5.7.6",
+    health,
+    thresholds: MONITOR_THRESHOLDS,
+    last_scan: lastMonitorResult ? {
+      summary: lastMonitorResult.summary,
+      findings: lastMonitorResult.findings
+    } : null,
+    recent_actions: monitorActions.slice(0, 50),
+    server_time: new Date().toISOString()
+  });
+});
+
+// 後台手動立即掃描（不等 30 秒）。
+app.post("/api/admin/monitor/run", adminAuth, async (_req, res) => {
+  const result = await runMonitorScan();
+  res.json({ ok: true, summary: result?.summary || null,
+    findings: result?.findings || [],
+    recent_actions: monitorActions.slice(0, 50) });
+});
+
 // ---- v5.7.0 後台即時事件（輪詢備援；即時走 SSE admin_event）----
 app.get("/api/admin/events", adminAuth, async (req, res) => {
   const since = req.query.since ? Date.parse(String(req.query.since)) : null;
@@ -8551,5 +8764,5 @@ runOrderCleanup();
 setInterval(runOrderCleanup, 24 * 60 * 60 * 1000).unref?.();
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.7.5 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.7.6 listening on ${port}`);
 });

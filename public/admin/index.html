@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.7.5</title>
+<title>OTZ 車隊管理後台 V5.7.6</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -54,7 +54,7 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.7.5</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.7.6</span><span id="msg"></span></header>
 <main>
 <details class="panel" id="loginPanel"><summary>管理登入</summary><div class="details-body"><div class="toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
@@ -100,6 +100,12 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 <details class="panel" id="fleetStatsPanel" open><summary>各車隊回金統計</summary><div class="details-body">
   <div id="fleetStats" class="grid"></div>
   <div id="fleetStatsNote" class="meta" style="margin-top:8px"></div>
+</div></details>
+
+<details class="panel" id="monitorPanel" open><summary>🤖 監控機器人（查錯／自動派單檢查） <span class="badge alert" id="monitorBadge">-</span></summary><div class="details-body">
+  <div id="monitorStatus" class="meta">載入中…</div>
+  <div class="actions" style="margin:10px 0"><button onclick="runMonitorNow()">立即掃描</button></div>
+  <div id="monitorActions" class="event-list"><div class="meta">尚無自動處置紀錄</div></div>
 </div></details>
 
 <details class="panel" id="eventsPanel" open><summary>即時處置（司機聊天／催客／低餘額／抵達完成） <span class="badge alert" id="eventCount">0</span></summary><div class="details-body">
@@ -265,6 +271,7 @@ async function refresh(){
     renderFleetStats();
     renderWalletPanel();
     await loadAdminEvents().catch(()=>{});
+    await loadMonitor().catch(()=>{});
     connectRealtime();
     msg.textContent="已更新";
   }catch(e){msg.textContent=e.message}
@@ -522,6 +529,36 @@ async function orderAction(id,action){
 }
 
 const EVENT_LABEL={chat_message:"司機聊天",urge:"催客",low_balance:"低餘額",arrived:"司機抵達",arrived_notify_failed:"抵達推播失敗",order_completed:"訂單完成",waiting_cancelled:"等候逾時取消",wallet_topup:"儲值加值"};
+
+// v5.7.6 監控機器人狀態
+function escHtml(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+async function loadMonitor(){
+  try{
+    const r=await api("/api/admin/monitor");
+    const failed=r.health?.failed||[];
+    const scan=r.last_scan?.summary;
+    const findings=r.last_scan?.findings||[];
+    document.getElementById("monitorBadge").textContent=
+      failed.length?`異常 ${failed.length}`:(findings.length?`待處置 ${findings.length}`:"正常");
+    const checks=Object.entries(r.health?.checks||{})
+      .map(([k,v])=>`${v.ok?"✅":"❌"} ${escHtml(k)}：${escHtml(v.detail||"")}`).join("<br>");
+    document.getElementById("monitorStatus").innerHTML=
+      `版本 V${escHtml(r.version)}｜健康：${r.health?.status==="ok"?"正常":"異常（"+escHtml(failed.join("、"))+"）"}`+
+      (scan?`<br>上次掃描 ${escHtml(scan.checked_at)}：待接即時單 ${scan.immediate_pending}、預約單 ${scan.future_reservations}、在線司機 ${scan.online_drivers}/${scan.total_drivers}、異常 ${findings.length} 項`:"<br>尚未掃描")+
+      `<br>${checks}`;
+    const actions=r.recent_actions||[];
+    document.getElementById("monitorActions").innerHTML=actions.length
+      ? actions.slice(0,20).map(a=>`<div class="meta">${escHtml(a.at)}｜${escHtml(a.order_no||"")} ${escHtml(a.message||a.type)}（${escHtml(a.result||"")}）</div>`).join("")
+      : '<div class="meta">尚無自動處置紀錄</div>';
+  }catch(e){
+    document.getElementById("monitorStatus").textContent="監控狀態載入失敗："+e.message;
+  }
+}
+async function runMonitorNow(){
+  try{await api("/api/admin/monitor/run",{method:"POST"});await loadMonitor();msg.textContent="監控掃描完成";}
+  catch(e){msg.textContent="掃描失敗："+e.message;}
+}
+
 async function loadAdminEvents(){const r=await api("/api/admin/events?limit=50");adminEventData=r.events||[];renderAdminEvents()}
 function renderAdminEvents(){
   eventCount.textContent=adminEventData.length;

@@ -4,11 +4,11 @@ import { readFileSync } from "node:fs";
 const adminHtml = readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("version 5.7.5", () => assert.equal(pkg.version, "5.7.5"));
+test("version 5.7.5", () => assert.equal(pkg.version, "5.7.6"));
 
 test("v5.7.1 後台全部區塊標題列可點收起展開", () => {
   const panels = [...adminHtml.matchAll(/<details class="panel[^"]*" id="(\w+Panel)"/g)].map(m => m[1]);
-  assert.deepEqual(panels, ["loginPanel","summaryPanel","walletPanel","fleetStatsPanel","eventsPanel","chatPanel","trackPanel","ordersPanel","customersPanel","driversPanel","completedPanel","vehiclesPanel","addDriverPanel","settingsPanel","auditPanel"]);
+  assert.deepEqual(panels, ["loginPanel","summaryPanel","walletPanel","fleetStatsPanel","monitorPanel","eventsPanel","chatPanel","trackPanel","ordersPanel","customersPanel","driversPanel","completedPanel","vehiclesPanel","addDriverPanel","settingsPanel","auditPanel"]);
   assert.doesNotMatch(adminHtml, /<section class="panel"/);
   for (const id of panels) assert.match(adminHtml, new RegExp(`id="${id}"[^>]*><summary`), `${id} 缺標題列`);
 });
@@ -18,5 +18,5 @@ test("v5.7.1 收起狀態記住 localStorage，聊天/路線圖開啟時強制�
   assert.match(adminHtml, /addEventListener\("toggle"/);
   assert.match(adminHtml, /chatPanel\.open=true/);
   assert.match(adminHtml, /trackPanel\.open=true/);
-  assert.match(adminHtml, /OTZ 車隊管理後台 V5\.7\.5/);
+  assert.match(adminHtml, /OTZ 車隊管理後台 V5\.7\.6/);
 });
