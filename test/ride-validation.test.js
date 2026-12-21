@@ -9,7 +9,7 @@ import {
   parseVehicleRequirement, mergeVehicleRequirement, computeVehicleSurcharge,
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
 } from "../src/vehicle-surcharge.js";
-import { isIntakeGroup, parseIntakeMention, formatIntakeDispatch } from "../src/group-intake.js";
+import { isIntakeGroup, parseIntakeMention, formatIntakeDispatch, extractIntakeText, assessIntakeConfidence, isIntakeFollowUpText } from "../src/group-intake.js";
 import { getRoute, getRouteBetweenLocations } from "../src/maps.js";
 import { shouldEscalateByRule } from "../src/ai.js";
 import { calculateFare, calculateDonggangTownFare, isDonggangNightFareTime, isDonggangTownTrip } from "../src/fare.js";
@@ -670,7 +670,7 @@ function harness(t, options = {}) {
     rememberPendingRideTime() {}, getPendingRideTime: () => null, clearPendingRideTime() {},
     attachRideTime: (_event, parsed) => ({ ...parsed, scheduledAt: parsed?.scheduledAt || null, rideTimeError: null }),
     replyPendingReservationTime: async () => {}, replyQuoteReservationTime: async () => {},
-    isIntakeGroup, parseIntakeMention, getMainBotId: async () => "main-bot",
+    isIntakeGroup, parseIntakeMention, extractIntakeText, assessIntakeConfidence, isIntakeFollowUpText, askAiIntakeParse: async () => null, emitAdminEvent() {}, getMainBotId: async () => "main-bot",
     rememberLineWebhookEvent() {},
     lineEventContext: { run: (_event, fn) => fn() },
     logIncomingMessage() {},
@@ -740,7 +740,7 @@ function harness(t, options = {}) {
       ? { rate: "50/20/2", group_rate: "50/20/2", return_bonus: 40 }
       : { rate: "60/20/2", group_rate: "50/20/2", return_bonus: 20 }
   });
-  for (const name of ["handleLineEvent", "handleLineEventInner", "handleText", "createLineRideOrder", "handleMutedText", "classifyMutedText", "getVerifiedRideInput",
+  for (const name of ["resolveIntakeOrder", "handleLineEvent", "handleLineEventInner", "handleText", "createLineRideOrder", "handleMutedText", "classifyMutedText", "getVerifiedRideInput",
     "isFareQuoteKeyword", "isFareQuoteInlineRequest", "getValidatedCapturedRoute", "extractCapturedRoute", "dispatchTestOrder", "dispatchFleetHeader", "dispatchSettings", "dispatchRateLine",
     "replyLocationClarificationOnce", "isDispatchTestCommand", "isPriceQuestion",
     "getDailyFareQuoteIntentKey", "getTaipeiDateKey", "noteFareQuoteFailure", "resetFareQuoteFailures",

@@ -68,7 +68,8 @@ export async function getMainBotId() {
   }
 }
 
-export function parseIntakeMention(event, mainBotId) {
+// 取出標記機器人的接單群組文字（去除 mention）；不符合回 null。
+export function extractIntakeText(event, mainBotId) {
   if (!isIntakeGroup(event) || !mainBotId || event.destination !== mainBotId || event.message?.type !== "text") return null;
   const mentions = event.message.mention?.mentionees || [];
   if (!mentions.some(item => item.type === "user" && item.userId === mainBotId)) return null;
@@ -77,7 +78,12 @@ export function parseIntakeMention(event, mainBotId) {
     item.index >= 0 && item.length > 0 && item.index + item.length <= text.length).sort((a, b) => b.index - a.index);
   if (ranges.length !== mentions.length) return null;
   for (const item of ranges) text = text.slice(0, item.index) + " " + text.slice(item.index + item.length);
-  if (!text.trim()) return null;
+  return text.trim() ? text : null;
+}
+
+export function parseIntakeMention(event, mainBotId) {
+  const text = extractIntakeText(event, mainBotId);
+  if (text === null) return null;
   if (text.includes("取消")) {
     const orderIds = [...text.matchAll(/01-(\d{5,})(?!\d)/gu)].map(match => Number(match[1]));
     const command = text.replace(/(?:訂單\s*[：:]?\s*)?01-\d+/gu, "").replace(/[\s：:，,。!！]/gu, "");
@@ -90,7 +96,26 @@ export function parseIntakeMention(event, mainBotId) {
   if (!parsed.pickup || isIntakeFollowUp(parsed.pickup) ||
       (parsed.destination && isIntakeFollowUp(parsed.destination))) return null;
   const notes = intake?.notes?.length ? `\n備註：${intake.notes.join("、")}` : "";
-  return { ...parsed, rideDetails: `百回+30${notes}` };
+  return { ...parsed, source: "rule", rideDetails: `百回+30${notes}` };
+}
+
+// 規則判定信心（v5.8.1）：上下車齊全且像地址才算高信心；
+// 缺下車、地址太短或不像地址（無路名/鄉鎮/地標字）→ 低信心，
+// 由 server 觸發 AI 補位判定。
+const ADDRESS_LIKE = /(?:路|街|巷|弄|號|鄉|鎮|市|區|村|里|站|場|港|宮|廟|醫院|學校|大學|飯店|酒店|碼頭|機場|高鐵|火車|捷運|公園|市場|夜市|大樓|社區|國小|國中|高中)/u;
+export function assessIntakeConfidence(parsed) {
+  if (!parsed?.pickup) return "none";
+  const pickup = String(parsed.pickup).trim();
+  const destination = String(parsed.destination || "").trim();
+  if (!destination) return "low";
+  if (pickup.length < 3 || destination.length < 3) return "low";
+  if (!ADDRESS_LIKE.test(pickup) || !ADDRESS_LIKE.test(destination)) return "low";
+  if (/^\+\s*\d|街口|LINE\s*Pay/iu.test(pickup)) return "low";
+  return "high";
+}
+
+export function isIntakeFollowUpText(text) {
+  return isIntakeFollowUp(text);
 }
 
 const PAYMENT_PATTERN = "(?:街口(?:支付)?|LINE\\s*Pay|現金|轉帳|刷卡)";

@@ -15,7 +15,8 @@ import {
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
 import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback, isKnownSinglePickupLocation } from "./locations.js";
-import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch } from "./group-intake.js";
+import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch, extractIntakeText, assessIntakeConfidence, isIntakeFollowUpText } from "./group-intake.js";
+import { askAiIntakeParse } from "./intake-ai.js";
 import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
 import { meterRatesForFleet, parseOrderSurcharge, computeMeterFare, accumulateTrackMeters } from "./meter.js";
 import {
@@ -1827,7 +1828,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.8.0 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.8.1 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1888,7 +1889,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.8.0",
+    version: "5.8.1",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1913,7 +1914,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.8.0",
+      backendVersion: "5.8.1",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2096,6 +2097,63 @@ function isValidLineSignature(req, fleet = "otz") {
   });
 }
 
+// 接單群組判定（v5.8.1）：規則先行；規則抓不到上下車或信心低時
+// AI 補位切分，AI 地址經地圖驗證通過才派單，驗不過不派並通知
+// 後台即時處置。判定來源（rule/ai）記入 ride_details 供每日檢討。
+async function resolveIntakeOrder(event, mainBotId) {
+  const ruleParsed = parseIntakeMention(event, mainBotId);
+  if (ruleParsed?.intakeCommand === "cancel") return ruleParsed;
+  if (ruleParsed && assessIntakeConfidence(ruleParsed) === "high") return ruleParsed;
+
+  const text = extractIntakeText(event, mainBotId);
+  if (!text || isIntakeFollowUpText(text.trim())) return ruleParsed;
+
+  const notifyAdmin = async (reason, ai) => {
+    emitAdminEvent("monitor_alert", {
+      title: "接單群組判定失敗",
+      message: `接單群組訂單判定${reason}，未派單，請人工處理`,
+      extra: { kind: "intake_ai_unverified", reason, source: ai ? "ai" : "rule" }
+    });
+    if (typeof createAuditLog === "function") {
+      await createAuditLog({
+        actor_type: "system", action: "intake.parse_failed",
+        entity_type: "line_group", entity_id: event.source?.groupId || null,
+        details: { reason, source: ai ? "ai" : "rule" }
+      }).catch(() => {});
+    }
+  };
+
+  const ai = await askAiIntakeParse(text).catch(() => null);
+  if (!ai) {
+    // AI 逾時/無 key/判定作廢：規則有上車地點就降級照規則派，
+    // 完全抓不到才通知後台不派。
+    if (ruleParsed?.pickup) return ruleParsed;
+    await notifyAdmin("失敗（AI 無結果）", null);
+    return null;
+  }
+  try {
+    await validateLocation(ai.pickup, process.env.GOOGLE_MAPS_API_KEY);
+    if (ai.destination) await validateLocation(ai.destination, process.env.GOOGLE_MAPS_API_KEY);
+  } catch {
+    await notifyAdmin("地址地圖驗證未通過", ai);
+    return null;
+  }
+  const notes = [];
+  if (ai.surcharge !== null) notes.push(`加價+${ai.surcharge}`);
+  if (ai.payment) notes.push(`付款${ai.payment}`);
+  if (ai.code) notes.push(`代碼${ai.code}`);
+  if (ai.notes) notes.push(ai.notes);
+  notes.push("判定來源：AI補位");
+  return {
+    pickup: ai.pickup,
+    destination: ai.destination || "",
+    passengers: ruleParsed?.passengers ?? null,
+    rideTime: ruleParsed?.rideTime || "",
+    source: "ai",
+    rideDetails: `百回+30\n備註：${notes.join("、")}`
+  };
+}
+
 async function handleLineEvent(event, fleet) {
   const fleetEvent = {
     ...(event && typeof event === "object" ? event : {}),
@@ -2204,7 +2262,7 @@ async function handleLineEventInner(event) {
           (claimLike || /(?:01-\d+|(?:OTZ|SYD|NTR)-\d+)/iu.test(incomingText) || isOnlyDispatchBotMention(normalizeMainBotMention(event, incomingText)))) {
         return handleDispatchBotTagged(event, incomingText);
       }
-      const parsed = parseIntakeMention(event, mainBotId);
+      const parsed = await resolveIntakeOrder(event, mainBotId);
       if (!parsed) {
         rememberLineWebhookEvent({ ok: false, type: "intake_skipped", reason: "missing_or_invalid_bot_mention_or_content", source: event.source });
         return;
@@ -7743,7 +7801,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.8.0",
+    version: "5.8.1",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

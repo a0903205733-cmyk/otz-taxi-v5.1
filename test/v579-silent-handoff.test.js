@@ -15,7 +15,7 @@ function loadFunction(context, name) {
   vm.runInContext(serverSource.slice(start, next < 0 ? undefined : start + 1 + next), context);
 }
 
-test("version 5.8.0", () => assert.equal(pkg.version, "5.8.0"));
+test("version 5.8.1", () => assert.equal(pkg.version, "5.8.1"));
 
 test("progress/time inquiries classified, locations not", () => {
   for (const text of ["到底15還是25", "15還是25", "到底15分還是25分", "還要多久",
