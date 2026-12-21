@@ -14,7 +14,7 @@ function mockGemini(payload) {
   });
 }
 
-test("v5.8.2 AI 補位：mock Gemini 結構化切分", async () => {
+test("v5.8.3 AI 補位：mock Gemini 結構化切分", async () => {
   const ai = await askAiIntakeParse(SOURCE, {
     env: { GEMINI_API_KEY: "test-key" },
     fetch: mockGemini({
@@ -29,7 +29,7 @@ test("v5.8.2 AI 補位：mock Gemini 結構化切分", async () => {
   assert.equal(ai.code, "123456789");
 });
 
-test("v5.8.2 AI 不得編造地址/加價：不在原文整筆作廢", () => {
+test("v5.8.3 AI 不得編造地址/加價：不在原文整筆作廢", () => {
   assert.equal(parseAiIntakeResponse(JSON.stringify({
     pickup: "屏東縣不存在鄉假路999號", destination: DEST,
     surcharge: null, payment: "", code: "", notes: "", confidence: 0.9
@@ -40,7 +40,7 @@ test("v5.8.2 AI 不得編造地址/加價：不在原文整筆作廢", () => {
   }), SOURCE), null);
 });
 
-test("v5.8.2 AI 嚴格 schema：多餘欄位/型別錯誤作廢", () => {
+test("v5.8.3 AI 嚴格 schema：多餘欄位/型別錯誤作廢", () => {
   assert.equal(parseAiIntakeResponse(JSON.stringify({
     pickup: PICKUP, destination: DEST, fare: 600, confidence: 0.9
   }), SOURCE), null);
@@ -50,7 +50,7 @@ test("v5.8.2 AI 嚴格 schema：多餘欄位/型別錯誤作廢", () => {
   assert.equal(parseAiIntakeResponse("不是 JSON", SOURCE), null);
 });
 
-test("v5.8.2 AI 逾時/無 key 降級回 null", async () => {
+test("v5.8.3 AI 逾時/無 key 降級回 null", async () => {
   assert.equal(await askAiIntakeParse(SOURCE, { env: {} }), null);
   const slow = await askAiIntakeParse(SOURCE, {
     env: { GEMINI_API_KEY: "test-key" },
@@ -62,14 +62,14 @@ test("v5.8.2 AI 逾時/無 key 降級回 null", async () => {
   assert.equal(slow, null);
 });
 
-test("v5.8.2 規則信心：齊全高信心、缺下車低信心、無上車 none", () => {
+test("v5.8.3 規則信心：齊全高信心、缺下車低信心、無上車 none", () => {
   assert.equal(assessIntakeConfidence({ pickup: PICKUP, destination: DEST }), "high");
   assert.equal(assessIntakeConfidence({ pickup: PICKUP, destination: "" }), "low");
   assert.equal(assessIntakeConfidence({ pickup: "街口123", destination: DEST }), "low");
   assert.equal(assessIntakeConfidence(null), "none");
 });
 
-test("v5.8.2 規則判定標記來源 rule，extractIntakeText 去 mention", () => {
+test("v5.8.3 規則判定標記來源 rule，extractIntakeText 去 mention", () => {
   const event = {
     destination: "main-bot",
     source: { type: "group", groupId: "C0b0d5b3bce8b7d9cfe8eb2e133afeafa" },

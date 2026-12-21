@@ -20,7 +20,7 @@ function loadFunctions(context, names) {
   return context;
 }
 
-test("version 5.8.2", () => assert.equal(pkg.version, "5.8.2"));
+test("version 5.8.3", () => assert.equal(pkg.version, "5.8.3"));
 
 test("non-location phrases classified; real locations not", () => {
   assert.equal(classifyNonLocationPhrase("上車通知").kind, "notice");
@@ -34,40 +34,30 @@ test("non-location phrases classified; real locations not", () => {
   }
 });
 
-test("screenshot flow: consecutive phrases auto-pause 2h, then gate holds", async () => {
-  let settings = {};
-  let cleared = 0;
-  const context = vm.createContext({
-    console, normalizeFleet,
-    getLineSourceKey: e => `otz:user:${e.source.userId}`,
-    currentFleet: () => "otz",
-    loadSettings: async () => settings,
-    updateSetting: async (k, v) => { settings = { ...settings, [k]: v }; },
-    createAuditLog: async () => {},
-    clearPendingRideFormState: () => { cleared += 1; },
-    nonLocationPhraseStreaks: new Map(),
-    cachedSettings: {}
-  });
+test("v5.8.3: consecutive phrases no longer auto-pause; legacy auto entry ignored, manual pause holds", async () => {
+  const future = new Date(Date.now() + 2 * 3600e3).toISOString();
+  // 舊版殘留的 auto-human-takeover 暫停不生效（客人立即恢復）
+  let settings = { bot_paused_customers: [
+    { key: "otz:Uwang", until: future, reason: "auto-human-takeover" }] };
+  const context = vm.createContext({ console, normalizeFleet });
   vm.runInContext('const HUMAN_ONLY_CUSTOMERS_SETTING="human_only_customers";' +
-    'const BOT_PAUSED_CUSTOMERS_SETTING="bot_paused_customers";' +
-    'let cachedSettings={};', context);
+    'const BOT_PAUSED_CUSTOMERS_SETTING="bot_paused_customers";', context);
   loadFunctions(context, ["normalizeHumanOnlyEntry", "humanOnlyCustomerKey",
-    "botPausedUntil", "botPausedReason", "toggleBotPausedList", "noteNonLocationPhrase"]);
-  const event = { source: { type: "user", userId: "Uwang" } };
-  // 截圖：上車通知（第1則，不暫停、不報錯）→ 好的（第2則，自動暫停）
-  const first = await context.noteNonLocationPhrase(event, "notice");
-  assert.equal(first.paused, false);
-  const second = await context.noteNonLocationPhrase(event, "ack");
-  assert.equal(second.paused, true);
-  assert.equal(cleared, 1);
-  // 之後「有嗎」由 bot_paused 閘門擋下（只紀錄不回復）
-  assert.ok(context.botPausedUntil(settings, "otz", "Uwang"));
-  assert.equal(context.botPausedReason(settings, "otz", "Uwang"), "auto-human-takeover");
-  // 約 2 小時
-  const remainMs = Date.parse(second.until) - Date.now();
-  assert.ok(remainMs > 1.9 * 3600e3 && remainMs <= 2 * 3600e3);
-  // handleText 攔截在地點解析前；進度詢問靜默不回尋車中（v5.8.2）
+    "botPausedUntil", "botPausedReason", "toggleBotPausedList"]);
+  assert.equal(context.botPausedUntil(settings, "otz", "Uwang"), null);
+  assert.equal(context.botPausedReason(settings, "otz", "Uwang"), null);
+  // 自動暫停機制已移除：無 noteNonLocationPhrase / streak / audit
+  assert.doesNotMatch(serverSource, /noteNonLocationPhrase|nonLocationPhraseStreaks|bot_pause_auto/u);
+  // 後台手動暫停仍有效，且寫入時清掉舊 auto 殘留
+  const next = context.toggleBotPausedList(settings.bot_paused_customers,
+    "otz", "Uwang", future, Date.now(), "manual");
+  settings = { bot_paused_customers: next };
+  assert.equal(next.length, 1);
+  assert.equal(context.botPausedUntil(settings, "otz", "Uwang"), future);
+  assert.equal(context.botPausedReason(settings, "otz", "Uwang"), "manual");
+  // handleText 仍攔截非地點短語單則靜默；進度詢問不回尋車中
   assert.match(serverSource, /classifyNonLocationPhrase\(incomingText\)/u);
   assert.doesNotMatch(serverSource, /還在幫您尋車中/u);
-  assert.match(adminHtml, /自動偵測真人接手/u);
+  assert.doesNotMatch(adminHtml, /自動偵測真人接手/u);
+  assert.match(adminHtml, /暫停機器人2小時/u); // 後台手動暫停保留
 });

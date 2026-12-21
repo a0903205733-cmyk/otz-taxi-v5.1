@@ -301,7 +301,6 @@ const pendingMapsPickups = new Map();
 const locationDiagnosticsByEvent = new WeakMap();
 const pendingRideFormReplies = new Map();
 const pendingDispatchSearchPrompts = new Map();
-const nonLocationPhraseStreaks = new Map(); // sourceKey -> {count,lastAt}（v5.7.9 真人接手跡象）
 const recentRideDispatches = new Map();
 const dispatchSearchTimers = new Map();
 const recentLineWebhookEvents = [];
@@ -1606,6 +1605,9 @@ function botPausedUntil(settings, fleet, userId, nowMs = Date.now()) {
     const entryKey = typeof entry === "object" && entry
       ? normalizeHumanOnlyEntry(entry.key || entry) : normalizeHumanOnlyEntry(entry);
     if (entryKey !== key) continue;
+    // v5.8.3：舊版連續跡象自動暫停（auto-human-takeover）已取消，
+    // 殘留紀錄不生效，客人立即恢復；後台手動暫停不受影響。
+    if (entry?.reason === "auto-human-takeover") continue;
     const untilMs = Date.parse(entry?.until || "");
     if (Number.isFinite(untilMs) && untilMs > nowMs) return new Date(untilMs).toISOString();
   }
@@ -1620,6 +1622,7 @@ function botPausedReason(settings, fleet, userId, nowMs = Date.now()) {
     const entryKey = typeof entry === "object" && entry
       ? normalizeHumanOnlyEntry(entry.key || entry) : normalizeHumanOnlyEntry(entry);
     if (entryKey !== key) continue;
+    if (entry?.reason === "auto-human-takeover") continue;
     const untilMs = Date.parse(entry?.until || "");
     if (Number.isFinite(untilMs) && untilMs > nowMs) return entry?.reason || "manual";
   }
@@ -1632,6 +1635,7 @@ function toggleBotPausedList(list, fleet, userId, untilIso, nowMs = Date.now(), 
       const entryKey = typeof entry === "object" && entry
         ? normalizeHumanOnlyEntry(entry.key || entry) : normalizeHumanOnlyEntry(entry);
       const untilMs = Date.parse(entry?.until || "");
+      if (entry?.reason === "auto-human-takeover") return null;
       return entryKey && Number.isFinite(untilMs) && untilMs > nowMs
         ? { key: entryKey, until: new Date(untilMs).toISOString(), ...(entry?.reason ? { reason: String(entry.reason) } : {}) } : null;
     })
@@ -1652,40 +1656,6 @@ async function isBotPausedLineCustomer(event) {
     return false;
   }
 }
-// 表單狀態連續非地點短語（v5.7.9）：真人在 OA 後台回覆不進 webhook，
-// 客人連回「上車通知/好的/有嗎」代表真人已接手。連續 2 則（30 分鐘內）
-// 自動暫停機器人 2 小時（同 bot_paused 機制、後台顯示），清表單狀態。
-async function noteNonLocationPhrase(event, kind) {
-  const key = getLineSourceKey(event);
-  const now = Date.now();
-  const prev = nonLocationPhraseStreaks.get(key);
-  const count = prev && now - prev.lastAt <= 30 * 60 * 1000 ? prev.count + 1 : 1;
-  nonLocationPhraseStreaks.set(key, { count, lastAt: now });
-  if (count < 2) return { count, paused: false };
-  nonLocationPhraseStreaks.delete(key);
-  const fleet = (typeof currentFleet === "function" ? currentFleet : () => "otz")(event);
-  const until = new Date(now + 2 * 60 * 60 * 1000).toISOString();
-  try {
-    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
-    const next = toggleBotPausedList(settings[BOT_PAUSED_CUSTOMERS_SETTING],
-      fleet, event.source.userId, until, now, "auto-human-takeover");
-    await updateSetting(BOT_PAUSED_CUSTOMERS_SETTING, next);
-    cachedSettings = { ...settings, [BOT_PAUSED_CUSTOMERS_SETTING]: next };
-    if (typeof createAuditLog === "function") {
-      await createAuditLog({ actor_type: "system", action: "customer.bot_pause_auto",
-        entity_type: "customer", entity_id: String(event.source.userId || ""),
-        details: { fleet, until, reason: "auto-human-takeover", kind } }).catch(() => {});
-    }
-  } catch (error) {
-    console.error("Auto bot pause failed:", error?.message || error);
-  }
-  if (typeof clearPendingRideFormState === "function") clearPendingRideFormState(event);
-  return { count, paused: true, until };
-}
-function resetNonLocationPhraseStreak(event) {
-  nonLocationPhraseStreaks.delete(getLineSourceKey(event));
-}
-
 // 真人手動聊天進行中：customers.is_manual_chat 且更新時間在 2 小時內
 // （LINE 手動聊天一次 60 分鐘，留緩衝；無時間戳視為進行中），
 // 或 manual_chat_updated_at 在 60 分鐘內。過期旗標不永久靜音。
@@ -1762,7 +1732,7 @@ async function hasAcceptedOrderForCustomer(event) {
 }
 
 // 完全靜音判定（1+2+4）：手動聊天旗標/轉真人靜音名單/司機已接單。
-// 非地點短語跡象（2）由 handleText 攔截並自動暫停（bot_paused 閘門）。
+// 非地點短語跡象（2）由 handleText 單則靜默攔截（v5.8.3 起不再自動暫停）。
 async function isCustomerFullySilenced(event) {
   if (event?.source?.type !== "user") return false;
   if (await isLineSourceMuted(getLineSourceKey(event))) return true;
@@ -1828,7 +1798,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.8.2 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.8.3 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1889,7 +1859,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.8.2",
+    version: "5.8.3",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1914,7 +1884,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.8.2",
+      backendVersion: "5.8.3",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2508,8 +2478,10 @@ async function handleText(event) {
   const incomingText = /^[１２12][。!！~～\s]*$/u.test(rawIncomingText)
     ? rawIncomingText.normalize("NFKC").replace(/[。!！~～\s]/gu, "")
     : rawIncomingText;
-  // 非地點短語（上車通知/有嗎/好的/稍等，v5.7.9）：表單進行中不解析
-  // 為地點、不報錯；連續 2 則視為真人接手，自動暫停機器人 2 小時。
+  // 非地點短語（上車通知/有嗎/好的/稍等，v5.7.9）：不解析為地點、
+  // 不報錯，單則靜默。v5.8.3 起取消連續跡象自動暫停 2 小時——
+  // 真人接手靜音靠 standby/手動聊天旗標/轉真人/司機已接單，
+  // 避免真人沒接手時客人被鎖 2 小時沒回應。
   if (event.source?.type === "user" &&
       typeof classifyNonLocationPhrase === "function") {
     const phrase = classifyNonLocationPhrase(incomingText);
@@ -2519,29 +2491,25 @@ async function handleText(event) {
     const quotedReply = Boolean(event.message?.quotedMessageId);
     if (phrase?.kind === "ride-info" && !inFormState) {
       // 人數/行李資訊且不在機器人表單中：多半回答真人提問，靜默。
-      await noteNonLocationPhrase(event, phrase.kind);
       return;
     }
     if (phrase && phrase.kind !== "ride-info" &&
         (inFormState || phrase.kind !== "dispatch")) {
       // 進度/時間詢問（有嗎/到底15還是25/還要多久）一律靜默，
-      // 不回尋車中、不解析地點；連續 2 則判定真人接手自動暫停。
-      await noteNonLocationPhrase(event, phrase.kind);
+      // 不回尋車中、不解析地點；不累計、不自動暫停。
       return;
     }
     if (quotedReply && !phrase && incomingText.length <= 16 &&
         !/^[12]$/u.test(incomingText) && !extractMapsLink(incomingText)) {
       // 客人引用回覆真人訊息（例：引用「司機過去15分」回「出」）：
-      // 視為與真人對話中，靜默不插話，同樣計入接手跡象。
+      // 視為與真人對話中，靜默不插話（不累計、不自動暫停）。
       const form = parseRideFormSubmission(incomingText);
       const parsedQuote = parseRideRequest(incomingText);
       if (!form.pickup && !form.destination &&
           !(parsedQuote.pickup && parsedQuote.destination)) {
-        await noteNonLocationPhrase(event, "quoted");
         return;
       }
     }
-    if (!phrase && inFormState) resetNonLocationPhraseStreak(event);
   }
   // 短確認詞單獨出現（好/謝謝/收到/OK）：多半回真人客服，機器人不插話。
   // 例外：待確認 1/2、報價卡、尋車提示等明確叫車上下文照常處理。
@@ -7825,7 +7793,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.8.2",
+    version: "5.8.3",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

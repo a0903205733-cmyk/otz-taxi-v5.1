@@ -539,7 +539,7 @@ test("S088 監控：健康彙總/版本更新/警示節流", () => {
   assert.equal(summarizeHealth({ db: { ok: false } }).status, "degraded");
   assert.equal(summarizeHealth({}).status, "degraded");
   assert.equal(compareVersions("0.6.10", "0.6.9"), 1);
-  const v = buildVersionInfo({ backendVersion: "5.8.2", latestAppVersion: "0.6.5", latestAppVersionCode: 12, minAppVersionCode: 20, appVersionCode: 13 });
+  const v = buildVersionInfo({ backendVersion: "5.8.3", latestAppVersion: "0.6.5", latestAppVersionCode: 12, minAppVersionCode: 20, appVersionCode: 13 });
   assert.equal(v.force_update, true);
   assert.equal(v.update_available, true);
   assert.equal(shouldEmitAlert(T0, T0 + 60000), false);
