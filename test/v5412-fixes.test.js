@@ -140,85 +140,47 @@ const pendingRide = () => ({
   createdAt: Date.now() - 60_000
 });
 
-test("muted: labeled form quotes directly with human tail note", async () => {
+// v5.7.9：真人接手期間完全靜音，取代 v5.4.12 主題式靜音放行。
+test("muted: ride form, maps link, quote, vehicle, reservation all silent", async () => {
   const { texts, calls, muted } = baseContext();
   await muted("上車 葉巡府\n下車 東港鎮魚鮮生");
-  assert.equal(texts().length, 1);
-  assert.ok(texts()[0].includes("上車地點:葉巡府"), texts()[0]);
-  assert.ok(texts()[0].includes("預估車資：約 150 元"), texts()[0]);
-  assert.ok(texts()[0].includes("真人客服也會一併確認"), texts()[0]);
-  assert.equal(calls.confirmations.length, 1);
-});
-
-test("muted: maps link, route quote, vehicle and reservation all handled", async () => {
-  const { texts, calls, muted } = baseContext();
   await muted("https://maps.app.goo.gl/abc123 這裡上車");
-  assert.ok(texts()[0].includes("收到上車地點"), texts()[0]);
-  assert.ok(texts()[0].includes("真人客服也會一併確認"), texts()[0]);
-
   await muted("東港到左營高鐵多少錢");
-  assert.ok(texts()[1].includes("預估車資：約 970 元"), texts()[1]);
-  assert.ok(texts()[1].includes("真人客服也會一併確認"), texts()[1]);
-  assert.equal(calls.orders.length, 1);
-  assert.equal(calls.orders[0].isFareQuote, true);
-
   await muted("七人座多少錢");
-  assert.ok(texts()[2].includes("七人座加價 350"), texts()[2]);
-  assert.ok(texts()[2].includes("真人客服也會一併確認"), texts()[2]);
-
   await muted("想預約明天早上4:30");
-  assert.ok(/已記下預約時間：\d+月\d+日（週.）04:30/u.test(texts()[3]), texts()[3]);
-  assert.ok(texts()[3].includes("真人客服也會一併確認"), texts()[3]);
+  assert.equal(texts().length, 0);
+  assert.equal(calls.confirmations.length, 0);
+  assert.equal(calls.orders.length, 0);
 });
 
-test("muted: pending confirmation 1/2 still processed", async () => {
+test("muted: pending confirmation 1/2 held silent for human", async () => {
   const { texts, calls, muted } = baseContext({ pending: pendingRide() });
   await muted("1");
-  assert.equal(calls.orders.length, 1);
-  assert.ok(texts()[0].includes("叫車已確認"), texts()[0]);
-  assert.ok(texts()[0].includes("真人客服也會一併確認"), texts()[0]);
+  await muted("2");
+  assert.equal(calls.orders.length, 0);
+  assert.equal(texts().length, 0);
 });
 
-test("muted: FAQ answered, including Zuoying HSR fourth-floor meeting point", async () => {
+test("muted: FAQ silent; general state still answers Zuoying HSR point", async () => {
   const { context, texts, muted } = baseContext();
   await muted("車隊是24小時的嗎");
-  assert.ok(texts()[0].includes("24 小時服務"), texts()[0]);
-  assert.ok(texts()[0].includes("真人客服也會一併確認"), texts()[0]);
-
   await muted("左營高鐵哪裡上車");
-  assert.ok(texts()[1].includes("高鐵四樓集合上車"), texts()[1]);
-  assert.ok(texts()[1].includes("真人客服也會一併確認"), texts()[1]);
-
-  // 一般狀態（非靜音）同樣回答高鐵四樓；知識庫同步寫入。
+  assert.equal(texts().length, 0);
   assert.match(context.generalFaqReplyText("請問左營高鐵哪裡集合"), /高鐵四樓/);
   assert.match(context.generalFaqReplyText("高鐵站哪裡等"), /高鐵四樓/);
   assert.ok(knowledge.includes("高鐵四樓"), "ai-knowledge 應寫入高鐵四樓集合點");
 });
 
-test("muted: chitchat held for human, reminder once per handoff period", async () => {
+test("muted: chitchat and progress questions never get reminder", async () => {
   const { context, texts, muted } = baseContext();
-  await muted("在嗎");
-  assert.equal(texts().length, 0);
-  await muted("好喔");
-  assert.equal(texts().length, 1);
-  assert.ok(texts()[0].includes("已通知真人客服，請稍等"), texts()[0]);
-  await muted("嗯嗯");
-  await muted("謝謝");
-  assert.equal(texts().length, 1, "同一靜音期提醒只回一次");
-
-  // 機器人有回覆後連續計數重置，但提醒仍只回一次。
-  await muted("車隊是24小時的嗎");
-  assert.equal(texts().length, 2);
-  await muted("在嗎");
-  await muted("好喔");
-  assert.equal(texts().length, 2, "同一靜音期不再提醒");
-
-  // 新的 handoff 期間重置，連續兩則未回應會再提醒。
+  for (const text of ["在嗎", "好喔", "嗯嗯", "謝謝", "到底15還是25", "有嗎", "還要多久"]) {
+    await muted(text);
+  }
+  assert.equal(texts().length, 0, "接手期間絕不回已通知真人客服提醒");
   await context.startHumanHandoff("user:test-user", "rule-escalate");
   await muted("在嗎");
   await muted("好喔");
-  assert.equal(texts().length, 3);
-  assert.ok(texts()[2].includes("已通知真人客服"), texts()[2]);
+  assert.equal(texts().length, 0);
   await context.stopHumanHandoff("user:test-user");
   assert.equal(context.humanHandoffUnanswered.size, 0);
 });
@@ -226,29 +188,15 @@ test("muted: chitchat held for human, reminder once per handoff period", async (
 test("muted: round-trip topic stays with human, no quote given", async () => {
   const { texts, calls, muted } = baseContext();
   await muted("東港鎮內來回是300嗎");
-  assert.equal(texts().length, 0);
   await muted("來回可以便宜一點嗎");
-  assert.equal(texts().length, 1);
-  assert.ok(texts()[0].includes("已通知真人客服"), texts()[0]);
-  assert.ok(!texts()[0].includes("300"), texts()[0]);
+  assert.equal(texts().length, 0);
   assert.equal(calls.confirmations.length, 0);
   assert.equal(calls.orders.length, 0);
 });
 
-test("muted: quote-card postback confirm still works with tail note", async () => {
-  const { context, texts, setCurrentEvent } = baseContext();
-  // 靜音期間 postback 路由放行（原始碼斷言）且回覆帶尾註。
-  assert.match(source, /if \(event\.type === "postback"\) \{\s*\n\s*handoffNoteEvents\.add\(event\);/u);
-  const postbackEvent = {
-    type: "postback", postback: { data: "action=confirm&id=123" },
-    source: { type: "user", userId: "test-user" }, replyToken: "test-reply"
-  };
-  context.handoffNoteEvents.add(postbackEvent);
-  setCurrentEvent(postbackEvent); // 模擬 lineEventContext ALS
-  await context.handlePostback(postbackEvent);
-  assert.equal(texts().length, 1);
-  assert.ok(texts()[0].includes("叫車已確認"), texts()[0]);
-  assert.ok(texts()[0].includes("真人客服也會一併確認"), texts()[0]);
+test("muted: postback routing held silent in source", async () => {
+  assert.match(source, /真人接手\/轉真人\/手動聊天期間機器人完全靜音/u);
+  assert.doesNotMatch(source, /已通知真人客服，請稍等喔/u);
 });
 
 test("handoff auto-resume clears unanswered state", async () => {

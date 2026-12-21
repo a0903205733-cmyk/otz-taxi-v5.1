@@ -54,6 +54,19 @@ export async function listPendingOrders(limit = 500) {
   return data;
 }
 
+// 司機已接走（accepted）訂單查詢：真人接手判定 4，客人靜音到完成。
+export async function listAcceptedOrdersForCustomer(customerLineIds) {
+  const ids = [...new Set((customerLineIds || []).filter(Boolean))];
+  if (!ids.length) return [];
+  const { data, error } = await db.from("orders").select("*")
+    .eq("status", "accepted")
+    .in("customer_line_id", ids)
+    .order("created_at", { ascending: false })
+    .limit(5);
+  if (error) throw error;
+  return data || [];
+}
+
 export async function getOrder(id) {
   const { data, error } = await db.from("orders").select("*").eq("id", id).maybeSingle();
   if (error) throw error;

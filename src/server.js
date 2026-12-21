@@ -60,7 +60,7 @@ import {
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
 } from "./vehicle-surcharge.js";
 import {
-  createOrder, listOrders, listPendingOrders, getOrder, updateOrder, updateOrderIfStatus, updateOrderIfUnpaid, updateOrderFareIfUnpaid, claimOrder,
+  createOrder, listOrders, listPendingOrders, listAcceptedOrdersForCustomer, getOrder, updateOrder, updateOrderIfStatus, updateOrderIfUnpaid, updateOrderFareIfUnpaid, claimOrder,
   listDrivers, createDriver, updateDriver, deleteAllDrivers, deletePendingOrders, cleanupExpiredOrders,
   getDriverByUsername, getDriverById,
   listVehicles, getVehicleById, createVehicle, updateVehicle,
@@ -300,7 +300,7 @@ const pendingMapsPickups = new Map();
 const locationDiagnosticsByEvent = new WeakMap();
 const pendingRideFormReplies = new Map();
 const pendingDispatchSearchPrompts = new Map();
-const nonLocationPhraseStreaks = new Map(); // sourceKey -> {count,lastAt}（v5.7.8 真人接手跡象）
+const nonLocationPhraseStreaks = new Map(); // sourceKey -> {count,lastAt}（v5.7.9 真人接手跡象）
 const recentRideDispatches = new Map();
 const dispatchSearchTimers = new Map();
 const recentLineWebhookEvents = [];
@@ -1651,7 +1651,7 @@ async function isBotPausedLineCustomer(event) {
     return false;
   }
 }
-// 表單狀態連續非地點短語（v5.7.8）：真人在 OA 後台回覆不進 webhook，
+// 表單狀態連續非地點短語（v5.7.9）：真人在 OA 後台回覆不進 webhook，
 // 客人連回「上車通知/好的/有嗎」代表真人已接手。連續 2 則（30 分鐘內）
 // 自動暫停機器人 2 小時（同 bot_paused 機制、後台顯示），清表單狀態。
 async function noteNonLocationPhrase(event, kind) {
@@ -1708,6 +1708,66 @@ async function isManualChatLineCustomer(event) {
     console.error("Manual chat check failed; continuing:", error?.message || error);
     return false;
   }
+}
+
+// 真人接手判定 1（v5.7.9）：LINE 手動聊天旗標即時同步。
+// chatControl/manual-chat webhook 事件一到就寫 customers.is_manual_chat
+// + manual_chat_updated_at，之後每則客人訊息即時讀 DB 判定（不快取），
+// 手動聊天結束（standby/恢復關鍵字）同步清除。欄位不存在時只記 log，
+// 仍靠 settings 靜音名單（startHumanHandoff）擋下。
+async function syncManualChatFlag(event, active) {
+  if (event?.source?.type !== "user" || !event.source.userId) return;
+  if (typeof getCustomerByLineId !== "function" ||
+      typeof updateCustomer !== "function") return;
+  try {
+    const fleet = (typeof currentFleet === "function" ? currentFleet : () => "otz")(event);
+    const lineId = typeof fleetCustomerLineId === "function"
+      ? fleetCustomerLineId(fleet, event.source.userId) : event.source.userId;
+    let customer = await getCustomerByLineId(lineId);
+    if (!customer && typeof upsertCustomerByLineId === "function") {
+      customer = await upsertCustomerByLineId(lineId);
+    }
+    if (customer?.id) {
+      await updateCustomer(customer.id, {
+        is_manual_chat: Boolean(active),
+        manual_chat_updated_at: new Date().toISOString()
+      });
+    }
+  } catch (error) {
+    console.error("Manual chat flag sync failed:", error?.message || error);
+  }
+}
+
+// 真人接手判定 4（v5.7.9）：訂單已被司機接走（accepted）後，
+// 該客人機器人完全靜音到訂單完成/取消，進度詢問由真人/司機處理。
+async function hasAcceptedOrderForCustomer(event) {
+  if (event?.source?.type !== "user" || !event.source.userId) return false;
+  if (typeof listAcceptedOrdersForCustomer !== "function") return false;
+  const fleet = (typeof currentFleet === "function" ? currentFleet : () => "otz")(event);
+  const userId = event.source.userId;
+  const ids = [userId, `${fleet}:${userId}`, `${fleet.toUpperCase()}:${userId}`,
+    typeof fleetCustomerLineId === "function" ? fleetCustomerLineId(fleet, userId) : null
+  ].filter(Boolean);
+  try {
+    const orders = await listAcceptedOrdersForCustomer(ids);
+    return (orders || []).some(order =>
+      order.status === "accepted" && !order.completed_at && !order.cancelled_at &&
+      (typeof isOrderOwnedByEvent !== "function" || isOrderOwnedByEvent(order, event)));
+  } catch (error) {
+    console.error("Accepted order silence check failed; continuing:",
+      error?.message || error);
+    return false;
+  }
+}
+
+// 完全靜音判定（1+2+4）：手動聊天旗標/轉真人靜音名單/司機已接單。
+// 非地點短語跡象（2）由 handleText 攔截並自動暫停（bot_paused 閘門）。
+async function isCustomerFullySilenced(event) {
+  if (event?.source?.type !== "user") return false;
+  if (await isLineSourceMuted(getLineSourceKey(event))) return true;
+  if (typeof isManualChatLineCustomer === "function" &&
+      await isManualChatLineCustomer(event)) return true;
+  return hasAcceptedOrderForCustomer(event);
 }
 
 // 後台客人辨識（v5.6.5）：LINE 顯示名稱以客人所屬車隊 token 抓取，
@@ -1767,7 +1827,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.8 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.9 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1828,7 +1888,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.7.8",
+    version: "5.7.9",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1853,7 +1913,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.7.8",
+      backendVersion: "5.7.9",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2106,6 +2166,26 @@ async function handleLineEventInner(event) {
     return;
   }
 
+  // 完全靜音閘門（v5.7.9，判定 1+4）：手動聊天/轉真人/司機已接單
+  // 期間客人訊息一律只紀錄不回復。恢復關鍵字例外，但司機已接單
+  // 期間仍靜音到訂單完成（恢復不解除接單靜音）。
+  if (event.source?.type === "user" &&
+      (event.type === "message" || event.type === "postback")) {
+    const gateText = event.type === "message" && event.message?.type === "text"
+      ? String(event.message.text || "").trim() : "";
+    const isResume = BOT_RESUME_KEYWORDS.has(gateText);
+    if (!isResume && typeof isCustomerFullySilenced === "function" &&
+        await isCustomerFullySilenced(event)) {
+      console.log(`Fully silenced customer held for human: ${sourceKey}`);
+      return;
+    }
+    if (isResume && typeof hasAcceptedOrderForCustomer === "function" &&
+        await hasAcceptedOrderForCustomer(event)) {
+      console.log(`Accepted-order silence holds despite resume: ${sourceKey}`);
+      return;
+    }
+  }
+
   if (event.type === "message" && event.message?.type === "text") {
     const incomingText = String(event.message.text || "").trim();
 
@@ -2135,13 +2215,14 @@ async function handleLineEventInner(event) {
 
     if (BOT_RESUME_KEYWORDS.has(incomingText)) {
       await stopHumanHandoff(sourceKey);
+      if (typeof syncManualChatFlag === "function") await syncManualChatFlag(event, false);
       return reply(event.replyToken, "已恢復機器人自動回覆。");
     }
 
     if (HUMAN_HANDOFF_KEYWORDS.has(incomingText)) {
       if (typeof clearPendingRideFormState === "function") clearPendingRideFormState(event);
       await startHumanHandoff(sourceKey, "keyword");
-      return reply(event.replyToken, "已切換人工處理；叫車與常見問題機器人仍會協助回覆，真人客服也會一併確認，3 分鐘無真人客服回應後會自動恢復。");
+      return reply(event.replyToken, "已切換人工處理，機器人先靜音不插話，真人客服會回覆您。");
     }
 
     if (fleet === "otz" && isDispatchBotTagged(event, incomingText)) {
@@ -2158,6 +2239,7 @@ async function handleLineEventInner(event) {
 
   if (isManualChatMessageEvent(event)) {
     await startHumanHandoff(sourceKey, "manual-chat-message");
+    if (typeof syncManualChatFlag === "function") await syncManualChatFlag(event, true);
     return;
   }
 
@@ -2168,9 +2250,11 @@ async function handleLineEventInner(event) {
 
     if (isManual) {
       await startHumanHandoff(sourceKey, `chat-control:${mode}`);
+      if (typeof syncManualChatFlag === "function") await syncManualChatFlag(event, true);
       console.log(`LINE chat control ${sourceKey}: ${mode}`);
     } else if (isBot) {
       await stopHumanHandoff(sourceKey);
+      if (typeof syncManualChatFlag === "function") await syncManualChatFlag(event, false);
       console.log(`LINE chat control ${sourceKey}: ${mode}`);
     }
     return;
@@ -2178,21 +2262,10 @@ async function handleLineEventInner(event) {
 
   if (await isLineSourceMuted(sourceKey) ||
       (typeof isManualChatLineCustomer === "function" && await isManualChatLineCustomer(event))) {
-    // 主題式靜音：真人接手期間，明確叫車意圖與 FAQ 照常由機器人處理
-    // （回覆尾註真人一併確認），只有需真人主題/閒聊靜音等真人。
-    if (event.type === "message" && event.message?.type === "text") {
-      return handleMutedText(event);
-    }
-    if (event.type === "message" && event.message?.type === "location") {
-      // 靜音期間 LINE 定位歸類 ride（B3），照常設上車點並尾註真人確認。
-      handoffNoteEvents.add(event);
-      return handleLocationMessage(event);
-    }
-    if (event.type === "postback") {
-      handoffNoteEvents.add(event);
-      return handlePostback(event);
-    }
-    console.log(`Muted LINE source skipped: ${sourceKey}`);
+    // v5.7.9 真人接手/轉真人/手動聊天期間機器人完全靜音：
+    // 文字、定位、postback、引用回覆一律只紀錄不回復，不插話。
+    // （恢復關鍵字已在上方處理；首次轉真人的一句通知不在此列。）
+    console.log(`Muted LINE source held silent for human: ${sourceKey}`);
     return;
   }
 
@@ -2359,7 +2432,7 @@ async function handleText(event) {
   const incomingText = /^[１２12][。!！~～\s]*$/u.test(rawIncomingText)
     ? rawIncomingText.normalize("NFKC").replace(/[。!！~～\s]/gu, "")
     : rawIncomingText;
-  // 非地點短語（上車通知/有嗎/好的/稍等，v5.7.8）：表單進行中不解析
+  // 非地點短語（上車通知/有嗎/好的/稍等，v5.7.9）：表單進行中不解析
   // 為地點、不報錯；連續 2 則視為真人接手，自動暫停機器人 2 小時。
   if (event.source?.type === "user" &&
       typeof classifyNonLocationPhrase === "function") {
@@ -2367,15 +2440,24 @@ async function handleText(event) {
     const inFormState = Boolean(getPendingMapsPickup(event) ||
       getPendingRideFormReply(event) || getPendingRideConfirmation(event) ||
       getPendingQuoteOrder(event));
-    if (phrase && inFormState) {
-      const noted = await noteNonLocationPhrase(event, phrase.kind);
-      if (noted.paused) return;
-      if (phrase.kind === "progress") {
-        return reply(event.replyToken,
-          "還在幫您尋車中，有司機接單會馬上通知您，請稍等喔。",
-          { event, meta: { diagnostics: { reason: "progress_inquiry" } } });
-      }
+    const quotedReply = Boolean(event.message?.quotedMessageId);
+    if (phrase && (inFormState || phrase.kind !== "dispatch")) {
+      // 進度/時間詢問（有嗎/到底15還是25/還要多久）一律靜默，
+      // 不回尋車中、不解析地點；連續 2 則判定真人接手自動暫停。
+      await noteNonLocationPhrase(event, phrase.kind);
       return;
+    }
+    if (quotedReply && !phrase && incomingText.length <= 16 &&
+        !/^[12]$/u.test(incomingText) && !extractMapsLink(incomingText)) {
+      // 客人引用回覆真人訊息（例：引用「司機過去15分」回「出」）：
+      // 視為與真人對話中，靜默不插話，同樣計入接手跡象。
+      const form = parseRideFormSubmission(incomingText);
+      const parsedQuote = parseRideRequest(incomingText);
+      if (!form.pickup && !form.destination &&
+          !(parsedQuote.pickup && parsedQuote.destination)) {
+        await noteNonLocationPhrase(event, "quoted");
+        return;
+      }
     }
     if (!phrase && inFormState) resetNonLocationPhraseStreak(event);
   }
@@ -3096,36 +3178,17 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
   }
 }
 
-// 真人接手期間主題式靜音（v5.4.12）：
-// - 明確叫車意圖（標籤表單、Maps 連結、A到B路線/問價、預約時間、
-//   車型加價、待確認回 1/2、補下車地點）與規則 FAQ 照常處理，
-//   回覆尾註「真人客服也會一併確認」（replyMessages 統一加）。
-// - 來回/包車/客訴等需真人主題、閒聊、無法歸類維持靜音等真人；
-//   連續 2 則無回應時回一句「已通知真人客服，請稍等」，同一靜音期只回一次。
+// 真人接手期間完全靜音（v5.7.9）：轉真人/手動聊天/接手跡象期間
+// 機器人絕不回復——不回「已通知真人客服」提醒、不搶答叫車/FAQ、
+// 進度與時間詢問、引用回覆一律靜默，只紀錄等真人處理。
+// 首次轉真人時的一句通知（replyEscalationByRule 等）不在此列。
 async function handleMutedText(event) {
-  const incomingText = String(event.message.text || "").trim();
   const sourceKey = getLineSourceKey(event);
-  if (classifyMutedText(event, incomingText) === "human") {
-    // 短確認詞不計入未回應提醒，避免真人聊到一半機器人插話。
-    if (typeof isShortAckText === "function" && isShortAckText(incomingText)) return;
-    const state = humanHandoffUnanswered.get(sourceKey) || { count: 0, reminded: false };
-    state.count += 1;
-    humanHandoffUnanswered.set(sourceKey, state);
-    console.log(`Muted LINE source topic held for human (${state.count} unanswered)`);
-    if (state.count >= 2 && !state.reminded &&
-        !(typeof isPaymentNoticeText === "function" && isPaymentNoticeText(incomingText))) {
-      state.reminded = true;
-      return reply(event.replyToken,
-        "已通知真人客服，請稍等喔。\n" +
-        "叫車可以直接傳上下車地點（例：「東港到左營高鐵」），我會先幫您試算車資，真人客服也會一併確認。",
-        { event, meta: { diagnostics: { reason: "handoff_unanswered_reminder" } } });
-    }
-    return;
-  }
-  const state = humanHandoffUnanswered.get(sourceKey);
-  if (state) state.count = 0;
-  handoffNoteEvents.add(event);
-  return handleText(event);
+  const state = humanHandoffUnanswered.get(sourceKey) || { count: 0, reminded: true };
+  state.count += 1;
+  humanHandoffUnanswered.set(sourceKey, state);
+  console.log(`Muted LINE source held silent for human (${state.count} held)`);
+  return;
 }
 
 // 靜音期間訊息分類："ride"/"faq" 機器人照常處理，"human" 靜音等真人。
@@ -7680,7 +7743,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.7.8",
+    version: "5.7.9",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

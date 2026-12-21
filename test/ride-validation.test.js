@@ -1195,9 +1195,8 @@ test("valid single-pickup confirmation writes verified coordinates", async t => 
 test("muted quote handler applies the same strict validation", async t => {
   const { context, calls, event } = harness(t, { geocode: [geocodeResult({ partial_match: true })] });
   await context.handleMutedText(event(`試算車資 ${ADDRESS}到${TEMPLE}`));
-  // v5.4.12 主題式靜音：驗證不過回引導文字不沉默，但仍不建單、不算路線。
-  assert.equal(calls.replies.length, 1);
-  assert.match(calls.replies[0], /無法確認(?:上車|下車|上下車)地點/u);
+  // v5.7.9 真人接手完全靜音：不回引導、不建單、不算路線。
+  assert.equal(calls.replies.length, 0);
   assert.equal(calls.orders.length, 0);
   assert.equal(calls.google.some(call => call.url.includes("computeRoutes")), false);
 });

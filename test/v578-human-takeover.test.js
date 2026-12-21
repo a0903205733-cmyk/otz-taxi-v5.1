@@ -20,7 +20,7 @@ function loadFunctions(context, names) {
   return context;
 }
 
-test("version 5.7.8", () => assert.equal(pkg.version, "5.7.8"));
+test("version 5.7.9", () => assert.equal(pkg.version, "5.7.9"));
 
 test("non-location phrases classified; real locations not", () => {
   assert.equal(classifyNonLocationPhrase("上車通知").kind, "notice");
@@ -66,8 +66,8 @@ test("screenshot flow: consecutive phrases auto-pause 2h, then gate holds", asyn
   // 約 2 小時
   const remainMs = Date.parse(second.until) - Date.now();
   assert.ok(remainMs > 1.9 * 3600e3 && remainMs <= 2 * 3600e3);
-  // handleText 攔截在地點解析前；進度詢問回尋車中
+  // handleText 攔截在地點解析前；進度詢問靜默不回尋車中（v5.7.9）
   assert.match(serverSource, /classifyNonLocationPhrase\(incomingText\)/u);
-  assert.match(serverSource, /還在幫您尋車中/u);
+  assert.doesNotMatch(serverSource, /還在幫您尋車中/u);
   assert.match(adminHtml, /自動偵測真人接手/u);
 });
