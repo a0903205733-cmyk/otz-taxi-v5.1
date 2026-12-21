@@ -6,11 +6,10 @@
 //   （driver_wallets_v570 / order_extras_v570，沿用 driver_miss_state 模式）
 // - 聊天訊息（含照片 base64）與行程軌跡存 audit_logs.details
 //   （action=order.chat / order.track），逐訂單查詢，不進 settings 熱路徑。
-// v5.7.2：回金依訂單車隊（settings.fleet_rebate，預設 OTZ ×10+0、SYD ×10+40、NTR ×10+50）、
-// 單人遞補派單只派同車隊司機（司機 fleet 由呼叫端以 settings
-// driver_fleets_v572 對照表補上，未補/舊司機視為 otz）。
+// v5.7.2：回金依訂單車隊（settings.fleet_rebate，預設 OTZ ×10+0、SYD ×10+40、NTR ×10+50）。
+// v5.7.3：司機池三車隊共用——單人遞補派單不看司機歸屬車隊，
+// 任何車隊訂單可派給任何上線司機；費率/低消/回金依訂單車隊。
 
-import { isFleetId, orderFleet } from "./fleets.js";
 
 export const WAITING_FREE_MINUTES = 5; // 抵達後緩衝：5 分鐘內催客拒絕
 export const WAITING_PER_MINUTE = 2; // 第一次催客後等候費每分鐘 2 元
@@ -320,23 +319,19 @@ export function haversineKmPure(lat1, lng1, lat2, lng2) {
 }
 
 // 候選排序：啟用＋線上待命＋有定位＋未試過（拒絕/逾時/ETA 超距）＋
-// 同車隊（v5.7.2：訂單只派給該車隊司機，跨車隊即使最近也不派）＋
-// 錢包餘額足以扣預估回金（依訂單車隊乘數）；bbox 預篩後依直線
-// 距離由近到遠。ETA 20 分鐘車程由呼叫端依此順序逐一驗證。
+// 錢包餘額足以扣預估回金（依訂單車隊乘數/加額/低消）。
+// v5.7.3 共用司機池：不以司機歸屬車隊過濾，跨車隊最近者照派；
+// bbox 預篩後依直線距離由近到遠。ETA 20 分鐘車程由呼叫端逐一驗證。
 export function rankDispatchCandidates(drivers, order, {
   tried = {}, walletBalances = {}, rebateMultiplier = 10,
   rebateFixedAdd = 0, minFare = 0
 } = {}) {
-  const targetFleet = orderFleet(order);
   const pickupLat = Number(order?.pickup_latitude);
   const pickupLng = Number(order?.pickup_longitude);
   if (!Number.isFinite(pickupLat) || !Number.isFinite(pickupLng)) return [];
   const ranked = [];
   for (const driver of drivers || []) {
     if (!driver?.is_active || driver.status !== "available") continue;
-    const driverFleetId = isFleetId(driver.fleet)
-      ? String(driver.fleet).trim().toLowerCase() : "otz";
-    if (driverFleetId !== targetFleet) continue;
     if (tried[String(driver.id)]) continue;
     if (driver.current_latitude == null || driver.current_longitude == null) {
       continue;

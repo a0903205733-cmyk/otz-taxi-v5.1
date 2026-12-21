@@ -15,18 +15,19 @@ import { meterRatesForFleet } from "../src/meter.js";
 
 // v5.7.2 車隊選擇：司機歸屬（settings 對照表免 migration）、
 // 每車隊回金（定案 OTZ ×10+0 / SYD ×10+40 / NTR ×10+50，
-// 應收套低消 OTZ100/SYD150/NTR120 後計算）、派單車隊隔離、
-// 後台篩選與回金統計、API 契約。
+// 應收套低消 OTZ100/SYD150/NTR120 後計算）、後台篩選與回金統計、
+// API 契約。v5.7.3：司機池三車隊共用（原跨車隊擋單測試改為
+// 共用池允許），歸屬僅顯示/統計，費率/低消/回金依訂單車隊。
 const serverSource = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 const dbSource = readFileSync(new URL("../src/db.js", import.meta.url), "utf8");
 const adminHtml = readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const driverHtml = readFileSync(new URL("../public/driver/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("version 5.7.2", () => {
-  assert.equal(pkg.version, "5.7.2");
-  assert.match(serverSource, /V5\.7\.2 is running/u);
-  assert.match(adminHtml, /V5\.7\.2/u);
+test("version 5.7.3", () => {
+  assert.equal(pkg.version, "5.7.3");
+  assert.match(serverSource, /V5\.7\.3 is running/u);
+  assert.match(adminHtml, /V5\.7\.3/u);
   assert.ok(pkg.scripts.test.includes("test/v572-fleet-select.test.js"));
 });
 
@@ -63,7 +64,7 @@ test("對照表解析：JSON 字串/髒值過濾", () => {
   assert.deepEqual(parseDriverFleetMap("not json"), {});
 });
 
-test("司機與訂單同車隊判定（含 ride_details 來源標記）", () => {
+test("司機與訂單同車隊判定（顯示/統計用，含 ride_details 來源標記）", () => {
   assert.equal(driverMatchesOrderFleet(
     { id: 1 }, { fleet: "syd" }, { 1: "syd" }), true);
   assert.equal(driverMatchesOrderFleet(
@@ -136,7 +137,7 @@ test("後台改回金：部分更新合併、驗證乘數與固定加額", () =>
   assert.ok(normalizeFleetRebateInput({ syd: {} }, {}).error);
 });
 
-// ---- 派單車隊隔離 ----
+// ---- 共用司機池派單（v5.7.3）----
 const ORDER = { id: 1, status: "pending", estimated_fare: 970,
   pickup_latitude: 22.687, pickup_longitude: 120.307 };
 const mkDriver = (id, lat, lng, extra = {}) => ({
@@ -144,31 +145,33 @@ const mkDriver = (id, lat, lng, extra = {}) => ({
   current_latitude: lat, current_longitude: lng, ...extra });
 const RICH = { 1: 1000, 2: 1000, 3: 1000 };
 
-test("派單隔離：SYD 單只派 SYD 司機（OTZ 即使最近也不派）", () => {
+test("共用池：SYD 單可派任何車隊司機，依距離排序（最近 OTZ 先）", () => {
   const ranked = rankDispatchCandidates([
     mkDriver(1, 22.688, 120.308), // 無 fleet = otz，最近
     mkDriver(2, 22.71, 120.32, { fleet: "syd" }),
     mkDriver(3, 22.70, 120.32, { fleet: "ntr" })
   ], { ...ORDER, fleet: "syd" },
   { walletBalances: RICH, rebateMultiplier: 10, rebateFixedAdd: 40, minFare: 150 });
-  assert.deepEqual(ranked.map(r => r.driver_id), [2]);
+  assert.deepEqual(ranked.map(r => r.driver_id), [1, 3, 2]);
 });
 
-test("派單隔離：OTZ 舊單只派預設 otz 司機，跨車隊全排除", () => {
+test("共用池：OTZ 舊單跨車隊司機照派，不再排除", () => {
   const ranked = rankDispatchCandidates([
     mkDriver(1, 22.688, 120.308, { fleet: "syd" }),
     mkDriver(2, 22.71, 120.32)
   ], ORDER, { walletBalances: RICH });
-  assert.deepEqual(ranked.map(r => r.driver_id), [2]);
+  assert.deepEqual(ranked.map(r => r.driver_id), [1, 2]);
   assert.deepEqual(rankDispatchCandidates([
     mkDriver(1, 22.688, 120.308, { fleet: "ntr" })
-  ], { ...ORDER, fleet: "syd" }, { walletBalances: RICH }), []);
+  ], { ...ORDER, fleet: "syd" },
+  { walletBalances: RICH, rebateMultiplier: 10, rebateFixedAdd: 40, minFare: 150 })
+    .map(r => r.driver_id), [1]);
 });
 
-test("派單餘額依訂單車隊回金：SYD 970 預估扣130，餘額不足跳過", () => {
+test("派單餘額依訂單車隊回金：SYD 970 預估扣130，跨車隊司機餘額不足一樣跳過", () => {
   const ranked = rankDispatchCandidates([
-    mkDriver(1, 22.688, 120.308, { fleet: "syd" }),
-    mkDriver(2, 22.71, 120.32, { fleet: "syd" })
+    mkDriver(1, 22.688, 120.308, { fleet: "otz" }),
+    mkDriver(2, 22.71, 120.32, { fleet: "ntr" })
   ], { ...ORDER, fleet: "syd" },
   { walletBalances: { 1: 129, 2: 130 },
     rebateMultiplier: 10, rebateFixedAdd: 40, minFare: 150 });
@@ -222,17 +225,21 @@ test("註冊/後台新增選車隊、登入/profile 回 fleet", () => {
   assert.match(serverSource, /persistDriverFleet\(driver\.id, fleet\)/u);
   assert.match(serverSource, /driver_fleets_v572/u);
   assert.match(serverSource, /fleet_brand: fleetBrand\(driverFleetId\)/u);
-  assert.match(serverSource, /can_view_fleets: \[driverFleetId\]/u);
+  assert.match(serverSource, /can_view_fleets: \["otz", "syd", "ntr"\]/u);
+  assert.match(serverSource, /can_take_fleets: \["otz", "syd", "ntr"\]/u);
   assert.match(driverHtml, /id="registerFleet"/u);
   assert.match(driverHtml, /fleet:registerFleet\.value/u);
 });
 
-test("派單/預約/接單車隊隔離與 LINE 群組例外文件化", () => {
-  assert.match(serverSource, /code: "FLEET_MISMATCH"/u);
-  assert.match(serverSource, /orderFleet\(order\) === ownFleet/u);
-  assert.match(serverSource, /driverMatchesOrderFleet\(driver, order,/u);
-  assert.match(serverSource, /LINE 派單群組維持三車隊共用池/u);
-  assert.match(serverSource, /parseDriverViewFleet/u);
+test("共用司機池：派單/預約/接單/後台派單跨車隊不擋", () => {
+  assert.ok(!serverSource.includes('code: "FLEET_MISMATCH"'),
+    "跨車隊擋單 FLEET_MISMATCH 應已移除");
+  assert.ok(!serverSource.includes("orderFleet(order) === ownFleet"));
+  assert.ok(!serverSource.includes("driverMatchesOrderFleet(driver, order"));
+  assert.match(serverSource, /共用司機池/u);
+  assert.match(serverSource, /parseDriverViewFleet\(req, res\)/u);
+  assert.match(serverSource, /viewFleet === "all"/u);
+  assert.match(adminHtml, /driverData\.filter\(d=>d\.is_active\)/u);
 });
 
 test("完成訂單依訂單車隊扣回金、應收套低消", () => {

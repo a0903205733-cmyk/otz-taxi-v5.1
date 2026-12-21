@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.7.2</title>
+<title>OTZ 車隊管理後台 V5.7.3</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -54,7 +54,7 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.7.2</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.7.3</span><span id="msg"></span></header>
 <main>
 <details class="panel" id="loginPanel"><summary>管理登入</summary><div class="details-body"><div class="toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
@@ -445,8 +445,10 @@ function beep(){const AudioContextClass=window.AudioContext||window.webkitAudioC
 
 async function assign(id,estimate,orderFleet){
   const fleet=FLEET_LABEL[orderFleet]?orderFleet:"otz";
-  const available=driverData.filter(d=>d.is_active&&fleetOfRow(d)===fleet);
-  if(!available.length){alert(`${FLEET_LABEL[fleet]}尚無啟用司機（訂單只派給該車隊司機）`);return}
+  // v5.7.3 共用司機池：後台派單列全部啟用司機，跨車隊不擋；
+  // 費率/低消/回金依訂單車隊（${FLEET_LABEL[fleet]}）計算。
+  const available=driverData.filter(d=>d.is_active);
+  if(!available.length){alert(`尚無啟用司機（共用司機池）`);return}
   const choice=prompt(
     "請輸入司機前面的選擇編號\n"+
     available.map((d,index)=>`${index+1}：${d.name}（${FLEET_LABEL[fleetOfRow(d)]}／帳號：${d.username||"未設定"}／${d.status}）`).join("\n")

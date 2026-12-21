@@ -34,7 +34,7 @@ import {
   fleetCancellationPolicyText, fleetWaitingPolicyText, fleetReservationCancelReminder,
   fleetDispatchSettings, orderFleet,
   parseFleetSelection, parseFleetFilter, parseDriverFleetMap, driverFleet,
-  withDriverFleet, driverMatchesOrderFleet, parseFleetRebateSettings,
+  withDriverFleet, parseFleetRebateSettings,
   normalizeFleetRebateInput, filterByFleet, summarizeFleetStats
 } from "./fleets.js";
 import {
@@ -120,12 +120,15 @@ function fleetSurcharge(requirement, fareSettings) {
     : computeVehicleSurcharge(requirement);
 }
 
-// ---- v5.7.2 司機歸屬車隊 / 每車隊回金 ----
+// ---- v5.7.2 司機歸屬車隊 / 每車隊回金（v5.7.3 共用司機池）----
 // 歸屬儲存（免 migration）：settings.driver_fleets_v572 對照表為
 // 權威來源，drivers.fleet 欄位（選用 migration）僅鏡像；既有司機
 // 無對照一律 otz。每車隊回金乘數存 settings.fleet_rebate
 // （預設 OTZ ×10+0、SYD ×10+40、NTR ×10+50），完成訂單依
 // 「訂單車隊」規則扣款，應收先套該車隊低消再算回金。
+// v5.7.3：司機池三車隊共用，任何車隊訂單可派給任何上線司機
+// （單人遞補/20 分鐘/15 秒/餘額規則不變）；司機歸屬僅顯示/統計，
+// 不限制派單、預約專區、App 接單、SSE 推播與後台人工派單。
 const DRIVER_FLEETS_SETTING = "driver_fleets_v572";
 const FLEET_REBATE_SETTING = "fleet_rebate";
 let fleetSettingsCacheLoaded = false;
@@ -206,19 +209,24 @@ function invalidFleetResponse(res) {
   });
 }
 
-// App 切換查看車隊（?fleet=）：僅顯示用，後端永遠只回自己車隊訂單；
-// 切到別車隊時待接/預約清單為空（不擴大可見範圍），不合法值回 400。
-function parseDriverViewFleet(req, res, ownFleet) {
-  const raw = req.query?.fleet;
-  if (raw === undefined || raw === null || String(raw).trim() === "") {
-    return ownFleet;
-  }
-  const parsed = parseFleetSelection(raw);
+// App 切換查看車隊（?fleet=，v5.7.3 共用司機池）：僅顯示篩選，
+// 未給/all 回全部三車隊，指定車隊只看該車隊訂單（不影響接單資格，
+// 跨車隊訂單照樣可接）；不合法值回 400。
+function parseDriverViewFleet(req, res) {
+  const parsed = parseFleetFilter(req.query?.fleet);
   if (!parsed) {
     invalidFleetResponse(res);
     return null;
   }
   return parsed;
+}
+
+// 三車隊回金規則一次讀齊（列表逐單依訂單車隊檢查餘額用）。
+async function rebateRulesByFleet() {
+  const [otz, syd, ntr] = await Promise.all([
+    rebateRuleForFleet("otz"), rebateRuleForFleet("syd"),
+    rebateRuleForFleet("ntr")]);
+  return { otz, syd, ntr };
 }
 let dispatchTokenCursor = 0;
 
@@ -543,24 +551,24 @@ function taipeiDateKey(value) {
 app.get("/api/driver/reservations", driverJwtAuth, async (req, res) => {
   try {
     const orders = await listOrders();
-    // v5.7.2：預約專區只看自己車隊（?fleet= 切換僅顯示用，
-    // 切到別車隊回空清單）；餘額依訂單車隊回金乘數檢查。
-    const driver = await getDriverById(req.driver.driverId);
-    const ownFleet = await resolveDriverFleet(driver);
-    const viewFleet = parseDriverViewFleet(req, res, ownFleet);
+    // v5.7.3：預約專區全車隊可接（共用司機池；?fleet= 僅顯示篩選，
+    // 未給/all 看全部）；餘額逐單依訂單車隊回金規則檢查。
+    const viewFleet = parseDriverViewFleet(req, res);
     if (!viewFleet) return;
-    const rebateRule = await rebateRuleForFleet(ownFleet);
+    const rebateRules = await rebateRulesByFleet();
     // v5.7.0 儲值回金：餘額不足（<=0 或不足扣預估回金）預約專區不派。
     const wallet = typeof driverWalletSummary === "function"
       ? await driverWalletSummary(req.driver.driverId) : null;
     const reservations = orders
       .filter(order => order.status === "pending" && isFutureReservation(order))
-      .filter(order => viewFleet === ownFleet &&
-        orderFleet(order) === ownFleet)
-      .filter(order => !wallet || typeof walletCanAcceptOrder !== "function" ||
-        walletCanAcceptOrder(wallet.balance, order.estimated_fare,
-          rebateRule.multiplier, rebateRule.fixed_add,
-          rebateRule.min_fare).ok)
+      .filter(order => viewFleet === "all" ||
+        orderFleet(order) === viewFleet)
+      .filter(order => {
+        if (!wallet || typeof walletCanAcceptOrder !== "function") return true;
+        const rule = rebateRules[orderFleet(order)];
+        return walletCanAcceptOrder(wallet.balance, order.estimated_fare,
+          rule.multiplier, rule.fixed_add, rule.min_fare).ok;
+      })
       .sort((a, b) => String(a.scheduled_at).localeCompare(String(b.scheduled_at)))
       .slice(0, 100);
     res.json(reservations.map(order => {
@@ -642,9 +650,7 @@ async function driverCanReceiveOrder(driverId, order) {
     if (isFutureReservation(order)) return null;
     const driver = await getDriverById(driverId);
     if (!driver?.is_active || driver.status !== "available") return null;
-    // v5.7.2：跨車隊不推播（訂單只派給該車隊司機）。
-    if (!driverMatchesOrderFleet(driver, order,
-        await readDriverFleetMap())) return null;
+    // v5.7.3 共用司機池：跨車隊照推播，歸屬車隊不限制接單。
     // v5.7.0 儲值回金：餘額不足不推播派單（20 分鐘派單過濾，
     // 預估回金依訂單車隊乘數）。
     if (typeof driverWalletSummary === "function" &&
@@ -1052,15 +1058,13 @@ async function withDispatchOffers(mutator) {
 // 找下一位候選：依直線距離排序，逐一驗證 ETA 20 分鐘車程（上限 10 位
 // ETA 檢查）；ETA 超距者標記 tried=eta 不再重派。回傳 {driver, eta, etaTried}
 async function findNextDispatchCandidate(order, tried) {
-  const [rawDrivers, v570State, fleetMap, rebateRule] =
+  const [drivers, v570State, rebateRule] =
     await Promise.all([
-      listDrivers(), readV570State(), readDriverFleetMap(),
+      listDrivers(), readV570State(),
       rebateRuleForFleet(orderFleet(order))]);
-  // v5.7.2：補上司機歸屬車隊後排序，跨車隊候選在 rank 內排除；
+  // v5.7.3 共用司機池：候選不看司機歸屬車隊，任何上線司機都可派；
   // 預估回金依訂單車隊規則（低消後百位數×乘數+固定加額；
-  // 單人遞補/20 分鐘/餘額規則不變）。
-  const drivers = rawDrivers.map(driver =>
-    withDriverFleet(driver, fleetMap));
+  // 單人遞補/20 分鐘/15 秒/餘額規則不變）。
   const walletBalances = Object.fromEntries(
     Object.entries(v570State.wallets || {})
       .map(([id, entry]) => [id, Number(entry?.balance) || 0]));
@@ -1175,11 +1179,10 @@ async function ensureDispatchOffer(order, { force = false } = {}) {
 
 // 全部派完無人接：回尋車中（訂單維持 pending）、後台事件、
 // 擴大通知 LINE 群組（10 分鐘內不重複擴大通知同一張）。
-// 例外（v5.7.2 文件化）：LINE 派單群組維持三車隊共用池——群組
-// 接單回報（handleDispatchBotTagged）不綁司機帳號、無歸屬車隊
-// 可驗證，故不適用 App 派單的車隊隔離，也不扣儲值回金
-// （completeDispatchOrder 無 assigned_driver_id）；車隊隔離適用
-// App 單人遞補派單、預約專區、App 接單與後台派單。
+// v5.7.3：App 司機池與 LINE 派單群組同為三車隊共用池；群組
+// 接單回報（handleDispatchBotTagged）不綁司機帳號、不扣儲值回金
+// （completeDispatchOrder 無 assigned_driver_id），App 接單則依
+// 訂單車隊費率/低消/回金結算。
 async function onDispatchExhausted(order, offer) {
   emitAdminEvent("dispatch_exhausted", {
     order_id: Number(order.id), order_no: orderNo(order),
@@ -1509,11 +1512,11 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.2 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.3 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.7.2",
+    version: "5.7.3",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -4213,8 +4216,7 @@ async function cancelIntakeRide(event, command) {
 
 async function handleDispatchBotTagged(event, incomingText) {
   // D6：接單/抵達回報僅限派單群組與 Intake 群組，其他群組/私訊不受理。
-  // v5.7.2 例外：LINE 群組共用池接單不做車隊隔離（見
-  // onDispatchExhausted 註解），App 派單才依司機歸屬車隊隔離。
+  // v5.7.3：LINE 群組與 App 同為三車隊共用司機池，跨車隊不擋單。
   const dispatchGroupIds = typeof getDispatchGroupIds === "function"
     ? getDispatchGroupIds() : ["C72bb1066c19a12f1655218370fb7f30a"];
   const inDispatchGroup = event.source?.type === "group" &&
@@ -4627,6 +4629,11 @@ app.post("/api/driver/login", async (req, res) => {
         status: driver.status,
         fleet: driverFleetId,
         fleet_brand: fleetBrand(driverFleetId),
+        // v5.7.3 共用司機池：歸屬僅顯示/統計，可接全部三車隊訂單；
+        // rebate_*/min_fare 為歸屬車隊顯示值，實際依訂單車隊計算。
+        shared_pool: true,
+        can_take_fleets: ["otz", "syd", "ntr"],
+        rebate_scope: "order_fleet",
         rebate_multiplier: rebateRule.multiplier,
         rebate_fixed_add: rebateRule.fixed_add,
         min_fare: rebateRule.min_fare
@@ -5099,8 +5106,8 @@ app.post("/api/admin/drivers/:id/toggle", adminAuth, async (req, res) => {
 });
 
 // v5.7.2 後台改司機歸屬車隊：寫 settings 對照表（權威）並鏡像
-// drivers.fleet（欄位未建時 db.js 自動退回）；改完釋放其目前
-// 跨車隊派單並觸發補派，立即生效不需司機重新登入。
+// drivers.fleet（欄位未建時 db.js 自動退回）。v5.7.3 共用司機池：
+// 歸屬僅顯示/統計，改車隊不釋放目前派單、不影響接單資格。
 app.put("/api/admin/drivers/:id/fleet", adminAuth, async (req, res) => {
   try {
     const fleet = parseFleetSelection(req.body?.fleet);
@@ -5121,10 +5128,6 @@ app.put("/api/admin/drivers/:id/fleet", adminAuth, async (req, res) => {
       action: "driver.fleet.update", entity_type: "driver",
       entity_id: String(driver.id),
       details: { fleet, previous_fleet: previousFleet } });
-    if (previousFleet !== fleet) {
-      await releaseDriverOffers(driver.id, "fleet_changed").catch(() => {});
-      void sweepDispatchOffers().catch(() => {});
-    }
     res.json(stripPasswordHash({
       ...updated, fleet, fleet_brand: fleetBrand(fleet) }));
   } catch (error) {
@@ -5155,17 +5158,10 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
       return res.status(404).json({ error: "找不到可用司機" });
     }
 
-    // v5.7.2：訂單只派給該車隊司機；後台人工跨車隊派單須明示
-    // force:true（同餘額不足強制派單慣例），並記 audit 覆寫。
+    // v5.7.3 共用司機池：後台人工派單跨車隊不擋（不需 force）；
+    // 費率/低消/回金依訂單車隊，歸屬僅記錄顯示/統計。
     const driverFleetId = await resolveDriverFleet(driver);
-    const fleetMismatch = driverFleetId !== orderFleet(order);
-    if (fleetMismatch && req.body.force !== true) {
-      return res.status(409).json({
-        error: `此訂單為 ${fleetBrand(orderFleet(order))}，司機屬 ${fleetBrand(driverFleetId)}，不可跨車隊派單（force 強制派單除外）`,
-        code: "FLEET_MISMATCH",
-        order_fleet: orderFleet(order), driver_fleet: driverFleetId
-      });
-    }
+    const crossFleet = driverFleetId !== orderFleet(order);
 
     // v5.7.0 儲值回金：餘額不足不派單；後台人工派單可 force 強制
     // （完成時照訂單車隊規則扣回金，餘額可為負，之後不可接單）。
@@ -5194,7 +5190,7 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
     const updated = await claimOrder(order.id, driver.id, finalFare);
     await clearDispatchOffer(order.id).catch(() => {});
 
-    await createAuditLog({ actor_type: "admin", action: "order.assign", entity_type: "order", entity_id: String(order.id), details: { driver_id: driver.id, final_fare: updated.final_fare, order_fleet: orderFleet(order), driver_fleet: driverFleetId, fleet_override: fleetMismatch } });
+    await createAuditLog({ actor_type: "admin", action: "order.assign", entity_type: "order", entity_id: String(order.id), details: { driver_id: driver.id, final_fare: updated.final_fare, order_fleet: orderFleet(order), driver_fleet: driverFleetId, cross_fleet: crossFleet, fleet_override: false } });
 
     // 派單已成功寫入 DB：LINE 通知失敗不可回 500 假裝派單失敗
     // （後台重試會撞已接單），改回成功＋notification_failed 供人工確認。
@@ -5206,7 +5202,7 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
 
     res.json({ ...stripOrderForDriver(updated, driver.id),
       fleet: orderFleet(order), driver_fleet: driverFleetId,
-      fleet_override: fleetMismatch,
+      cross_fleet: crossFleet, fleet_override: false, shared_pool: true,
       notification_failed: notificationFailed });
   } catch (error) {
     if (sendClaimError(res, error)) return;
@@ -5783,8 +5779,9 @@ app.get("/api/driver/me", driverJwtAuth, async (req, res) => {
 
     const missEntry = driverMissEntry(await readDriverMissState(), driver.id);
     const wallet = await driverWalletSummary(driver.id).catch(() => null);
-    // v5.7.2：profile 回歸屬車隊、回金規則與可查看車隊
-    // （切換查看僅顯示用，後端只回自己車隊訂單）。
+    // v5.7.2：profile 回歸屬車隊與回金規則。v5.7.3 共用司機池：
+    // 可查看/可接全部三車隊，歸屬僅顯示/統計；rebate_*/min_fare
+    // 為歸屬車隊顯示值，實際費率/低消/回金依訂單車隊計算。
     const driverFleetId = await resolveDriverFleet(driver);
     const rebateRule = await rebateRuleForFleet(driverFleetId);
     res.json({
@@ -5795,7 +5792,10 @@ app.get("/api/driver/me", driverJwtAuth, async (req, res) => {
       rebate_fixed_add: rebateRule.fixed_add,
       min_fare: rebateRule.min_fare,
       fleet_rebate: await readFleetRebate(),
-      can_view_fleets: [driverFleetId],
+      shared_pool: true,
+      rebate_scope: "order_fleet",
+      can_view_fleets: ["otz", "syd", "ntr"],
+      can_take_fleets: ["otz", "syd", "ntr"],
       available_fleets: ["otz", "syd", "ntr"].map(id => ({
         id, code: fleetCode(id), brand: fleetBrand(id),
         is_own: id === driverFleetId
@@ -5858,19 +5858,19 @@ app.get("/api/driver/orders", driverJwtAuth, async (req, res) => {
   try {
     const orders = await listOrders();
     const driver = await getDriverById(req.driver.driverId);
-    // v5.7.2：待接單只看自己車隊；?fleet= 切換僅顯示用，
-    // 切到別車隊待接清單為空（已接的自己訂單仍顯示）。
-    const ownFleet = await resolveDriverFleet(driver);
-    const viewFleet = parseDriverViewFleet(req, res, ownFleet);
+    // v5.7.3 共用司機池：待接單全車隊可見（實際只顯示目前單人
+    // 遞補派給我的）；?fleet= 僅顯示篩選，未給/all 看全部，
+    // 已接的自己訂單永遠顯示。餘額逐單依訂單車隊規則檢查。
+    const viewFleet = parseDriverViewFleet(req, res);
     if (!viewFleet) return;
-    const rebateRule = await rebateRuleForFleet(ownFleet);
+    const rebateRules = await rebateRulesByFleet();
     const ownOrders = orders.filter(order =>
       order.status === "accepted" &&
       Number(order.assigned_driver_id) === Number(driver.id)
     );
     const pendingOrders = orders.filter(order =>
       order.status === "pending" && !isFutureReservation(order) &&
-      viewFleet === ownFleet && orderFleet(order) === ownFleet);
+      (viewFleet === "all" || orderFleet(order) === viewFleet));
     const wallet = await driverWalletSummary(driver.id);
     // 單人遞補派單：待接單只顯示目前派給我的（15 秒倒計時內）；
     // 無派單的 pending 觸發補派（我可能是最近者），逾時的觸發遞補。
@@ -5886,11 +5886,11 @@ app.get("/api/driver/orders", driverJwtAuth, async (req, res) => {
     const nearbyOrders = pendingOrders
       .filter(order => {
         const offer = offers[String(order.id)];
+        const rule = rebateRules[orderFleet(order)];
         return offerIsActive(offer) &&
           Number(offer.current_driver_id) === Number(driver.id) &&
           walletCanAcceptOrder(wallet.balance, order.estimated_fare,
-            rebateRule.multiplier, rebateRule.fixed_add,
-            rebateRule.min_fare).ok;
+            rule.multiplier, rule.fixed_add, rule.min_fare).ok;
       })
       .map(order => {
         const offer = offers[String(order.id)];
@@ -6012,16 +6012,10 @@ async function handleDriverClaimOrder(req, res) {
       return res.status(403).json({ error: "司機帳號已停用" });
     }
 
-    // v5.7.2：跨車隊不可接單（即時單與預約單都擋；LINE 群組
-    // 共用池接單為例外，不經此 endpoint）。
+    // v5.7.3 共用司機池：跨車隊可接單（即時單與預約單皆可）；
+    // 費率/低消/回金依訂單車隊，歸屬僅記錄顯示/統計。
     const driverFleetId = await resolveDriverFleet(driver);
-    if (driverFleetId !== orderFleet(order)) {
-      return res.status(403).json({
-        error: `此訂單為 ${fleetBrand(orderFleet(order))}，您屬 ${fleetBrand(driverFleetId)}，不可跨車隊接單`,
-        code: "FLEET_MISMATCH",
-        order_fleet: orderFleet(order), driver_fleet: driverFleetId
-      });
-    }
+    const crossFleet = driverFleetId !== orderFleet(order);
 
     // v5.7.0 儲值回金：餘額 <=0 或不足扣預估回金不可接單
     // （即時單與預約單都擋；預估回金依訂單車隊規則、低消後計算）。
@@ -6118,6 +6112,7 @@ async function handleDriverClaimOrder(req, res) {
 
     res.json({ ...stripOrderForDriver(updated, driver.id),
       fleet: orderFleet(order), driver_fleet: driverFleetId,
+      cross_fleet: crossFleet, shared_pool: true,
       claim: claimInfo,
       notification_failed: notificationFailed });
   } catch (error) {
@@ -6591,7 +6586,9 @@ app.get("/api/driver/wallet", driverJwtAuth, async (req, res) => {
       min_fare: rule.min_fare,
       fleet_rebate: await readFleetRebate(),
       ...walletSummary(entry.balance),
-      rebate_rule: `完成訂單應收先套低消 ${rule.min_fare} 元，再依百位數×${rule.multiplier}+${rule.fixed_add} 扣回金（${fleetBrand(driverFleetId)}；例應收 970 扣 ${rebateForFare(970, rule.multiplier, rule.fixed_add)}）`,
+      shared_pool: true,
+      rebate_scope: "order_fleet",
+      rebate_rule: `回金依訂單所屬車隊計算：應收先套該車隊低消，再依百位數×乘數+固定加額扣回金（您歸屬${fleetBrand(driverFleetId)}，該車隊例應收 970 扣 ${rebateForFare(970, rule.multiplier, rule.fixed_add)}；三車隊完整規則見 fleet_rebate）`,
       transactions: [...entry.transactions].reverse().slice(0, 50)
     });
   } catch (error) {
@@ -8491,5 +8488,5 @@ runOrderCleanup();
 setInterval(runOrderCleanup, 24 * 60 * 60 * 1000).unref?.();
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.7.2 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.7.3 listening on ${port}`);
 });

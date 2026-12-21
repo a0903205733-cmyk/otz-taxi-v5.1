@@ -380,8 +380,17 @@ export function withDriverFleet(driver, fleetMap = {}) {
   return { ...driver, fleet, fleet_brand: fleetBrand(fleet) };
 }
 
+// 同車隊判定（顯示/統計用）。v5.7.3 起司機池三車隊共用，
+// 此判定不再作為派單/接單/預約的擋單條件。
 export function driverMatchesOrderFleet(driver, order, fleetMap = {}) {
   return driverFleet(driver, fleetMap) === orderFleet(order);
+}
+
+// v5.7.3 共用司機池：任何歸屬車隊的司機都可接任何車隊訂單；
+// 司機歸屬僅保留顯示/統計，費率/低消/回金依訂單所屬車隊計算。
+export const SHARED_DRIVER_POOL_FLEETS = [...FLEET_IDS];
+export function driverCanTakeOrderFleet(_driver, _order, _fleetMap = {}) {
+  return true;
 }
 
 // 每車隊回金（使用者定案）：回金 = 應收金額百位數 × multiplier
