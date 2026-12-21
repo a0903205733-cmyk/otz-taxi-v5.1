@@ -73,15 +73,23 @@ export function walletCanAcceptOrder(balance, estimatedFare,
 // 客人 LINE id 剝除車隊前綴（ntr:Uxxx / syd:Uxxx / otz:Uxxx → Uxxx），
 // LINE push API 只認原始 id；推播須用該訂單車隊的官方帳號 token。
 export function stripFleetPrefixFromLineId(lineId) {
-  return String(lineId || "").trim().replace(/^(?:otz|ntr|syd)[:：]/iu, "");
+  let id = String(lineId || "").trim();
+  while (/^(?:otz|ntr|syd)[:：]/iu.test(id)) {
+    id = id.replace(/^(?:otz|ntr|syd)[:：]/iu, "").trim();
+  }
+  return id;
 }
 
 export function buildArrivalMessage({ fleetBrand, orderNoText, plate, color } = {}) {
+  // 車牌/顏色來自司機資料，去除換行防偽造推播訊息行。
+  const clean = value => String(value || "").replace(/[\r\n]+/gu, " ").trim();
+  const safePlate = clean(plate);
+  const safeColor = clean(color);
   const lines = [
     "🚖 車輛已抵達",
-    orderNoText ? `訂單：${orderNoText}` : null,
-    plate || color
-      ? `車牌/顏色：${plate || "-"}/${color || "-"}`
+    orderNoText ? `訂單：${clean(orderNoText)}` : null,
+    safePlate || safeColor
+      ? `車牌/顏色：${safePlate || "-"}/${safeColor || "-"}`
       : null,
     "司機已在上車地點等候，請盡快上車，謝謝。"
   ].filter(Boolean);
@@ -126,6 +134,10 @@ export function evaluateUrge(extras, nowMs = Date.now()) {
     return { ok: false, code: "URGE_LIMIT", error: "催客已達上限（最多兩次）" };
   }
   const arrivedMs = Date.parse(extras.arrived_at);
+  if (!Number.isFinite(arrivedMs) || arrivedMs > nowMs + 60000) {
+    return { ok: false, code: "INVALID_ARRIVED_AT",
+      error: "抵達時間異常，請重新按「我到了」或聯絡後台" };
+  }
   const freeUntil = arrivedMs + WAITING_FREE_MINUTES * 60000;
   if (nowMs < freeUntil) {
     return {
@@ -207,12 +219,19 @@ export function sanitizeTrack(points) {
         ? { accuracy: Math.round(accuracy) } : {})
     });
   }
-  let stored = cleaned;
-  if (cleaned.length > TRACK_MAX_POINTS) {
+  // 依時間排序（路線圖形狀正確）並去除完全重複點。
+  cleaned.sort((a, b) => a.at - b.at);
+  const deduped = cleaned.filter((point, index) => {
+    const prev = cleaned[index - 1];
+    return !prev || prev.at !== point.at || prev.lat !== point.lat ||
+      prev.lng !== point.lng;
+  });
+  let stored = deduped;
+  if (deduped.length > TRACK_MAX_POINTS) {
     stored = [];
-    const step = (cleaned.length - 1) / (TRACK_MAX_POINTS - 1);
+    const step = (deduped.length - 1) / (TRACK_MAX_POINTS - 1);
     for (let i = 0; i < TRACK_MAX_POINTS; i += 1) {
-      stored.push(cleaned[Math.round(i * step)]);
+      stored.push(deduped[Math.round(i * step)]);
     }
   }
   return { points: stored, input_count: points.length, rejected };
@@ -233,6 +252,10 @@ const CHAT_IMAGE_TYPES = {
 // 接受 { text, image_base64, image_mime } / { text, image: { mime, data_base64 } }
 // / { text, image_data_url: "data:image/png;base64,..." }。
 export function validateChatInput(body = {}) {
+  if (body.text !== undefined && body.text !== null &&
+      typeof body.text !== "string") {
+    return { error: "訊息文字格式不正確" };
+  }
   const text = String(body.text || "").trim();
   if (text.length > CHAT_TEXT_MAX_LENGTH) {
     return { error: `訊息文字最多 ${CHAT_TEXT_MAX_LENGTH} 字` };
@@ -330,7 +353,12 @@ export function rankDispatchCandidates(drivers, order, {
   const pickupLng = Number(order?.pickup_longitude);
   if (!Number.isFinite(pickupLat) || !Number.isFinite(pickupLng)) return [];
   const ranked = [];
+  const seenDriverIds = new Set();
   for (const driver of drivers || []) {
+    const driverId = Number(driver?.id);
+    if (!Number.isInteger(driverId) || driverId <= 0 ||
+        seenDriverIds.has(driverId)) continue;
+    seenDriverIds.add(driverId);
     if (!driver?.is_active || driver.status !== "available") continue;
     if (tried[String(driver.id)]) continue;
     if (driver.current_latitude == null || driver.current_longitude == null) {
@@ -343,7 +371,12 @@ export function rankDispatchCandidates(drivers, order, {
         Math.abs(pickupLng - lng) > 0.40) continue;
     const distanceKm = haversineKmPure(lat, lng, pickupLat, pickupLng);
     if (distanceKm > 40) continue;
-    const balance = walletBalances[String(driver.id)] ?? 0;
+    // walletBalances 可為 {id: balance} 或錢包物件 {id: {balance}}：
+    // 後者讓呼叫端免每搜尋重建 10000 筆對照表（v5.7.7 壓測修正）。
+    const walletEntryValue = walletBalances[String(driver.id)];
+    const balance = walletEntryValue && typeof walletEntryValue === "object"
+      ? Number(walletEntryValue.balance) || 0
+      : walletEntryValue ?? 0;
     if (!walletCanAcceptOrder(balance, order.estimated_fare,
         rebateMultiplier, rebateFixedAdd, minFare).ok) continue;
     ranked.push({ driver_id: Number(driver.id), distance_km: distanceKm });
@@ -361,37 +394,72 @@ export function offerIsActive(offer, nowMs = Date.now()) {
     Date.parse(offer.deadline_at || "") > nowMs);
 }
 
+// 連續沒接示警（v5.7.7 使用者規則）：同一訂單連續 5 位司機拒絕/
+// 15 秒逾時（或離線/載客釋放）未接 → 後台即時處置＋監控事件示警，
+// 之後繼續派下一位／擴大 LINE 群組。ETA 超距未實際派單不計。
+export const DISPATCH_MISS_ALERT_LIMIT = 5;
+const DISPATCH_MISS_REASONS = new Set([
+  "rejected", "reject", "timeout", "offline", "busy", "auto_offline"
+]);
+
+export function dispatchMissCount(offer) {
+  const explicit = Number(offer?.miss_streak);
+  if (Number.isInteger(explicit) && explicit >= 0) return explicit;
+  return Object.values(offer?.tried || {})
+    .filter(reason => DISPATCH_MISS_REASONS.has(String(reason))).length;
+}
+
+export function shouldAlertDispatchMissStreak(offer) {
+  return Boolean(offer) && !offer.miss_alerted_at &&
+    dispatchMissCount(offer) >= DISPATCH_MISS_ALERT_LIMIT;
+}
+
 export function makeDispatchOffer(prev, candidateDriverId, nowMs = Date.now()) {
   const tried = { ...(prev?.tried || {}) };
+  let missStreak = dispatchMissCount(prev);
   if (prev?.current_driver_id && prev.status === "offering") {
-    // 前一位未在期限內接單（逾時/拒絕由呼叫端先標記原因時不覆寫）
-    tried[String(prev.current_driver_id)] ??= "timeout";
+    // 前一位未在期限內接單（逾時/拒絕由呼叫端先標記原因時不覆寫、不重計）
+    if (!tried[String(prev.current_driver_id)]) {
+      tried[String(prev.current_driver_id)] = "timeout";
+      missStreak += 1;
+    }
   }
-  if (!candidateDriverId) {
+  const candidateId = Number(candidateDriverId);
+  // 已拒/逾時者不得重派同一張：候選已在 tried（含目前這位）→ exhausted，
+  // 由呼叫端擴大群組/監控重試找新司機，不回頭派同一人。
+  if (!candidateDriverId || !Number.isInteger(candidateId) ||
+      candidateId <= 0 || tried[String(candidateId)]) {
     return {
       current_driver_id: null, offered_at: null, deadline_at: null,
       attempt: Number(prev?.attempt) || 0, tried,
       status: "exhausted",
+      miss_streak: missStreak,
+      miss_alerted_at: prev?.miss_alerted_at || null,
       exhausted_notified_at: prev?.exhausted_notified_at || null,
       updated_at: new Date(nowMs).toISOString()
     };
   }
   return {
-    current_driver_id: Number(candidateDriverId),
+    current_driver_id: candidateId,
     offered_at: new Date(nowMs).toISOString(),
     deadline_at: new Date(nowMs + DISPATCH_OFFER_WINDOW_MS).toISOString(),
     attempt: (Number(prev?.attempt) || 0) + 1,
     tried,
     status: "offering",
+    miss_streak: missStreak,
+    miss_alerted_at: prev?.miss_alerted_at || null,
     exhausted_notified_at: prev?.exhausted_notified_at || null,
     updated_at: new Date(nowMs).toISOString()
   };
 }
 
 export function markOfferTried(offer, driverId, reason, nowMs = Date.now()) {
+  const alreadyTried = Boolean(offer?.tried?.[String(driverId)]);
   const next = {
     ...(offer || {}),
     tried: { ...(offer?.tried || {}), [String(driverId)]: reason },
+    miss_streak: dispatchMissCount(offer) +
+      (!alreadyTried && DISPATCH_MISS_REASONS.has(String(reason)) ? 1 : 0),
     updated_at: new Date(nowMs).toISOString()
   };
   if (Number(next.current_driver_id) === Number(driverId)) {

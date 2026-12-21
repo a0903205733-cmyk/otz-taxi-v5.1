@@ -122,6 +122,7 @@ export function parseScheduledAt(rideTime, now = new Date()) {
     if (dateMatch[1]) { year = Number(dateMatch[1]); explicitYear = true; }
     month = Number(dateMatch[2]);
     day = Number(dateMatch[3]);
+    if (!explicitYear && text.includes("去年")) year -= 1;
     explicitDate = true;
     // 不存在日期（2/30、13/1、12/32、非閏年 2/29）不得被 Date 溢位
     // 默默改成別天建預約單；回 null 讓呼叫端請客人重新確認。
@@ -134,18 +135,22 @@ export function parseScheduledAt(rideTime, now = new Date()) {
   const base = new Date(Date.UTC(year, month - 1, day));
   if (!explicitDate) {
     if (text.includes("大後天")) base.setUTCDate(base.getUTCDate() + 3);
+    else if (text.includes("前天")) base.setUTCDate(base.getUTCDate() - 2);
+    else if (text.includes("昨天")) base.setUTCDate(base.getUTCDate() - 1);
     else if (text.includes("後天")) base.setUTCDate(base.getUTCDate() + 2);
     else if (text.includes("明天") || text.includes("明早")) base.setUTCDate(base.getUTCDate() + 1);
     else {
       // 下週X 以「下週一」為週起點（今天週日→下週一是明天；今天週一→下週一是 +7）。
       // 這週/本週/週X/星期X 取本週該日（同日即今天，時間已過由 classify 擋下請客人確認）。
-      const weekday = text.match(/(下週|下星期|下禮拜|這週|本週|週|星期|禮拜)([一二三四五六日天])/u);
+      const weekday = text.match(/(上週|上星期|上禮拜|下週|下星期|下禮拜|這週|本週|週|星期|禮拜)([一二三四五六日天])/u);
       if (weekday) {
         const target = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 }[weekday[2]];
         const today = base.getUTCDay() === 0 ? 7 : base.getUTCDay();
         const offset = weekday[1].startsWith("下")
           ? (8 - today) + (target - 1)
-          : (target - today + 7) % 7;
+          : weekday[1].startsWith("上")
+            ? ((target - today + 7) % 7) - 7
+            : (target - today + 7) % 7;
         base.setUTCDate(base.getUTCDate() + offset);
       }
     }
@@ -161,10 +166,11 @@ export function parseScheduledAt(rideTime, now = new Date()) {
 
   let scheduled = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), hour - 8, minute));
   if (Number.isNaN(scheduled.getTime())) return null;
-  if (explicitDate && !explicitYear && scheduled.getTime() < now.getTime() - 30 * 60 * 1000) {
+  if (explicitDate && !explicitYear && !text.includes("去年") &&
+      scheduled.getTime() < now.getTime() - 30 * 60 * 1000) {
     scheduled = new Date(Date.UTC(base.getUTCFullYear() + 1, base.getUTCMonth(), base.getUTCDate(), hour - 8, minute));
   }
-  if (!explicitDate && !/(今天|明天|後天|大後天|明早|今晚|週|星期|禮拜)/.test(text) && scheduled.getTime() < now.getTime() - 30 * 60 * 1000) {
+  if (!explicitDate && !/(昨天|前天|今天|明天|後天|大後天|明早|今晚|週|星期|禮拜)/.test(text) && scheduled.getTime() < now.getTime() - 30 * 60 * 1000) {
     scheduled = new Date(scheduled.getTime() + 24 * 60 * 60 * 1000);
   }
   return scheduled.toISOString();
@@ -253,10 +259,10 @@ const CLOCK_WORD = "(?:\\d{1,2}(?:[:.]\\d{1,2}|點(?:半|\\d{1,2}分?)?)|[零〇
 
 function extractRideTime(text) {
   const patterns = [
-    new RegExp(`(?:\\d{4}[\\/-])?\\d{1,2}[\\/-]\\d{1,2}\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
-    new RegExp(`(?:\\d{4}年)?\\d{1,2}月\\d{1,2}日?\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
-    new RegExp(`(?:今天|明天|後天|大後天)\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
-    new RegExp(`(?:下週|下星期|下禮拜|這週|本週|週|星期|禮拜)[一二三四五六日天]\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
+    new RegExp(`(?:去年|今年)?\\s*(?:\\d{4}[\\/-])?\\d{1,2}[\\/-]\\d{1,2}\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
+    new RegExp(`(?:去年|今年)?\\s*(?:\\d{4}年)?\\d{1,2}月\\d{1,2}日?\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
+    new RegExp(`(?:前天|昨天|今天|明天|後天|大後天)\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
+    new RegExp(`(?:上週|上星期|上禮拜|下週|下星期|下禮拜|這週|本週|週|星期|禮拜)[一二三四五六日天]\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
     new RegExp(`(?:明早|今晚)\\s*${CLOCK_WORD}`),
     new RegExp(`${PERIOD_WORD}\\s*${CLOCK_WORD}`),
     /\b\d{1,2}:\d{2}\b/,

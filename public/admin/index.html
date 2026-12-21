@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.7.6</title>
+<title>OTZ 車隊管理後台 V5.7.7</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -43,7 +43,8 @@ details.panel>summary .badge{margin-left:6px}
 details.panel:not([open])>summary{padding-bottom:16px}
 .summary-wrap{margin-bottom:14px}.summary-wrap .summary{margin:0 0 2px}
 .event-list{display:grid;gap:8px}.event{background:var(--panel2);border-left:5px solid var(--blue);border-radius:10px;padding:10px 12px}
-.event.urge,.event.low_balance,.event.arrived_notify_failed{border-left-color:var(--red)}
+.event.urge,.event.low_balance,.event.arrived_notify_failed,.event.monthly_fee_expired{border-left-color:var(--red)}
+.event.monthly_fee_expiring{border-left-color:var(--amber)}.event.monthly_fee_updated{border-left-color:var(--green)}
 .event.chat_message{border-left-color:var(--amber)}.event.order_completed{border-left-color:var(--green)}
 .chat-box{display:grid;gap:8px;max-height:420px;overflow:auto;margin-bottom:10px}
 .chat-msg{background:var(--panel2);border-radius:10px;padding:8px 12px;max-width:85%}
@@ -54,7 +55,7 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.7.6</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.7.7</span><span id="msg"></span></header>
 <main>
 <details class="panel" id="loginPanel"><summary>管理登入</summary><div class="details-body"><div class="toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
@@ -95,6 +96,48 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
     </div>
   </div>
   <div id="walletDrivers" class="driver-list"></div>
+</div></details>
+
+<details class="panel" id="monthlyFeePanel" open><summary>🗓️ 月費管理（開通／未開通鎖定） <span class="badge alert" id="monthlyFeeBadge">0</span></summary><div class="details-body">
+  <div class="meta" style="margin-bottom:10px">依帳號控制司機月費開通狀態（無金額）：<b>開通自當下起算一個月到期</b>，未到期續繳自原到期時間順延一個月；<b>未開通或到期未續繳自動鎖定</b>（禁止登入、已登入者被踢出、不派單）。尚未設定過的司機不鎖定，請逐一開通後即開始計算。</div>
+  <div id="monthlyFeeSummary" class="meta" style="margin-bottom:10px">載入中…</div>
+  <div class="card" style="margin-bottom:12px">
+    <b>認帳號控制月費</b><div class="meta">輸入司機帳號（電話帳號）查詢，確認暱稱／車隊／月費狀態無誤後再開通或鎖定，避免改錯人。</div>
+    <div class="form" style="margin-top:8px">
+      <input id="monthlyFeeAccount" placeholder="司機帳號（電話）" inputmode="tel" style="flex:1">
+      <button class="blue" onclick="lookupMonthlyFeeAccount()">查帳號</button>
+    </div>
+    <div id="monthlyFeeAccountResult" class="meta" style="margin-top:8px"></div>
+    <div id="monthlyFeeAccountActions" style="margin-top:8px;display:none">
+      <div class="form">
+        <button class="green" id="monthlyFeeActivateBtn" onclick="confirmMonthlyFeeByAccount('activate')">開通一個月</button>
+        <button class="red" onclick="confirmMonthlyFeeByAccount('deactivate')">未開通（鎖定）</button>
+        <button class="gray" onclick="confirmMonthlyFeeByAccount('clear')">清除設定</button>
+      </div>
+      <div class="form" style="margin-top:8px">
+        <label class="meta">手動到期日 <input id="monthlyFeeDueDate" type="date"></label>
+        <button class="gray" onclick="confirmMonthlyFeeByAccount('set_due')">設定到期日</button>
+      </div>
+    </div>
+  </div>
+  <div class="card" style="margin-bottom:12px">
+    <b>月費設定</b>
+    <div class="form" style="margin-top:8px">
+      <label class="meta"><input id="monthlyFeeEnabled" type="checkbox"> 啟用月費鎖定（關閉＝全員解除鎖定，紀錄保留）</label>
+      <label class="meta">提前提醒天數 <input id="monthlyFeeRemindDays" type="number" min="0" max="60" step="1" style="width:80px"></label>
+      <label class="meta">到期寬限天數 <input id="monthlyFeeGraceDays" type="number" min="0" max="90" step="1" style="width:80px"></label>
+      <button onclick="saveMonthlyFeeConfig()">儲存月費設定</button>
+    </div>
+    <div class="meta">週期固定一次一個月（開通起算）。寬限天數預設 0＝到期立即鎖定。</div>
+  </div>
+  <h3 style="margin:12px 0 8px">🚨 已鎖定／已逾期</h3>
+  <div id="monthlyFeeLocked" class="driver-list"></div>
+  <h3 style="margin:12px 0 8px">⚠️ 即將到期／寬限期</h3>
+  <div id="monthlyFeeExpiring" class="driver-list"></div>
+  <h3 style="margin:12px 0 8px">未設定（尚未開通計算，不鎖定）</h3>
+  <div id="monthlyFeeUnset" class="driver-list"></div>
+  <h3 style="margin:12px 0 8px">全部司機月費狀態</h3>
+  <div id="monthlyFeeAll" class="driver-list"></div>
 </div></details>
 
 <details class="panel" id="fleetStatsPanel" open><summary>各車隊回金統計</summary><div class="details-body">
@@ -205,12 +248,12 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 
 <script>
 let token=localStorage.getItem("otzAdmin")||"";
-let driverData=[],orderData=[],vehicleData=[],customerData=[],auditData=[],settingsData={},fleetStatsData=null;
+let driverData=[],orderData=[],vehicleData=[],customerData=[],auditData=[],settingsData={},fleetStatsData=null,monthlyFeeData=null;
 const FLEET_LABEL={otz:"OTZ車隊",syd:"SYD車隊",ntr:"NTR車隊"};
 function fleetOfRow(row){const f=String((row&&row.fleet)||"otz").toLowerCase();return FLEET_LABEL[f]?f:"otz"}
 function fleetFilterValue(){const el=document.getElementById("fleetFilter");return el&&FLEET_LABEL[el.value]?el.value:"all"}
 function matchesFleetFilter(row){const f=fleetFilterValue();return f==="all"||fleetOfRow(row)===f}
-function renderFleetFiltered(){renderDrivers();renderOrders();renderSummary();renderFleetStats();renderWalletPanel()}
+function renderFleetFiltered(){renderDrivers();renderOrders();renderSummary();renderFleetStats();renderWalletPanel();renderMonthlyFeePanel()}
 let previousPending=new Set(),eventSource=null,adminEventData=[],chatOrderId=null;
 
 adminToken.value=token;
@@ -251,14 +294,15 @@ async function login(){
 async function refresh(){
   try{
     msg.textContent="更新中…";
-    [driverData,orderData,vehicleData,customerData,auditData,settingsData,fleetStatsData]=await Promise.all([
+    [driverData,orderData,vehicleData,customerData,auditData,settingsData,fleetStatsData,monthlyFeeData]=await Promise.all([
       api("/api/admin/drivers"),
       api("/api/admin/orders"),
       api("/api/admin/vehicles"),
       api("/api/admin/customers"),
       api("/api/admin/audit-logs"),
       api("/api/admin/settings"),
-      api("/api/admin/fleet-stats").catch(()=>null)
+      api("/api/admin/fleet-stats").catch(()=>null),
+      api("/api/admin/monthly-fee").catch(()=>null)
     ]);
     notifyNewOrders();
     renderVehicles();
@@ -270,6 +314,7 @@ async function refresh(){
     renderSummary();
     renderFleetStats();
     renderWalletPanel();
+    renderMonthlyFeePanel();
     await loadAdminEvents().catch(()=>{});
     await loadMonitor().catch(()=>{});
     connectRealtime();
@@ -358,6 +403,7 @@ function renderDrivers(){
       啟用：${d.is_active?"是":"否"}<br>
       連續未接：${Number(d.miss_count)||0}/${Number(d.miss_limit)||5}${d.auto_offline_at?`｜自動下線：${esc(d.auto_offline_reason||"")}（${esc(d.auto_offline_at)}）`:""}<br>
       儲值餘額：<b>${Number(d.wallet_balance)||0} 元</b>${d.wallet_low_balance?' <span class="pill pending">餘額不足</span>':""}<br>
+      月費：${monthlyFeePill(d.monthly_fee)}<br>
       定位：${d.location_maps_url?`<a href="${esc(d.location_maps_url)}" target="_blank" rel="noopener">${Number(d.current_latitude).toFixed(5)}, ${Number(d.current_longitude).toFixed(5)}</a>`:"尚無定位"}${d.location_age_seconds!=null?`（最後更新 ${d.location_age_seconds<60?d.location_age_seconds+" 秒前":Math.floor(d.location_age_seconds/60)+" 分鐘前"}）`:""}<br><br>
       <button class="${d.is_active?"red":"green"}" onclick="toggleDriver(${Number(d.id)||0})">
         ${d.is_active?"停用":"啟用"}
@@ -528,7 +574,7 @@ async function orderAction(id,action){
   }catch(e){alert(e.message)}
 }
 
-const EVENT_LABEL={chat_message:"司機聊天",urge:"催客",low_balance:"低餘額",arrived:"司機抵達",arrived_notify_failed:"抵達推播失敗",order_completed:"訂單完成",waiting_cancelled:"等候逾時取消",wallet_topup:"儲值加值"};
+const EVENT_LABEL={chat_message:"司機聊天",urge:"催客",low_balance:"低餘額",arrived:"司機抵達",arrived_notify_failed:"抵達推播失敗",order_completed:"訂單完成",waiting_cancelled:"等候逾時取消",wallet_topup:"儲值加值",monthly_fee_updated:"月費狀態變更",monthly_fee_expiring:"月費即將到期",monthly_fee_expired:"月費已逾期鎖定",monitor_alert:"監控警示"};
 
 // v5.7.6 監控機器人狀態
 function escHtml(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
@@ -594,6 +640,118 @@ async function confirmTopupByAccount(){
     topupLookup=null;document.getElementById("topupAccountForm").style.display="none";
     document.getElementById("topupAccountResult").textContent="";
     document.getElementById("topupAccount").value="";
+    await refresh();
+  }catch(e){alert(e.message)}
+}
+// ---- 月費管理（開通一個月／未開通鎖定，依帳號控制）----
+const MONTHLY_FEE_LABEL={disabled:"月費功能停用",unset:"未設定",active:"已開通",expiring_soon:"即將到期",grace:"已到期（寬限期）",expired:"已逾期未續繳（鎖定）",inactive:"未開通（鎖定）"};
+function fmtMonthlyFeeTime(iso){return iso?new Date(iso).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}):"—"}
+function monthlyFeePill(fee){
+  if(!fee) return '<span class="pill">未設定</span>';
+  const label=MONTHLY_FEE_LABEL[fee.status]||fee.status;
+  const cls=fee.locked?"pending":fee.status==="active"?"accepted":"";
+  const until=fee.paid_until?`｜到期 ${esc(fmtMonthlyFeeTime(fee.paid_until))}`:"";
+  const days=fee.days_left!=null&&!fee.locked?`（剩 ${Number(fee.days_left)} 天）`:"";
+  return `<span class="pill ${cls}">${esc(label)}</span>${until}${days}`;
+}
+function monthlyFeeCard(row){
+  const id=Number(row.driver_id)||0;
+  return `<div class="card">
+    <b>${esc(row.driver_name||"")}</b>｜${esc(row.fleet_brand||FLEET_LABEL[fleetOfRow(row)])}${row.is_active?"":"｜<span class='pill pending'>停用中</span>"}<br>
+    帳號：${esc(row.username||"未設定")}｜車牌：${esc(row.plate||"—")}<br>
+    月費：${monthlyFeePill(row.monthly_fee)}<br>
+    <div class="actions">
+      <button class="green" onclick="quickMonthlyFee(${id},'activate')">${row.status==="active"||row.status==="expiring_soon"?"續繳順延一個月":"開通一個月"}</button>
+      <button class="red" onclick="quickMonthlyFee(${id},'deactivate')">未開通（鎖定）</button>
+    </div>
+  </div>`;
+}
+function renderMonthlyFeePanel(){
+  const summaryEl=document.getElementById("monthlyFeeSummary");
+  if(!summaryEl) return;
+  if(!monthlyFeeData){
+    summaryEl.textContent="月費資料載入失敗（請確認後端版本）";
+    return;
+  }
+  const cfg=monthlyFeeData.config||{};
+  const rows=(monthlyFeeData.drivers||[]).filter(r=>matchesFleetFilter(r));
+  const locked=rows.filter(r=>r.locked);
+  const expiring=rows.filter(r=>r.status==="expiring_soon"||r.status==="grace");
+  const unset=rows.filter(r=>r.status==="unset");
+  const badge=document.getElementById("monthlyFeeBadge");
+  if(badge) badge.textContent=locked.length+expiring.length;
+  summaryEl.innerHTML=
+    `狀態：${cfg.enabled===false?"<b>月費鎖定已停用</b>（全員不鎖）":"啟用中"}｜週期：開通起算 ${Number(cfg.period_months)||1} 個月｜提前 ${Number(cfg.remind_days_before)||0} 天提醒｜寬限 ${Number(cfg.grace_days)||0} 天<br>`+
+    `共 ${rows.length} 位司機：已鎖定 <b>${locked.length}</b>（逾期 ${rows.filter(r=>r.status==="expired").length}／未開通 ${rows.filter(r=>r.status==="inactive").length}）｜即將到期 ${expiring.length}｜已開通 ${rows.filter(r=>r.status==="active").length}｜未設定 ${unset.length}`;
+  const enabledEl=document.getElementById("monthlyFeeEnabled");
+  if(enabledEl&&document.activeElement!==enabledEl) enabledEl.checked=cfg.enabled!==false;
+  const remindEl=document.getElementById("monthlyFeeRemindDays");
+  if(remindEl&&document.activeElement!==remindEl) remindEl.value=cfg.remind_days_before??7;
+  const graceEl=document.getElementById("monthlyFeeGraceDays");
+  if(graceEl&&document.activeElement!==graceEl) graceEl.value=cfg.grace_days??0;
+  const fill=(id,list,empty)=>{const el=document.getElementById(id);if(el)el.innerHTML=list.length?list.map(monthlyFeeCard).join(""):`<div class="meta">${empty}</div>`};
+  fill("monthlyFeeLocked",locked,"目前沒有已鎖定／逾期的司機");
+  fill("monthlyFeeExpiring",expiring,"目前沒有即將到期的司機");
+  fill("monthlyFeeUnset",unset,"全部司機都已設定月費狀態");
+  fill("monthlyFeeAll",rows,"尚未建立司機");
+}
+let monthlyFeeLookup=null;
+async function lookupMonthlyFeeAccount(){
+  const username=document.getElementById("monthlyFeeAccount").value.trim();
+  const result=document.getElementById("monthlyFeeAccountResult");
+  const actions=document.getElementById("monthlyFeeAccountActions");
+  monthlyFeeLookup=null;actions.style.display="none";
+  if(!username){result.textContent="請輸入司機帳號";return}
+  try{
+    const r=await api(`/api/admin/monthly-fee/lookup?username=${encodeURIComponent(username)}`);
+    monthlyFeeLookup=r;
+    result.innerHTML=`帳號：<b>${esc(r.username)}</b>｜暱稱：<b>${esc(r.driver_name||"")}</b>｜車隊：${esc(r.fleet_brand||"")}｜車牌：${esc(r.plate||"未設")}${r.is_active?"":"｜<span class='pill pending'>停用中</span>"}<br>目前月費：${monthlyFeePill(r.monthly_fee)}<br>請確認以上是本人無誤，再開通或鎖定。`;
+    document.getElementById("monthlyFeeActivateBtn").textContent=
+      r.monthly_fee&&(r.monthly_fee.status==="active"||r.monthly_fee.status==="expiring_soon")
+        ?"續繳順延一個月":"開通一個月";
+    actions.style.display="block";
+  }catch(e){result.textContent=e.message}
+}
+async function confirmMonthlyFeeByAccount(action){
+  if(!monthlyFeeLookup){alert("請先查帳號確認");return}
+  const body={username:monthlyFeeLookup.username,confirm_username:monthlyFeeLookup.username,expected_driver_id:monthlyFeeLookup.driver_id,action};
+  if(action==="set_due"){
+    body.paid_until_date=document.getElementById("monthlyFeeDueDate").value;
+    if(!body.paid_until_date){alert("請先選到期日");return}
+  }
+  const actionText={activate:"開通/續繳一個月",deactivate:"設為未開通（立即鎖定，禁止登入）",set_due:`到期日設為 ${body.paid_until_date}`,clear:"清除月費設定（回未設定，不鎖定）"}[action];
+  if(!confirm(`確認月費變更？\n帳號：${monthlyFeeLookup.username}\n暱稱：${monthlyFeeLookup.driver_name||""}｜${monthlyFeeLookup.fleet_brand||""}\n動作：${actionText}`))return;
+  try{
+    const r=await api("/api/admin/monthly-fee/set-by-account",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    alert(`月費已更新：${r.driver_name}（${r.username}）${MONTHLY_FEE_LABEL[r.monthly_fee.status]||r.monthly_fee.status}${r.monthly_fee.paid_until?"，到期 "+fmtMonthlyFeeTime(r.monthly_fee.paid_until):""}${r.extended?"（自原到期時間順延）":""}`);
+    monthlyFeeLookup=null;
+    document.getElementById("monthlyFeeAccountActions").style.display="none";
+    document.getElementById("monthlyFeeAccountResult").textContent="";
+    document.getElementById("monthlyFeeAccount").value="";
+    await refresh();
+  }catch(e){alert(e.message)}
+}
+async function quickMonthlyFee(driverId,action){
+  const row=(monthlyFeeData&&monthlyFeeData.drivers||[]).find(r=>Number(r.driver_id)===Number(driverId));
+  const who=row?`${row.driver_name||""}（${row.username||""}）`:`司機 #${driverId}`;
+  const actionText=action==="activate"?"開通/續繳一個月（未到期自原到期時間順延）":"設為未開通（立即鎖定，禁止登入）";
+  if(!confirm(`確認月費變更？\n${who}\n動作：${actionText}`))return;
+  try{
+    const r=await api(`/api/admin/drivers/${driverId}/monthly-fee`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action})});
+    alert(`月費已更新：${r.driver_name}（${r.username}）${MONTHLY_FEE_LABEL[r.monthly_fee.status]||r.monthly_fee.status}${r.monthly_fee.paid_until?"，到期 "+fmtMonthlyFeeTime(r.monthly_fee.paid_until):""}${r.extended?"（自原到期時間順延）":""}`);
+    await refresh();
+  }catch(e){alert(e.message)}
+}
+async function saveMonthlyFeeConfig(){
+  const body={
+    enabled:document.getElementById("monthlyFeeEnabled").checked,
+    remind_days_before:Number(document.getElementById("monthlyFeeRemindDays").value),
+    grace_days:Number(document.getElementById("monthlyFeeGraceDays").value)
+  };
+  if(body.enabled===false&&!confirm("關閉月費鎖定後，未開通/逾期司機將可登入接單（紀錄保留）。確定關閉？"))return;
+  try{
+    await api("/api/admin/monthly-fee/config",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    alert("月費設定已儲存");
     await refresh();
   }catch(e){alert(e.message)}
 }

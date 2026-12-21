@@ -18,6 +18,14 @@ import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, for
 import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
 import { meterRatesForFleet, parseOrderSurcharge, computeMeterFare, accumulateTrackMeters } from "./meter.js";
 import {
+  MONTHLY_FEE_RECORDS_SETTING, MONTHLY_FEE_CONFIG_SETTING,
+  MONTHLY_FEE_LOCKED_CODE, MONTHLY_FEE_LOCKED_MESSAGE,
+  parseMonthlyFeeConfig, normalizeMonthlyFeeConfigInput,
+  parseMonthlyFeeRecords, activateMonthlyFeeRecord,
+  deactivateMonthlyFeeRecord, setMonthlyFeeDueRecord,
+  evaluateMonthlyFee, buildMonthlyFeeOverview
+} from "./monthly-fee.js";
+import {
   MONITOR_THRESHOLDS, evaluateMonitor, summarizeHealth,
   buildVersionInfo, shouldEmitAlert
 } from "./monitor.js";
@@ -27,6 +35,7 @@ import {
   computeWaitingFee, evaluateUrge, waitingStatus, sanitizeTrack,
   validateChatInput, pruneOrderExtras, buildAdminEvent,
   rankDispatchCandidates, offerIsActive, makeDispatchOffer, markOfferTried,
+  dispatchMissCount, shouldAlertDispatchMissStreak,
   TRACK_MAX_INPUT_POINTS, TRACK_RETENTION_MS
 } from "./v570.js";
 import { askAiCustomerService, shouldEscalateByRule, sanitizeAiResult, isHumanServiceRequest, isOversizeVehicleOrBargainRequest } from "./ai.js";
@@ -50,11 +59,11 @@ import {
   vehicleRequirementLabel, formatSurchargeLines, mergeRideDetailsWithVehicle
 } from "./vehicle-surcharge.js";
 import {
-  createOrder, listOrders, getOrder, updateOrder, updateOrderIfStatus, updateOrderIfUnpaid, updateOrderFareIfUnpaid, claimOrder,
+  createOrder, listOrders, listPendingOrders, getOrder, updateOrder, updateOrderIfStatus, updateOrderIfUnpaid, updateOrderFareIfUnpaid, claimOrder,
   listDrivers, createDriver, updateDriver, deleteAllDrivers, deletePendingOrders, cleanupExpiredOrders,
   getDriverByUsername, getDriverById,
   listVehicles, getVehicleById, createVehicle, updateVehicle,
-  subscribeToFleetChanges, listSettings, updateSetting,
+  subscribeToFleetChanges, listSettings, updateSetting, getSettingsByKeys,
   listCustomers, updateCustomer, upsertCustomerByLineId, getCustomerByLineId,
   createPayment, createReceipt, getReceiptByOrderId,
   listAuditLogs, createAuditLog, saveIntakeSource, getIntakeSource,
@@ -107,6 +116,16 @@ let cachedSettings = {};
 async function loadSettings() {
   cachedSettings = await listSettings();
   return cachedSettings;
+}
+// 只讀指定 key 並併入快取（v5.7.7 壓測修正）：派單/錢包/未接狀態的
+// 讀-改-寫若每次全表讀取，10000 司機規模下每操作下載+解析約 38MB
+// settings blob 且在全域鎖內序列化，吞吐崩潰。單 instance 前提不變，
+// 仍讀 DB 最新值（非只信快取），只是不讀無關 blob。
+async function loadSettingsKeys(keys) {
+  if (typeof getSettingsByKeys !== "function") return loadSettings();
+  const values = await getSettingsByKeys(keys);
+  cachedSettings = { ...cachedSettings, ...values };
+  return values;
 }
 function currentFleet(event) {
   return typeof normalizeFleet === "function"
@@ -235,6 +254,7 @@ async function rebateRulesByFleet() {
 let dispatchTokenCursor = 0;
 
 const realtimeClients = new Map(); // res -> { isAdmin }
+const driverClients = new Map(); // driverId -> Set<res>（sendDriverEvent 索引，v5.7.7）
 const sseTickets = new Map(); // ticket -> { isAdmin, driverId, expiresAt }
 const seenLineWebhookEvents = new Map(); // fleet:eventId -> seenAt
 const lineEventQueues = new Map(); // fleet:source -> Promise（同源事件序列化）
@@ -654,6 +674,9 @@ async function driverCanReceiveOrder(driverId, order) {
     if (isFutureReservation(order)) return null;
     const driver = await getDriverById(driverId);
     if (!driver?.is_active || driver.status !== "available") return null;
+    // 月費鎖定（未開通/逾期）不推播派單。
+    if (typeof monthlyFeeForDriver === "function" &&
+        (await monthlyFeeForDriver(driverId)).locked) return null;
     // v5.7.5 共用司機池：跨車隊照推播，歸屬車隊不限制接單。
     // v5.7.0 儲值回金：餘額不足不推播派單（20 分鐘派單過濾，
     // 預估回金依訂單車隊乘數）。
@@ -762,7 +785,7 @@ function evaluateOfferedTimeouts(state, ordersById, now = Date.now()) {
 
 async function withDriverMissState(mutator) {
   return withSettingsWriteLock(async () => {
-    const settings = await loadSettings();
+    const settings = await loadSettingsKeys([DRIVER_MISS_STATE_SETTING]);
     const state = parseDriverMissState(settings[DRIVER_MISS_STATE_SETTING]);
     const result = await mutator(state);
     await updateSetting(DRIVER_MISS_STATE_SETTING, state);
@@ -780,7 +803,16 @@ async function readDriverMissState() {
 }
 
 function sendDriverEvent(driverId, payload) {
+  // 索引直達該司機連線（v5.7.7）：舊版每事件掃描全部 SSE client，
+  // 10000 司機在線時每派單/拒絕/錢包事件 O(10000)。
   const message = `data: ${JSON.stringify(payload)}\n\n`;
+  const clients = driverClients.get(Number(driverId));
+  if (clients) {
+    for (const client of clients) {
+      try { client.write(message); } catch {}
+    }
+    return;
+  }
   for (const [client, identity] of realtimeClients) {
     if (!identity?.isAdmin && Number(identity.driverId) === Number(driverId)) {
       try { client.write(message); } catch {}
@@ -857,7 +889,8 @@ async function readV570State() {
 // 讀-改-寫序列化：mutator(state) 回傳值即結果；兩把 key 一併寫回。
 async function withV570State(mutator) {
   return withSettingsWriteLock(async () => {
-    const state = parseV570State(await loadSettings());
+    const state = parseV570State(await loadSettingsKeys(
+      [DRIVER_WALLETS_SETTING, ORDER_EXTRAS_SETTING]));
     const result = await mutator(state);
     await updateSetting(DRIVER_WALLETS_SETTING, state.wallets);
     await updateSetting(ORDER_EXTRAS_SETTING, state.extras);
@@ -1050,7 +1083,8 @@ async function readDispatchOffers() {
 async function withDispatchOffers(mutator) {
   return withSettingsWriteLock(async () => {
     const offers = parseDispatchOffers(
-      (await loadSettings())[DISPATCH_OFFERS_SETTING]);
+      (await loadSettingsKeys([DISPATCH_OFFERS_SETTING]))
+        [DISPATCH_OFFERS_SETTING]);
     const result = await mutator(offers);
     await updateSetting(DISPATCH_OFFERS_SETTING, offers);
     cachedSettings = { ...cachedSettings,
@@ -1069,21 +1103,41 @@ async function findNextDispatchCandidate(order, tried) {
   // v5.7.5 共用司機池：候選不看司機歸屬車隊，任何上線司機都可派；
   // 預估回金依訂單車隊規則（低消後百位數×乘數+固定加額；
   // 單人遞補/20 分鐘/15 秒/餘額規則不變）。
-  const walletBalances = Object.fromEntries(
-    Object.entries(v570State.wallets || {})
-      .map(([id, entry]) => [id, Number(entry?.balance) || 0]));
-  const ranked = rankDispatchCandidates(drivers, order,
-    { tried, walletBalances, rebateMultiplier: rebateRule.multiplier,
-      rebateFixedAdd: rebateRule.fixed_add, minFare: rebateRule.min_fare });
-  const etaTried = [];
-  for (const candidate of ranked.slice(0, 10)) {
-    const driver = drivers.find(d => Number(d.id) === candidate.driver_id);
-    if (!driver) continue;
-    const nearby = await filterNearbyPickupOrders(driver, [order]);
-    if (nearby.length) {
-      return { driver, eta: nearby[0], etaTried };
+  // v5.7.7 壓測修正：錢包物件直傳 rank（免每搜尋重建 10000 筆對照表）；
+  // 月費鎖定只遍歷有紀錄者（無紀錄不鎖，語意不變，免每搜尋評估全員）。
+  const feeState = await readMonthlyFeeState();
+  const feeLockedTried = {};
+  if (feeState.config?.enabled) {
+    for (const [driverId, record] of
+        Object.entries(feeState.records || {})) {
+      if (evaluateMonthlyFee(record, feeState.config).locked) {
+        feeLockedTried[String(driverId)] = "monthly_fee_locked";
+      }
     }
-    etaTried.push(candidate.driver_id);
+  }
+  const ranked = rankDispatchCandidates(drivers, order,
+    { tried: { ...(tried || {}), ...feeLockedTried },
+      walletBalances: v570State.wallets || {},
+      rebateMultiplier: rebateRule.multiplier,
+      rebateFixedAdd: rebateRule.fixed_add, minFare: rebateRule.min_fare });
+  // ETA 前 10 位並行驗證（v5.7.7）：舊版逐一 await，Google 慢/逾時時
+  // 單次派單最壞 10×8 秒；並行後最壞約一次往返。etaTried 語意不變：
+  // 只標記贏家之前驗證失敗者（贏家之後者下次遞補仍可再驗）。
+  const top = ranked.slice(0, 10);
+  const driversById = new Map(drivers.map(d => [Number(d.id), d]));
+  const etaResults = await Promise.all(top.map(async candidate => {
+    const driver = driversById.get(candidate.driver_id);
+    if (!driver) return null;
+    const nearby = await filterNearbyPickupOrders(driver, [order])
+      .catch(() => []);
+    return nearby.length ? { driver, eta: nearby[0] } : null;
+  }));
+  const etaTried = [];
+  for (let i = 0; i < top.length; i += 1) {
+    if (etaResults[i]) {
+      return { driver: etaResults[i].driver, eta: etaResults[i].eta, etaTried };
+    }
+    etaTried.push(top[i].driver_id);
   }
   return { driver: null, eta: null, etaTried };
 }
@@ -1112,19 +1166,138 @@ function notifyOfferRemoved(orderId, driverId, reason) {
   });
 }
 
+// 15 秒逾時立即遞補（v5.7.7）：每張有效派單掛到期計時器，deadline
+// 一到馬上重派下一位，不等 5 秒派單掃描、更不等 30 秒監控掃描
+// （兩者保留為重啟/計時器遺失時的備援）。拒絕走 advanceDispatchOffer
+// 同步立即遞補。計時器以 order id 為鍵，新派單覆蓋舊計時器。
+const dispatchTimers = new Map();
+function clearDispatchTimer(orderId) {
+  const timer = dispatchTimers.get(String(orderId));
+  if (timer) clearTimeout(timer);
+  dispatchTimers.delete(String(orderId));
+}
+function scheduleDispatchTimeout(order, offer) {
+  clearDispatchTimer(order?.id);
+  if (!order?.id || !offerIsActive(offer)) return;
+  const delay = Math.max(0, Date.parse(offer.deadline_at) - Date.now()) + 100;
+  const timer = setTimeout(() => {
+    dispatchTimers.delete(String(order.id));
+    void (async () => {
+      const freshOrder = await getOrder(order.id).catch(() => null);
+      if (freshOrder?.status !== "pending") return;
+      const offers = await readDispatchOffers().catch(() => ({}));
+      const current = offers[String(order.id)];
+      if (offerIsActive(current)) {
+        // 提早觸發/已被推進到新司機：依新 deadline 重新掛計時器。
+        scheduleDispatchTimeout(freshOrder, current);
+        return;
+      }
+      await ensureDispatchOffer(freshOrder);
+    })().catch(error =>
+      console.error("Dispatch timeout advance failed:", error?.message || error));
+  }, delay);
+  timer.unref?.();
+  dispatchTimers.set(String(order.id), timer);
+}
+
+// 擴大通知 LINE 群組（10 分鐘節流，claim 在鎖內原子完成防重複燒額度）。
+async function expandDispatchToGroups(order, offer, reason = "exhausted") {
+  let claimed = false;
+  await withDispatchOffers(async fresh => {
+    const current = fresh[String(order.id)];
+    const lastNotified = Date.parse(
+      current?.exhausted_notified_at || offer?.exhausted_notified_at || "");
+    if (Number.isFinite(lastNotified) &&
+        Date.now() - lastNotified < 10 * 60 * 1000) return;
+    if (current) current.exhausted_notified_at = new Date().toISOString();
+    claimed = true;
+  }).catch(() => {});
+  if (!claimed) return false;
+  const groupIds = typeof getDispatchGroupIds === "function"
+    ? getDispatchGroupIds() : [];
+  if (!groupIds.length ||
+      typeof pushDispatchLineMessages !== "function") return false;
+  const headline = reason === "miss_streak"
+    ? "⚠️ 擴大派單（連續 5 位司機未接）"
+    : "⚠️ 擴大派單（App 司機皆未接）";
+  const text = `${headline}\n` +
+    (typeof formatDispatchOrderText === "function"
+      ? formatDispatchOrderText(order)
+      : `訂單：${orderNo(order)}\n上車：${order.pickup}\n下車：${order.destination}`);
+  await pushDispatchLineMessages(groupIds, text, { orderId: order.id });
+  return true;
+}
+
+// 連續 5 位司機沒接示警（v5.7.7）：即時處置（monitor_alert）＋
+// 監控事件紀錄（recordMonitorAction → 後台監控區塊＋audit monitor.*），
+// 並擴大 LINE 群組；示警旗標在鎖內 claim，只發一次。呼叫時下一位
+// 已派/已 exhausted，示警不擋繼續派單。
+async function maybeAlertDispatchMissStreak(order, offer) {
+  if (!shouldAlertDispatchMissStreak(offer)) return false;
+  let claimed = null;
+  await withDispatchOffers(async fresh => {
+    const current = fresh[String(order.id)];
+    if (current && shouldAlertDispatchMissStreak(current)) {
+      current.miss_alerted_at = new Date().toISOString();
+      claimed = { ...current };
+    }
+  }).catch(() => {});
+  if (!claimed) return false;
+  const count = dispatchMissCount(claimed);
+  const message = `${orderNo(order)} 連續 ${count} 位司機拒絕/逾時未接，` +
+    "已示警後台並繼續派單/擴大群組";
+  emitAdminEvent("monitor_alert", {
+    order_id: Number(order.id), order_no: orderNo(order),
+    title: "🚨 連續 5 位司機未接單",
+    message,
+    extra: { type: "dispatch_miss_streak", severity: "critical",
+      miss_streak: count }
+  });
+  recordMonitorAction({ type: "dispatch_miss_streak",
+    order_id: Number(order.id), order_no: orderNo(order),
+    result: "alerted", message });
+  await expandDispatchToGroups(order, claimed, "miss_streak")
+    .catch(error => console.error("Miss-streak group expansion failed:",
+      error?.message || error));
+  return true;
+}
+
 // 確保訂單有有效派單（或推進到下一位）。回傳目前 offer（可能 exhausted）。
 // prevSnapshot 驗證：搜尋候選期間狀態若已被推進，放棄本次提交。
-async function ensureDispatchOffer(order, { force = false } = {}) {
+// 同單 ensure 序列化（v5.7.7 壓測修正）：即時計時器/拒絕遞補/掃描/監控/
+// 接單都可能同時 ensure 同一張單。舊版競態下，搜尋期間司機拒絕、另一
+// 流程已遞補，慢流程提交時可能把單重派給已拒絕者且擋下正確遞補。
+// 以 order id 為鍵串行化，不同訂單仍並行；鏈表只留進行中項目。
+const ensureDispatchChains = new Map();
+function ensureDispatchOffer(order, options = {}) {
+  const key = String(order?.id || "");
+  if (!key) return ensureDispatchOfferInner(order, options);
+  const prev = ensureDispatchChains.get(key) || Promise.resolve();
+  const run = prev.catch(() => {}).then(() =>
+    ensureDispatchOfferInner(order, options));
+  ensureDispatchChains.set(key, run);
+  run.catch(() => {}).finally(() => {
+    if (ensureDispatchChains.get(key) === run) {
+      ensureDispatchChains.delete(key);
+    }
+  });
+  return run;
+}
+async function ensureDispatchOfferInner(order, { force = false } = {}) {
   if (!order || order.status !== "pending" || isFutureReservation(order)) {
     return null;
   }
   const offers = await readDispatchOffers();
   const prev = offers[String(order.id)] || null;
   const now = Date.now();
-  if (offerIsActive(prev, now) && !force) return prev;
+  if (offerIsActive(prev, now) && !force) {
+    scheduleDispatchTimeout(order, prev);
+    return prev;
+  }
   // 已派完且 60 秒內剛試過：不重複搜尋（新司機上線/加值時 force 觸發）
   if (!force && prev?.status === "exhausted" &&
       now - Date.parse(prev.updated_at || "") < 60000) {
+    clearDispatchTimer(order.id);
     return prev;
   }
   const expiredDriverId = prev?.current_driver_id &&
@@ -1132,17 +1305,38 @@ async function ensureDispatchOffer(order, { force = false } = {}) {
     ? Number(prev.current_driver_id) : null;
   let base = prev;
   if (expiredDriverId) {
-    base = markOfferTried(prev, expiredDriverId, "timeout", now);
-    // 逾時計入連續未接（5 次自動下線）
-    let outcome;
-    await withDriverMissState(async state => {
-      outcome = recordDriverMiss(state, expiredDriverId, order.id, "timeout");
-    }).catch(() => {});
-    if (outcome?.autoOffline) {
-      await applyDriverAutoOffline(expiredDriverId, outcome.entry)
-        .catch(() => {});
+    // 原子 claim 逾時轉移：計時器/掃描/列表同時觸發時只有一位
+    // 標記 tried 並計連續未接，避免同一逾時重複計次誤觸自動下線。
+    let claimedExpired = false;
+    await withDispatchOffers(async fresh => {
+      const current = fresh[String(order.id)];
+      if (current?.status === "offering" &&
+          Number(current.current_driver_id) === expiredDriverId &&
+          !offerIsActive(current)) {
+        fresh[String(order.id)] =
+          markOfferTried(current, expiredDriverId, "timeout", now);
+        claimedExpired = true;
+      }
+      base = fresh[String(order.id)] || markOfferTried(prev, expiredDriverId, "timeout", now);
+    }).catch(() => {
+      base = markOfferTried(prev, expiredDriverId, "timeout", now);
+    });
+    if (offerIsActive(base)) {
+      scheduleDispatchTimeout(order, base);
+      return base;
     }
-    notifyOfferRemoved(order.id, expiredDriverId, "timeout");
+    if (claimedExpired) {
+      // 逾時計入連續未接（5 次自動下線）
+      let outcome;
+      await withDriverMissState(async state => {
+        outcome = recordDriverMiss(state, expiredDriverId, order.id, "timeout");
+      }).catch(() => {});
+      if (outcome?.autoOffline) {
+        await applyDriverAutoOffline(expiredDriverId, outcome.entry)
+          .catch(() => {});
+      }
+      notifyOfferRemoved(order.id, expiredDriverId, "timeout");
+    }
   }
   const { driver, eta, etaTried } =
     await findNextDispatchCandidate(order, base?.tried || {});
@@ -1169,10 +1363,18 @@ async function ensureDispatchOffer(order, { force = false } = {}) {
     fresh[String(order.id)] = next;
     committed = next;
   });
+  if (committed?.status === "offering") {
+    scheduleDispatchTimeout(order, committed);
+  } else {
+    clearDispatchTimer(order.id);
+  }
   if (committed?.status === "offering" && driver &&
       Number(committed.current_driver_id) === Number(driver.id)) {
     notifyOfferedDriver(order, committed, eta);
   }
+  await maybeAlertDispatchMissStreak(order, committed).catch(error =>
+    console.error("Dispatch miss-streak alert failed:",
+      error?.message || error));
   if (exhaustedTransition) {
     await onDispatchExhausted(order, committed).catch(error =>
       console.error("Dispatch exhausted handling failed:",
@@ -1195,22 +1397,7 @@ async function onDispatchExhausted(order, offer) {
       "回尋車中並擴大通知 LINE 群組",
     extra: { attempt: offer?.attempt || 0 }
   });
-  const lastNotified = Date.parse(offer?.exhausted_notified_at || "");
-  if (Number.isFinite(lastNotified) &&
-      Date.now() - lastNotified < 10 * 60 * 1000) return;
-  await withDispatchOffers(async fresh => {
-    const current = fresh[String(order.id)];
-    if (current) current.exhausted_notified_at = new Date().toISOString();
-  }).catch(() => {});
-  const groupIds = typeof getDispatchGroupIds === "function"
-    ? getDispatchGroupIds() : [];
-  if (!groupIds.length ||
-      typeof pushDispatchLineMessages !== "function") return;
-  const text = `⚠️ 擴大派單（App 司機皆未接）\n` +
-    (typeof formatDispatchOrderText === "function"
-      ? formatDispatchOrderText(order)
-      : `訂單：${orderNo(order)}\n上車：${order.pickup}\n下車：${order.destination}`);
-  await pushDispatchLineMessages(groupIds, text, { orderId: order.id });
+  await expandDispatchToGroups(order, offer, "exhausted");
 }
 
 // 拒絕/離線/載客：標記 tried 並立即遞補下一位。
@@ -1227,6 +1414,7 @@ async function advanceDispatchOffer(order, driverId, reason) {
 }
 
 async function clearDispatchOffer(orderId) {
+  clearDispatchTimer(orderId);
   await withDispatchOffers(async fresh => {
     delete fresh[String(orderId)];
   }).catch(() => {});
@@ -1255,19 +1443,26 @@ async function sweepDispatchOffers() {
   if (dispatchSweepRunning) return [];
   dispatchSweepRunning = true;
   try {
-    const orders = await listOrders();
+    const orders = typeof listPendingOrders === "function"
+      ? await listPendingOrders(500) : await listOrders();
     const pending = orders.filter(order =>
       order.status === "pending" && !isFutureReservation(order));
     const offers = await readDispatchOffers();
     const pendingIds = new Set(pending.map(order => String(order.id)));
-    const stale = Object.keys(offers).filter(id => !pendingIds.has(id));
+    const stale = orders.length >= 500 ? []
+      : Object.keys(offers).filter(id => !pendingIds.has(id));
     if (stale.length) {
       await withDispatchOffers(async fresh => {
         for (const id of stale) delete fresh[id];
       }).catch(() => {});
     }
     const results = [];
-    for (const order of pending.slice(0, 50)) {
+    // 最舊優先（v5.7.7）：listOrders 新到舊，舊版 slice(0,50) 只掃最新
+    // 50 張，pending 超過 50 時舊單逾時永遠不遞補（飢餓）。逾時即時
+    // 遞補走計時器，掃描為備援，須先補最舊。
+    const oldestFirst = [...pending].sort((a, b) =>
+      String(a.created_at || "").localeCompare(String(b.created_at || "")));
+    for (const order of oldestFirst.slice(0, 50)) {
       const offer = offers[String(order.id)];
       if (!offerIsActive(offer)) {
         results.push(await ensureDispatchOffer(order).catch(() => null));
@@ -1492,8 +1687,14 @@ subscribeToFleetChanges(event => {
       continue;
     }
     if (driverEvent.type !== "order_available") {
-      // 已接走/完成/取消/ping：所有司機都要收到以移除畫面訂單。
-      try { client.write(`data: ${JSON.stringify(driverEvent)}\n\n`); } catch {}
+      // 訂單已接走/完成/取消：所有司機都要收到以移除畫面訂單。
+      // drivers/vehicles ping 只給當事司機（v5.7.7）：定位每 3 秒回報
+      // 一次 drivers 更新，舊版廣播全員，10000 司機在線時約
+      // 3333 事件/秒 × 10000 連線，必爆。
+      const isPing = event?.table === "drivers" || event?.table === "vehicles";
+      if (!isPing || Number(event?.new?.id) === Number(identity.driverId)) {
+        try { client.write(`data: ${JSON.stringify(driverEvent)}\n\n`); } catch {}
+      }
     }
     // order_available 不再廣播：單人遞補派單只推給目前被派的司機
     // （ensureDispatchOffer → notifyOfferedDriver）。
@@ -1516,7 +1717,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.6 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.7 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1577,7 +1778,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.7.6",
+    version: "5.7.7",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1602,7 +1803,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.7.6",
+      backendVersion: "5.7.7",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -4633,11 +4834,23 @@ app.get("/api/events", async (req, res) => {
   res.flushHeaders();
   res.write(`data: ${JSON.stringify({ table: "connected", eventType: "READY" })}\n\n`);
   realtimeClients.set(res, identity);
+  if (!identity.isAdmin && identity.driverId) {
+    const key = Number(identity.driverId);
+    if (!driverClients.has(key)) driverClients.set(key, new Set());
+    driverClients.get(key).add(res);
+  }
 
   const heartbeat = setInterval(() => res.write(": keepalive\n\n"), 25000);
   req.on("close", () => {
     clearInterval(heartbeat);
     realtimeClients.delete(res);
+    if (!identity.isAdmin && identity.driverId) {
+      const set = driverClients.get(Number(identity.driverId));
+      if (set) {
+        set.delete(res);
+        if (!set.size) driverClients.delete(Number(identity.driverId));
+      }
+    }
   });
 });
 
@@ -4674,9 +4887,17 @@ app.post("/api/driver/login", async (req, res) => {
     }
     clearAuthFailures(rateKey);
 
+    // 月費鎖定：密碼正確後才檢查（不枚舉帳號狀態）；未開通/逾期
+    // 未續繳回 403 MONTHLY_FEE_UNPAID，不發 token、不轉上線。
+    const monthlyFee = await monthlyFeeForDriver(driver.id);
+    if (monthlyFee.locked) {
+      return monthlyFeeLockedResponse(res, monthlyFee);
+    }
+
+    const loginStatus = driver.status === "offline" ? "available" : driver.status;
     await updateDriver(driver.id, {
       last_login_at: new Date().toISOString(),
-      status: driver.status === "offline" ? "available" : driver.status
+      status: loginStatus
     });
 
     // v5.7.2：登入回歸屬車隊與該車隊回金規則（JWT fleet 僅顯示
@@ -4704,7 +4925,7 @@ app.post("/api/driver/login", async (req, res) => {
         vehicle: driver.vehicle,
         vehicle_id: driver.vehicle_id,
         member_role: driver.member_role,
-        status: driver.status,
+        status: loginStatus,
         fleet: driverFleetId,
         fleet_brand: fleetBrand(driverFleetId),
         // v5.7.5 共用司機池：歸屬僅顯示/統計，可接全部三車隊訂單；
@@ -4714,8 +4935,11 @@ app.post("/api/driver/login", async (req, res) => {
         rebate_scope: "order_fleet",
         rebate_multiplier: rebateRule.multiplier,
         rebate_fixed_add: rebateRule.fixed_add,
-        min_fare: rebateRule.min_fare
-      }
+        min_fare: rebateRule.min_fare,
+        // 月費狀態（到期時間/剩餘天數供 App 提醒續繳）。
+        monthly_fee: monthlyFee
+      },
+      monthly_fee: monthlyFee
     });
   } catch (error) {
     console.error("Driver login failed:", error?.message || error);
@@ -4895,6 +5119,7 @@ app.get("/api/admin/drivers", adminAuth, async (req, res) => {
       driver => driverFleet(driver, fleetMap));
     const missState = await readDriverMissState();
     const v570State = await readV570State().catch(() => ({ wallets: {} }));
+    const feeState = await readMonthlyFeeState();
     res.json(stripPasswordHash(drivers.map(driver => {
       const missEntry = driverMissEntry(missState, driver.id);
       const locatedAt = Date.parse(driver.last_location_at || "");
@@ -4915,7 +5140,9 @@ app.get("/api/admin/drivers", adminAuth, async (req, res) => {
         wallet_balance: walletEntry(v570State, driver.id).balance,
         wallet_low_balance:
           walletEntry(v570State, driver.id).balance < 100,
-        wallet_can_accept: walletEntry(v570State, driver.id).balance > 0
+        wallet_can_accept: walletEntry(v570State, driver.id).balance > 0,
+        monthly_fee: evaluateMonthlyFee(
+          feeState.records[String(driver.id)], feeState.config)
       };
     })));
   } catch (error) {
@@ -5238,6 +5465,16 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
       return res.status(404).json({ error: "找不到可用司機" });
     }
 
+    // 月費鎖定（未開通/逾期）後台人工派單亦擋（無 force 繞過，
+    // 請先在月費管理開通）。
+    const assignMonthlyFee = await monthlyFeeForDriver(driver.id);
+    if (assignMonthlyFee.locked) {
+      return res.status(409).json({
+        error: "司機月費未開通/已逾期鎖定，無法派單（請先開通月費）",
+        code: MONTHLY_FEE_LOCKED_CODE, monthly_fee: assignMonthlyFee
+      });
+    }
+
     // v5.7.5 共用司機池：後台人工派單跨車隊不擋（不需 force）；
     // 費率/低消/回金依訂單車隊，歸屬僅記錄顯示/統計。
     const driverFleetId = await resolveDriverFleet(driver);
@@ -5409,14 +5646,19 @@ const INTERNAL_SETTINGS_KEYS = new Set([
   LINE_MUTED_SOURCES_SETTING, HUMAN_ONLY_CUSTOMERS_SETTING,
   BOT_PAUSED_CUSTOMERS_SETTING, CUSTOMER_DISPLAY_NAMES_SETTING,
   DRIVER_WALLETS_SETTING, ORDER_EXTRAS_SETTING, DRIVER_MISS_STATE_SETTING,
-  DISPATCH_OFFERS_SETTING, DRIVER_FLEETS_SETTING
+  DISPATCH_OFFERS_SETTING, DRIVER_FLEETS_SETTING,
+  // 月費紀錄走專用端點，不進一般設定回應。
+  MONTHLY_FEE_RECORDS_SETTING
 ]);
 function publicSettings(settings) {
   return {
     ...Object.fromEntries(Object.entries(settings || {})
       .filter(([key]) => !INTERNAL_SETTINGS_KEYS.has(key))),
     // v5.7.2：每車隊回金規則永遠回完整值（含預設），後台直接顯示。
-    [FLEET_REBATE_SETTING]: parseFleetRebateSettings(settings || {})
+    [FLEET_REBATE_SETTING]: parseFleetRebateSettings(settings || {}),
+    // 月費設定永遠回完整值（含預設：啟用、1 個月、寬限 0、提前 7 天）。
+    [MONTHLY_FEE_CONFIG_SETTING]:
+      parseMonthlyFeeConfig(settings?.[MONTHLY_FEE_CONFIG_SETTING])
   };
 }
 
@@ -5896,7 +6138,10 @@ app.get("/api/driver/me", driverJwtAuth, async (req, res) => {
       vehicle_brand: vehicleBrand,
       member_role: driver.member_role,
       status: driver.status,
-      is_active: driver.is_active
+      is_active: driver.is_active,
+      // 月費狀態（到期時間/剩餘天數供 App 提醒續繳）。
+      monthly_fee: req.monthlyFee ||
+        await monthlyFeeForDriver(driver.id)
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -6038,6 +6283,21 @@ async function handleDriverRejectOrder(req, res) {
     const offer = offers[String(order.id)];
     if (!offerIsActive(offer) ||
         Number(offer.current_driver_id) !== Number(req.driver.driverId)) {
+      return res.json({ ok: true, counted: false,
+        error: "此訂單目前未派給您，不計次" });
+    }
+    // 原子 claim 拒絕轉移：並發重複拒絕只有一位計次/遞補。
+    let claimedReject = false;
+    await withDispatchOffers(async fresh => {
+      const current = fresh[String(order.id)];
+      if (offerIsActive(current) &&
+          Number(current.current_driver_id) === Number(req.driver.driverId)) {
+        fresh[String(order.id)] =
+          markOfferTried(current, req.driver.driverId, "rejected");
+        claimedReject = true;
+      }
+    }).catch(() => {});
+    if (!claimedReject) {
       return res.json({ ok: true, counted: false,
         error: "此訂單目前未派給您，不計次" });
     }
@@ -6473,7 +6733,12 @@ app.post("/api/driver/orders/:id/action", driverJwtAuth, async (req, res) => {
         : computeWaitingFee({
             firstUrgeAt: extras.first_urge_at, endedAt: nowIso });
       let meter = null;
-      if (meterInput || (track && track.points.length >= 2)) {
+      const meterHasData = Boolean(meterInput && [
+        meterInput.distance_km, meterInput.duration_min
+      ].some(value => (typeof value === "number" && Number.isFinite(value)) ||
+        (typeof value === "string" && value.trim() !== "" &&
+          Number.isFinite(Number(value)))));
+      if (meterHasData || (track && track.points.length >= 2)) {
         const trackKm = track && track.points.length >= 2
           ? accumulateTrackMeters(track.points) / 1000 : null;
         const boardedMinutes = boardedAt
@@ -6763,7 +7028,7 @@ app.post("/api/admin/wallet/topup-by-account", adminAuth, async (req, res) => {
     const username = String(req.body.username || "").trim();
     const confirmUsername = String(req.body.confirm_username || "").trim();
     const expectedDriverId = Number(req.body.expected_driver_id) || 0;
-    const amount = Number(req.body.amount);
+    const amount = typeof req.body.amount === "boolean" ? NaN : Number(req.body.amount);
     const note = String(req.body.note || "").trim().slice(0, 200);
     if (!username || confirmUsername !== username || !expectedDriverId) {
       return res.status(400).json({ error: "請先查帳號確認暱稱/車隊/餘額後再加值" });
@@ -6785,12 +7050,65 @@ app.post("/api/admin/wallet/topup-by-account", adminAuth, async (req, res) => {
   }
 });
 
+// 批次加值（v5.7.7 壓測修正）：全員各 +100 這類操作舊版須逐人呼叫，
+// 每人一次全域鎖+整包錢包 blob 讀寫，10000 人序列化數十分鐘且堵派單。
+// 本端點一次鎖寫入全部；須 confirm=true，driver_ids 省略=全部啟用司機。
+app.post("/api/admin/wallet/topup-bulk", adminAuth, async (req, res) => {
+  try {
+    const amount = Number(req.body.amount);
+    const note = String(req.body.note || "").trim().slice(0, 200);
+    if (req.body.confirm !== true) {
+      return res.status(400).json({ error: "批次加值須帶 confirm=true 確認" });
+    }
+    const amountError = validTopupAmount(amount, note);
+    if (amountError) return res.status(400).json({ error: amountError });
+    let driverIds = Array.isArray(req.body.driver_ids)
+      ? [...new Set(req.body.driver_ids.map(Number)
+          .filter(id => Number.isInteger(id) && id > 0))]
+      : null;
+    if (driverIds && driverIds.length > 20000) {
+      return res.status(400).json({ error: "單次批次上限 20000 位司機" });
+    }
+    if (!driverIds) {
+      const drivers = await listDrivers();
+      driverIds = drivers.filter(d => d.is_active).map(d => Number(d.id));
+    }
+    if (!driverIds.length) {
+      return res.status(400).json({ error: "無可加值司機" });
+    }
+    let totalAfter = 0;
+    await withV570State(async state => {
+      for (const driverId of driverIds) {
+        const outcome = applyWalletTransaction(state, driverId, {
+          type: amount > 0 ? "topup" : "adjustment", amount,
+          note: note || "後台批次加值", actor: "admin"
+        });
+        totalAfter += outcome.balance;
+      }
+    });
+    await createAuditLog({ actor_type: "admin", action: "wallet.topup_bulk",
+      entity_type: "driver", entity_id: "bulk",
+      details: { amount, note, driver_count: driverIds.length } })
+      .catch(() => {});
+    void sweepDispatchOffers().catch(() => {});
+    emitAdminEvent("wallet_topup_bulk", {
+      title: "司機儲值批次加值",
+      message: `${driverIds.length} 位司機各加值 ${amount} 元`,
+      extra: { amount, driver_count: driverIds.length }
+    });
+    res.json({ ok: true, amount, driver_count: driverIds.length,
+      total_balance_after: totalAfter });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // 後台人工加值（線上金流未接）：金額/備註寫入明細與 audit log；
 // 負數為人工調整（須填備註）。加值後推 SSE 給司機 App 更新餘額。
 app.post("/api/admin/drivers/:id/wallet/topup", adminAuth, async (req, res) => {
   try {
     const driver = await getDriverById(Number(req.params.id));
-    const amount = Number(req.body.amount);
+    const amount = typeof req.body.amount === "boolean" ? NaN : Number(req.body.amount);
     const note = String(req.body.note || "").trim().slice(0, 200);
     const amountError = validTopupAmount(amount, note);
     if (amountError) return res.status(400).json({ error: amountError });
@@ -6806,6 +7124,361 @@ app.post("/api/admin/drivers/:id/wallet/topup", adminAuth, async (req, res) => {
   }
 });
 
+
+// ---- 司機月費開通狀態（免 migration，settings JSON）----
+// 後台依帳號開通/未開通：開通自當下起算一個月到期，未到期續繳
+// 自原到期時間順延一個月；未開通或到期未續繳自動鎖定（禁止
+// 登入、已登入者下次驗證 403 MONTHLY_FEE_UNPAID、強制下線、
+// 不派單）。未設定過的司機不鎖定（後台清單列未設定提醒逐一
+// 開通，避免上線全員被鎖）。無金額設定；週期預設 1 個月、
+// 寬限 0 天、提前 7 天提醒，config 可調，enabled 為總開關。
+// 讀取走 30 秒快取（登入/JWT 驗證/派單高頻路徑不逐次打 DB；
+// 後台寫入同程序立即更新快取）。settings 讀取失敗且無快取時
+// 退回預設（未設定不鎖，fail-open，避免 DB 異常全員鎖死；
+// 此時 driverJwtAuth 的司機查詢本身亦會失敗擋下）。
+let monthlyFeeCacheAt = 0;
+const MONTHLY_FEE_CACHE_MS = 30 * 1000;
+
+function parseMonthlyFeeState(settings) {
+  return {
+    config: parseMonthlyFeeConfig(settings?.[MONTHLY_FEE_CONFIG_SETTING]),
+    records: parseMonthlyFeeRecords(settings?.[MONTHLY_FEE_RECORDS_SETTING])
+  };
+}
+
+async function readMonthlyFeeState(force = false) {
+  if (!force && monthlyFeeCacheAt &&
+      Date.now() - monthlyFeeCacheAt < MONTHLY_FEE_CACHE_MS) {
+    return parseMonthlyFeeState(cachedSettings);
+  }
+  try {
+    const settings = await loadSettings();
+    monthlyFeeCacheAt = Date.now();
+    return parseMonthlyFeeState(settings);
+  } catch (error) {
+    console.error("Monthly fee settings load failed; using cache/defaults:",
+      error?.message || error);
+    return parseMonthlyFeeState(cachedSettings);
+  }
+}
+
+async function monthlyFeeForDriver(driverId) {
+  const { config, records } = await readMonthlyFeeState();
+  return evaluateMonthlyFee(records[String(driverId)], config);
+}
+
+function monthlyFeeLockedResponse(res, fee) {
+  return res.status(403).json({
+    error: MONTHLY_FEE_LOCKED_MESSAGE,
+    code: MONTHLY_FEE_LOCKED_CODE,
+    monthly_fee: fee
+  });
+}
+
+// 鎖定處置：強制下線＋釋放派單＋推播 App 顯示月費未開通。
+async function lockDriverForMonthlyFee(driver) {
+  if (driver.status !== "offline") {
+    await updateDriver(driver.id, { status: "offline" }).catch(error =>
+      console.error("Monthly fee lock offline failed:",
+        error?.message || error));
+  }
+  await releaseDriverOffers(driver.id, "monthly_fee_locked")
+    .catch(() => {});
+  sendDriverEvent(driver.id, {
+    type: "monthly_fee_locked",
+    code: MONTHLY_FEE_LOCKED_CODE,
+    message: MONTHLY_FEE_LOCKED_MESSAGE
+  });
+}
+
+async function withMonthlyFeeRecords(mutator) {
+  return withSettingsWriteLock(async () => {
+    const settings = await loadSettings();
+    const { config, records } = parseMonthlyFeeState(settings);
+    const result = await mutator(records, config);
+    await updateSetting(MONTHLY_FEE_RECORDS_SETTING, records);
+    cachedSettings = { ...cachedSettings,
+      [MONTHLY_FEE_RECORDS_SETTING]: records };
+    monthlyFeeCacheAt = Date.now();
+    return result;
+  });
+}
+
+// 後台開通/未開通/設定到期日/清除設定共用（認帳號與依 id 兩入口）。
+// action: activate（開通/續繳一個月）/ deactivate（未開通鎖定）/
+// set_due（paid_until_date=YYYY-MM-DD）/ clear（清除回未設定）。
+async function applyMonthlyFeeAction(driver, action, options = {}) {
+  const note = options.note
+    ? String(options.note).trim().slice(0, 200) : null;
+  let outcome;
+  await withMonthlyFeeRecords(async (records, config) => {
+    const key = String(driver.id);
+    const previous = records[key] || null;
+    if (action === "activate") {
+      const { record, extended } =
+        activateMonthlyFeeRecord(previous, config);
+      if (note) record.note = note;
+      records[key] = record;
+      outcome = { record, extended };
+    } else if (action === "deactivate") {
+      const record = deactivateMonthlyFeeRecord(previous);
+      if (note) record.note = note;
+      records[key] = record;
+      outcome = { record, extended: false };
+    } else if (action === "set_due") {
+      const result = setMonthlyFeeDueRecord(
+        previous, options.paidUntilDate);
+      if (result.error) {
+        const error = new Error(result.error);
+        error.code = "INVALID_MONTHLY_FEE_DUE_DATE";
+        throw error;
+      }
+      if (note) result.record.note = note;
+      records[key] = result.record;
+      outcome = { record: result.record, extended: false };
+    } else if (action === "clear") {
+      delete records[key];
+      outcome = { record: null, extended: false };
+    } else {
+      const error = new Error(
+        "action 須為 activate、deactivate、set_due 或 clear");
+      error.code = "INVALID_MONTHLY_FEE_ACTION";
+      throw error;
+    }
+    outcome.config = config;
+  });
+  const fee = evaluateMonthlyFee(outcome.record, outcome.config);
+  await createAuditLog({
+    actor_type: "admin", action: `monthly_fee.${action}`,
+    entity_type: "driver", entity_id: String(driver.id),
+    details: { username: driver.username || null,
+      status: fee.status, paid_until: fee.paid_until,
+      extended: outcome.extended, note }
+  }).catch(() => {});
+  const driverFleetId = await resolveDriverFleet(driver);
+  emitAdminEvent("monthly_fee_updated", {
+    driver_id: Number(driver.id), driver_name: driver.name,
+    title: "司機月費狀態變更",
+    message: `${driver.name}（${driver.username || ""}）月費` +
+      (action === "activate"
+        ? `已${outcome.extended ? "續繳順延" : "開通"}，到期 ${fee.paid_until}`
+        : action === "deactivate" ? "設為未開通，已鎖定"
+        : action === "set_due" ? `到期日設為 ${fee.paid_until}`
+        : "設定已清除（未設定）"),
+    extra: { action, status: fee.status, paid_until: fee.paid_until,
+      extended: outcome.extended }
+  });
+  sendDriverEvent(driver.id, {
+    type: "monthly_fee_updated", monthly_fee: fee,
+    code: fee.locked ? MONTHLY_FEE_LOCKED_CODE : null,
+    message: fee.locked ? MONTHLY_FEE_LOCKED_MESSAGE : null
+  });
+  if (fee.locked) await lockDriverForMonthlyFee(driver);
+  return {
+    driver_id: Number(driver.id), username: driver.username,
+    driver_name: driver.name, fleet: driverFleetId,
+    fleet_brand: fleetBrand(driverFleetId),
+    is_active: Boolean(driver.is_active),
+    action, extended: outcome.extended, monthly_fee: fee
+  };
+}
+
+function monthlyFeeActionError(res, error) {
+  if (error.code === "INVALID_MONTHLY_FEE_ACTION" ||
+      error.code === "INVALID_MONTHLY_FEE_DUE_DATE") {
+    return res.status(400).json({ error: error.message, code: error.code });
+  }
+  return res.status(500).json({ error: error.message });
+}
+
+// 後台月費總覽：設定＋統計＋已鎖定/即將到期/未設定清單
+// （?fleet=otz|syd|ntr|all 篩選，未給=全部）。
+app.get("/api/admin/monthly-fee", adminAuth, async (req, res) => {
+  try {
+    const fleetFilter = parseFleetFilter(req.query?.fleet);
+    if (!fleetFilter) return invalidFleetResponse(res);
+    const [drivers, fleetMap, state] = await Promise.all([
+      listDrivers(), readDriverFleetMap(), readMonthlyFeeState(true)]);
+    const enriched = drivers.map(driver => ({
+      ...driver, fleet: driverFleet(driver, fleetMap) }));
+    const visible = filterByFleet(enriched, fleetFilter,
+      driver => driver.fleet);
+    const overview = buildMonthlyFeeOverview(
+      visible, state.records, state.config);
+    const withBrand = row => ({ ...row,
+      fleet_brand: fleetBrand(row.fleet || "otz") });
+    res.json({
+      config: overview.config,
+      fleet_filter: fleetFilter,
+      summary: overview.summary,
+      drivers: overview.drivers.map(withBrand),
+      locked_drivers: overview.locked_drivers.map(withBrand),
+      expiring_drivers: overview.expiring_drivers.map(withBrand),
+      unset_drivers: overview.unset_drivers.map(withBrand),
+      server_time: new Date().toISOString()
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 認帳號查月費狀態：輸入司機帳號查暱稱/車隊/月費狀態確認後再改。
+app.get("/api/admin/monthly-fee/lookup", adminAuth, async (req, res) => {
+  try {
+    const username = String(req.query.username || "").trim();
+    if (!username) return res.status(400).json({ error: "請輸入司機帳號" });
+    const driver = await getDriverByUsername(username);
+    if (!driver) {
+      return res.status(404).json({ error: "查無此帳號，請確認帳號是否正確" });
+    }
+    const state = await readMonthlyFeeState(true);
+    const driverFleetId = await resolveDriverFleet(driver);
+    res.json({
+      driver_id: Number(driver.id), username: driver.username,
+      driver_name: driver.name, fleet: driverFleetId,
+      fleet_brand: fleetBrand(driverFleetId),
+      plate: driver.plate || null,
+      is_active: Boolean(driver.is_active),
+      config: state.config,
+      monthly_fee: evaluateMonthlyFee(
+        state.records[String(driver.id)], state.config)
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 認帳號改月費狀態：須帶查詢確認過的 confirm_username 與
+// expected_driver_id，不一致拒絕，防輸錯帳號開通/鎖錯人。
+app.post("/api/admin/monthly-fee/set-by-account", adminAuth,
+  async (req, res) => {
+    try {
+      const username = String(req.body.username || "").trim();
+      const confirmUsername =
+        String(req.body.confirm_username || "").trim();
+      const expectedDriverId = Number(req.body.expected_driver_id) || 0;
+      if (!username || confirmUsername !== username || !expectedDriverId) {
+        return res.status(400).json({
+          error: "請先查帳號確認暱稱/車隊/月費狀態後再變更" });
+      }
+      const driver = await getDriverByUsername(username);
+      if (!driver) {
+        return res.status(404).json({ error: "查無此帳號，請確認帳號是否正確" });
+      }
+      if (Number(driver.id) !== expectedDriverId) {
+        return res.status(409).json({
+          error: "帳號與確認的司機不一致，請重新查詢確認" });
+      }
+      const result = await applyMonthlyFeeAction(
+        driver, String(req.body.action || ""), {
+          paidUntilDate: req.body.paid_until_date,
+          note: req.body.note
+        });
+      res.json(result);
+    } catch (error) {
+      monthlyFeeActionError(res, error);
+    }
+  });
+
+// 後台清單快速開通/鎖定（依司機 id）。
+app.post("/api/admin/drivers/:id/monthly-fee", adminAuth,
+  async (req, res) => {
+    try {
+      const driver = await getDriverById(Number(req.params.id));
+      const result = await applyMonthlyFeeAction(
+        driver, String(req.body.action || ""), {
+          paidUntilDate: req.body.paid_until_date,
+          note: req.body.note
+        });
+      res.json(result);
+    } catch (error) {
+      if (error.message === "DRIVER_NOT_FOUND") {
+        return res.status(404).json({ error: "找不到司機" });
+      }
+      monthlyFeeActionError(res, error);
+    }
+  });
+
+// 月費設定（總開關/週期月數/寬限天數/提醒天數；無金額）。
+app.put("/api/admin/monthly-fee/config", adminAuth, async (req, res) => {
+  try {
+    let saved;
+    await withSettingsWriteLock(async () => {
+      const settings = await loadSettings();
+      const normalized = normalizeMonthlyFeeConfigInput(
+        req.body || {}, settings[MONTHLY_FEE_CONFIG_SETTING]);
+      if (normalized.error) {
+        const error = new Error(normalized.error);
+        error.code = "INVALID_MONTHLY_FEE_CONFIG";
+        throw error;
+      }
+      saved = normalized.value;
+      await updateSetting(MONTHLY_FEE_CONFIG_SETTING, saved);
+      cachedSettings = { ...cachedSettings,
+        [MONTHLY_FEE_CONFIG_SETTING]: saved };
+      monthlyFeeCacheAt = Date.now();
+    });
+    await createAuditLog({
+      actor_type: "admin", action: "monthly_fee.config_update",
+      entity_type: "settings", entity_id: MONTHLY_FEE_CONFIG_SETTING,
+      details: saved
+    }).catch(() => {});
+    res.json({ config: saved });
+  } catch (error) {
+    if (error.code === "INVALID_MONTHLY_FEE_CONFIG") {
+      return res.status(400).json({ error: error.message, code: error.code });
+    }
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 月費到期提醒（監控掃描呼叫）：即將到期/已逾期進後台即時處置，
+// 同司機同類型同到期時間 24 小時只提醒一次；鎖定中仍在線者
+// 強制下線＋釋放派單（到期當下不必等司機下次驗證才停派）。
+const monthlyFeeAlertAt = new Map();
+async function checkMonthlyFeeReminders(drivers) {
+  const state = await readMonthlyFeeState();
+  if (!state.config.enabled) return [];
+  const overview = buildMonthlyFeeOverview(
+    drivers, state.records, state.config);
+  const now = Date.now();
+  const emitted = [];
+  for (const row of overview.drivers) {
+    if (row.locked && row.is_active && row.driver_status !== "offline") {
+      const driver = (drivers || []).find(
+        item => Number(item.id) === row.driver_id);
+      if (driver) await lockDriverForMonthlyFee(driver);
+    }
+    const kind = row.status === "expired" ? "monthly_fee_expired"
+      : row.status === "expiring_soon" || row.status === "grace"
+        ? "monthly_fee_expiring" : null;
+    if (!kind || !row.is_active) continue;
+    const key = `${kind}:${row.driver_id}:${row.paid_until || ""}`;
+    if (now - (monthlyFeeAlertAt.get(key) || 0) < 24 * 60 * 60 * 1000) {
+      continue;
+    }
+    monthlyFeeAlertAt.set(key, now);
+    const message = kind === "monthly_fee_expired"
+      ? `${row.driver_name || "司機"}（${row.username || ""}）月費已逾期` +
+        `（到期 ${row.paid_until}），已鎖定禁止登入，請聯絡續繳開通`
+      : `${row.driver_name || "司機"}（${row.username || ""}）月費` +
+        (row.status === "grace"
+          ? `已到期（${row.paid_until}），寬限期內請盡快續繳`
+          : `將於 ${row.paid_until} 到期（剩 ${row.days_left} 天），請提醒續繳`);
+    emitAdminEvent(kind, {
+      driver_id: row.driver_id, driver_name: row.driver_name,
+      title: kind === "monthly_fee_expired"
+        ? "🚨 司機月費已逾期鎖定" : "⚠️ 司機月費即將到期",
+      message,
+      extra: { status: row.status, paid_until: row.paid_until,
+        days_left: row.days_left }
+    });
+    recordMonitorAction({ type: kind, driver_id: row.driver_id,
+      result: "alerted", message });
+    emitted.push({ type: kind, driver_id: row.driver_id });
+  }
+  return emitted;
+}
 
 // ---- v5.7.6 監控機器人（查錯/自動派單檢查/自動修復）----
 // 每 30 秒掃描：卡單自動重派（單人遞補）、offer 卡住修復、
@@ -6859,7 +7532,18 @@ async function runMonitorScan() {
     });
     lastMonitorResult = result;
     const ordersById = new Map(orders.map(o => [Number(o.id), o]));
-    for (const finding of result.findings) {
+    // 每掃描處置上限（v5.7.7）：findings 可達數百，逐一 await 重派會
+    // 讓單次掃描跑數分鐘並堵住後續掃描；critical/最舊優先，其餘下輪。
+    const actionable = [...result.findings].sort((a, b) =>
+      (a.severity === "critical" ? 0 : 1) - (b.severity === "critical" ? 0 : 1) ||
+      (b.age_ms || 0) - (a.age_ms || 0)).slice(0, 50);
+    if (monitorAlertAt.size > 5000) {
+      const cutoff = Date.now() - MONITOR_THRESHOLDS.alert_throttle_ms;
+      for (const [key, at] of monitorAlertAt) {
+        if (at < cutoff) monitorAlertAt.delete(key);
+      }
+    }
+    for (const finding of actionable) {
       const order = finding.order_id
         ? ordersById.get(finding.order_id) : null;
       try {
@@ -6894,6 +7578,10 @@ async function runMonitorScan() {
           error?.message || error);
       }
     }
+    // 月費到期提醒＋逾期鎖定強制下線（24 小時節流，失敗不擋監控）。
+    await checkMonthlyFeeReminders(drivers).catch(error =>
+      console.error("Monthly fee reminder check failed:",
+        error?.message || error));
     return result;
   } catch (error) {
     console.error("Monitor scan failed:", error?.message || error);
@@ -6921,7 +7609,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.7.6",
+    version: "5.7.7",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -6962,6 +7650,15 @@ app.get("/api/admin/orders/:id/track", adminAuth, async (req, res) => {
     const rows = await listAuditByEntity("order.track", "order", order.id, 1, true);
     const latest = rows[0];
     if (!latest) {
+      return res.status(404).json({
+        error: "此訂單無保存的路線軌跡（未上傳或已超過 3 天刪除）" });
+    }
+    const trackExpiresAt = latest.details?.expires_at || null;
+    const trackSavedAtMs = Date.parse(latest.created_at || "");
+    if ((trackExpiresAt &&
+          Date.parse(latest.details.expires_at) <= Date.now()) ||
+        (!trackExpiresAt && Number.isFinite(trackSavedAtMs) &&
+          Date.now() - trackSavedAtMs > TRACK_RETENTION_MS)) {
       return res.status(404).json({
         error: "此訂單無保存的路線軌跡（未上傳或已超過 3 天刪除）" });
     }
@@ -7228,6 +7925,10 @@ async function filterNearbyPickupOrders(driver, orders, { bypassCache = false } 
   if (pickupEtaCache.size > 2000) {
     for (const [key, item] of pickupEtaCache) {
       if (Date.now() - item.createdAt > ETA_CACHE_MS) pickupEtaCache.delete(key);
+    }
+    // 硬上限（v5.7.7）：全為新鮮項目時舊版不清，爆發期無界成長。
+    while (pickupEtaCache.size > 5000) {
+      pickupEtaCache.delete(pickupEtaCache.keys().next().value);
     }
   }
   return results.filter(Boolean);
@@ -8721,6 +9422,15 @@ async function driverJwtAuth(req, res, next) {
     if (!driver?.is_active) {
       return res.status(401).json({ error: "司機帳號已停用，請聯絡管理員" });
     }
+    // 月費鎖定：已登入者下次驗證即踢出（403 MONTHLY_FEE_UNPAID，
+    // App 顯示月費未開通聯絡車隊並清除登入狀態）。
+    if (typeof monthlyFeeForDriver === "function") {
+      const monthlyFee = await monthlyFeeForDriver(driver.id);
+      if (monthlyFee.locked) {
+        return monthlyFeeLockedResponse(res, monthlyFee);
+      }
+      req.monthlyFee = monthlyFee;
+    }
     req.driverRecord = driver;
     next();
   } catch {
@@ -8764,5 +9474,5 @@ runOrderCleanup();
 setInterval(runOrderCleanup, 24 * 60 * 60 * 1000).unref?.();
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.7.6 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.7.7 listening on ${port}`);
 });

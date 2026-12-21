@@ -22,7 +22,9 @@ export function parseOrderSurcharge(rideDetails) {
   const match = String(rideDetails || "").match(/車型需求：[^\n]*（加價\s*(\d+)\s*元）/u);
   if (!match) return 0;
   const amount = Number(match[1]);
-  return Number.isFinite(amount) && amount >= 0 && amount <= 100000 ? amount : 0;
+  // 合法加價上限遠低於此（七人座350/休旅+五人200，設定自訂亦然）；
+  // ride_details 被寫入天價時不採用，防跳錶結算暴增。
+  return Number.isFinite(amount) && amount >= 0 && amount <= 10000 ? amount : 0;
 }
 
 // 跳錶金額：基本車資 = 起跳 + 里程 + 時間，四捨五入到十元（與報價一致），

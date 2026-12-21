@@ -218,7 +218,11 @@ export function fleetSurchargeAmounts(fareSettings = {}) {
 // 同一個人加三個車隊互不干擾（黑名單/人工接手各自獨立）。
 export function fleetCustomerLineId(fleet, lineUserId) {
   const id = normalizeFleet(fleet);
-  const userId = String(lineUserId || "").trim();
+  // 先剝除既有車隊前綴（可重複），避免 syd:syd:Uxxx 或跨車隊前綴殘留。
+  let userId = String(lineUserId || "").trim();
+  while (/^(?:otz|ntr|syd)[:：]/iu.test(userId)) {
+    userId = userId.replace(/^(?:otz|ntr|syd)[:：]/iu, "").trim();
+  }
   if (!userId) return null;
   return id === "otz" ? userId : `${id}:${userId}`;
 }
@@ -414,7 +418,8 @@ export const FLEET_REBATE_MAX_MULTIPLIER = 1000;
 export const FLEET_REBATE_MAX_FIXED_ADD = 100000;
 
 function validRebateValue(value, max) {
-  if (value === undefined || value === null || value === "") return undefined;
+  if (value === undefined || value === null || value === "" ||
+      typeof value === "boolean") return undefined;
   const number = Number(value);
   return Number.isInteger(number) && number >= 0 && number <= max
     ? number : undefined;

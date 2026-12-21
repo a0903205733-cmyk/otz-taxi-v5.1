@@ -10,9 +10,13 @@ export function calculateFare(distanceKm, durationMin, toll = 0, settings = {}) 
   const nightSurcharge = num(settings.night_surcharge ?? process.env.NIGHT_SURCHARGE, 0);
   const minFare = num(settings.min_fare ?? process.env.MIN_FARE, 100);
 
-  const safeDistance = Number.isFinite(Number(distanceKm)) ? Math.max(0, Number(distanceKm)) : 0;
-  const safeDuration = Number.isFinite(Number(durationMin)) ? Math.max(0, Number(durationMin)) : 0;
-  const safeToll = Number.isFinite(Number(toll)) ? Math.max(0, Number(toll)) : 0;
+  // 上限防髒資料天價報價（台灣本島單趟 <500km、<24h，與跳錶一致）。
+  const safeDistance = Number.isFinite(Number(distanceKm))
+    ? Math.min(Math.max(0, Number(distanceKm)), 500) : 0;
+  const safeDuration = Number.isFinite(Number(durationMin))
+    ? Math.min(Math.max(0, Number(durationMin)), 1440) : 0;
+  const safeToll = Number.isFinite(Number(toll))
+    ? Math.min(Math.max(0, Number(toll)), 10000) : 0;
   const mileageFare = Math.round(safeDistance * perKm);
   const timeFare = Math.round(safeDuration * perMinute);
   const roundedFare = Math.round(

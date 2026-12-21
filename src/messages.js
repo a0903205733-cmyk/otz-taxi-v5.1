@@ -6,7 +6,9 @@ export const orderNo = (idOrOrder, fleet) => {
   const isOrder = idOrOrder && typeof idOrOrder === "object";
   const id = isOrder ? idOrOrder.id : idOrOrder;
   const code = fleetCode(fleet || (isOrder ? orderFleet(idOrOrder) : undefined));
-  return `${code}-${String(id).padStart(6, "0")}`;
+  const numericId = Number(id);
+  const safeId = Number.isInteger(numericId) && numericId > 0 ? numericId : 0;
+  return `${code}-${String(safeId).padStart(6, "0")}`;
 };
 
 export function pickupOnlyFlex(order) {
@@ -93,8 +95,8 @@ export function quoteFlex(order, settings = null) {
           row("下車", order.destination),
           row("時間", order.ride_time || "尚未提供"),
           row("人數", order.passengers ? `${order.passengers} 位` : "尚未提供"),
-          row("距離", `${Number(order.distance_km).toFixed(1)} 公里`),
-          row("車程", `約 ${Math.ceil(Number(order.duration_min))} 分鐘`),
+          row("距離", `${(Number.isFinite(Number(order.distance_km)) ? Number(order.distance_km) : 0).toFixed(1)} 公里`),
+          row("車程", `約 ${Math.ceil(Number.isFinite(Number(order.duration_min)) ? Number(order.duration_min) : 0)} 分鐘`),
           { type: "separator" },
           row("起跳", `${order.base_fare ?? fareCfg.base_fare} 元`),
           row("低消", `${fareCfg.min_fare} 元`),

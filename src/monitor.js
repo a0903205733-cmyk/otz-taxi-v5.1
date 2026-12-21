@@ -3,6 +3,7 @@
 // offer 卡住/錢包異常判定）、版本比較（app 更新提示）。
 // 實際處置（重派、擴大群組、警示推播）由 server.js 執行，
 // 本模組只回傳 findings，server 依 action 欄位行動並記錄。
+import { dispatchMissCount, shouldAlertDispatchMissStreak } from "./v570.js";
 
 export const MONITOR_THRESHOLDS = {
   scan_interval_ms: 30 * 1000, // 監控掃描間隔
@@ -52,6 +53,11 @@ export function evaluateMonitor({
       findings.push({ type: "awaiting_customer_stuck", severity: "warn",
         order_id: Number(order.id), action: "alert", age_ms: age,
         message: `待客人確認超過 ${Math.round(age / 60000)} 分鐘` });
+      if (offer) {
+        findings.push({ type: "stale_offer", severity: "info",
+          order_id: Number(order.id), action: "repair_offer", age_ms: age,
+          message: `訂單已 ${order.status} 但派單狀態殘留，自動清理` });
+      }
       continue;
     }
     if (order.status !== "pending") {
@@ -61,6 +67,14 @@ export function evaluateMonitor({
           message: `訂單已 ${order.status} 但派單狀態殘留，自動清理` });
       }
       continue;
+    }
+
+    // 連續 5 位司機沒接未示警（即時示警的備援；已示警不重複）
+    if (shouldAlertDispatchMissStreak(offer) &&
+        !isFutureReservationAt(order, now)) {
+      findings.push({ type: "dispatch_miss_streak", severity: "critical",
+        order_id: Number(order.id), action: "alert", age_ms: age,
+        message: `連續 ${dispatchMissCount(offer)} 位司機未接單，請後台關注並擴大派單` });
     }
 
     // 預約單到期檢查（未來預約單只看到期時間，不進即時卡單判定）
@@ -108,9 +122,8 @@ export function evaluateMonitor({
     } else if (age !== null && age > thresholds.stuck_pending_ms) {
       const exhausted = offer?.status === "exhausted";
       const offerUpdated = parseMs(offer?.updated_at);
-      if (!exhausted ||
-          (offerUpdated !== null &&
-            now - offerUpdated > thresholds.exhausted_retry_ms)) {
+      if (!exhausted || offerUpdated === null ||
+          now - offerUpdated > thresholds.exhausted_retry_ms) {
         findings.push({ type: exhausted ? "exhausted_retry" : "stuck_pending",
           severity: age > thresholds.stuck_alert_ms ? "critical" : "warn",
           order_id: Number(order.id), action: "redispatch", age_ms: age,
@@ -170,8 +183,9 @@ export function evaluateMonitor({
 
 // 健康檢查彙總：checks 為 { key: {ok, detail} }，回傳 overall 與異常清單。
 export function summarizeHealth(checks = {}) {
-  const entries = Object.entries(checks);
+  const entries = Object.entries(checks || {});
   const failed = entries.filter(([, v]) => !v?.ok).map(([k]) => k);
+  if (!entries.length) failed.push("no_checks");
   return {
     status: failed.length ? "degraded" : "ok",
     failed,
@@ -213,7 +227,7 @@ export function buildVersionInfo({
       latest_version_code: Number(latestAppVersionCode) || null,
       min_supported_version_code: Number(minAppVersionCode) || null
     },
-    update_available: Boolean(updateAvailable),
+    update_available: Boolean(updateAvailable || forceUpdate),
     force_update: Boolean(forceUpdate)
   };
 }

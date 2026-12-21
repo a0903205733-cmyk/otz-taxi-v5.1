@@ -43,6 +43,17 @@ export async function listOrders() {
   return data;
 }
 
+// 最舊 pending 優先（v5.7.7）：派單掃描用。listOrders 只回最新 500 筆，
+// pending 爆量時舊單不在清單內、逾時永遠不遞補；本查詢直接撈最舊者。
+export async function listPendingOrders(limit = 500) {
+  const { data, error } = await db.from("orders").select("*")
+    .eq("status", "pending")
+    .order("created_at", { ascending: true })
+    .limit(Math.min(Math.max(Number(limit) || 500, 1), 1000));
+  if (error) throw error;
+  return data;
+}
+
 export async function getOrder(id) {
   const { data, error } = await db.from("orders").select("*").eq("id", id).maybeSingle();
   if (error) throw error;
@@ -105,10 +116,24 @@ export async function claimOrder(orderId, driverId, finalFare = null) {
   return claimed;
 }
 
+// PostgREST/Supabase 單次回傳有列數上限（預設 1000，可由專案設定調整）：
+// 司機數超過上限時 select("*") 會靜默截斷，派單池只剩前 1000 人。
+// 一律分頁 range 讀完（v5.7.7 大型壓測修正）。
+const PAGE_SIZE = 1000;
+async function listAllRows(table, orderColumn, ascending = true) {
+  const rows = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await db.from(table).select("*")
+      .order(orderColumn, { ascending })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < PAGE_SIZE) return rows;
+  }
+}
+
 export async function listDrivers() {
-  const { data, error } = await db.from("drivers").select("*").order("name");
-  if (error) throw error;
-  return data;
+  return listAllRows("drivers", "name");
 }
 
 // v5.7.2 司機歸屬車隊：權威儲存為 settings.driver_fleets_v572
@@ -289,6 +314,18 @@ export async function listSettings() {
   return Object.fromEntries(data.map(item => [item.key, item.value]));
 }
 
+// 只讀指定 settings key（v5.7.7）：錢包/派單/未接狀態各為 MB 級 JSON
+// blob，讀-改-寫時若 loadSettings 全表讀取，每次鎖內操作都要下載+解析
+// 全部 blob（10000 司機/100000 單規模下約 38MB），是派單吞吐主瓶頸。
+export async function getSettingsByKeys(keys) {
+  const wanted = [...new Set((keys || []).filter(Boolean))];
+  if (!wanted.length) return {};
+  const { data, error } = await db.from("settings")
+    .select("key,value").in("key", wanted);
+  if (error) throw error;
+  return Object.fromEntries((data || []).map(item => [item.key, item.value]));
+}
+
 export async function updateSetting(key, value) {
   const { data, error } = await db
     .from("settings")
@@ -300,9 +337,7 @@ export async function updateSetting(key, value) {
 }
 
 export async function listCustomers() {
-  const { data, error } = await db.from("customers").select("*").order("updated_at", { ascending: false });
-  if (error) throw error;
-  return data;
+  return listAllRows("customers", "updated_at", false);
 }
 
 export async function getCustomerByLineId(lineUserId) {
