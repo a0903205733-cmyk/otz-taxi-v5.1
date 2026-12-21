@@ -574,8 +574,8 @@ assert.ok(warnings.some(msg => msg.includes("CAPTURE_USER_IDS")));
 test("A1 root legacy server.js removed; version 5.6.6", () => {
 assert.equal(existsSync(new URL("../server.js", import.meta.url)), false);
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-assert.equal(pkg.version, "5.7.0");
-assert.match(serverSource, /V5\.7\.0/u);
+assert.equal(pkg.version, "5.7.1");
+assert.match(serverSource, /V5\.7\.1/u);
 });
 
 test("A2 stripPasswordHash recurses arrays and SSE payloads", () => {

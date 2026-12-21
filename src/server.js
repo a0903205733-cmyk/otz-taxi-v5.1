@@ -1357,11 +1357,11 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.0 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.1 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.7.0",
+    version: "5.7.1",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -8108,5 +8108,5 @@ runOrderCleanup();
 setInterval(runOrderCleanup, 24 * 60 * 60 * 1000).unref?.();
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.7.0 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.7.1 listening on ${port}`);
 });

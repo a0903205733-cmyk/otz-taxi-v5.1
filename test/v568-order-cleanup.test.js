@@ -10,7 +10,7 @@ const dbSource = readFileSync(new URL("../src/db.js", import.meta.url), "utf8");
 const adminHtml = readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("version 5.7.0", () => assert.equal(pkg.version, "5.7.0"));
+test("version 5.7.1", () => assert.equal(pkg.version, "5.7.1"));
 
 function fakeDb(tables) {
   return { from(table) {
@@ -87,6 +87,6 @@ test("伺服器啟動＋每日定時清理，寫 audit log", () => {
 test("後台標籤中文化＋標題版號", () => {
   assert.match(adminHtml, /awaiting_customer:"待客人確認"/u);
   assert.match(adminHtml, /unpaid:"未付款"/u);
-  assert.match(adminHtml, /OTZ 車隊管理後台 V5\.7\.0/u);
+  assert.match(adminHtml, /OTZ 車隊管理後台 V5\.7\.1/u);
   assert.doesNotMatch(adminHtml, /V5\.3\.6/u);
 });

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.7.0</title>
+<title>OTZ 車隊管理後台 V5.7.1</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -39,6 +39,9 @@ details.panel>summary::-webkit-details-marker{display:none}
 details.panel>summary::after{content:"▸";float:right;color:var(--muted)}
 details.panel[open]>summary::after{content:"▾"}
 details.panel>.details-body{padding:0 16px 16px}
+details.panel>summary .badge{margin-left:6px}
+details.panel:not([open])>summary{padding-bottom:16px}
+.summary-wrap{margin-bottom:14px}.summary-wrap .summary{margin:0 0 2px}
 .event-list{display:grid;gap:8px}.event{background:var(--panel2);border-left:5px solid var(--blue);border-radius:10px;padding:10px 12px}
 .event.urge,.event.low_balance,.event.arrived_notify_failed{border-left-color:var(--red)}
 .event.chat_message{border-left-color:var(--amber)}.event.order_completed{border-left-color:var(--green)}
@@ -51,27 +54,25 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.7.0</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.7.1</span><span id="msg"></span></header>
 <main>
-<section class="panel toolbar">
+<details class="panel" id="loginPanel"><summary>管理登入</summary><div class="details-body"><div class="toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
   <button onclick="login()">登入／更新</button>
-</section>
+</div></div></details>
 
-<nav class="summary" aria-label="重要數字摘要">
+<details class="panel summary-wrap" id="summaryPanel" open><summary>重要數字</summary><div class="details-body"><nav class="summary" aria-label="重要數字摘要">
   <a class="stat" id="statPendingCard" href="#ordersPanel"><b id="statPending">–</b><span>待處理／尋車中</span></a>
   <a class="stat" href="#ordersPanel"><b id="statActive">–</b><span>進行中訂單</span></a>
   <a class="stat" id="statHumanCard" href="#customersPanel"><b id="statHuman">–</b><span>真人待處理</span></a>
   <a class="stat" href="#driversPanel"><b id="statDrivers">–</b><span>啟用司機</span></a>
-</nav>
+</nav></div></details>
 
-<section class="panel" id="eventsPanel">
-  <h2>即時事件（司機聊天／催客／低餘額／抵達完成） <span class="badge alert" id="eventCount">0</span></h2>
+<details class="panel" id="eventsPanel" open><summary>即時處置（司機聊天／催客／低餘額／抵達完成） <span class="badge alert" id="eventCount">0</span></summary><div class="details-body">
   <div id="adminEvents" class="event-list"><div class="meta">尚無事件</div></div>
-</section>
+</div></details>
 
-<section class="panel" id="chatPanel" hidden>
-  <h2 id="chatTitle">訂單聊天</h2>
+<details class="panel" id="chatPanel" hidden open><summary id="chatTitle">訂單聊天</summary><div class="details-body">
   <div id="chatMessages" class="chat-box"></div>
   <div class="form">
     <textarea id="chatText" rows="2" placeholder="回覆司機…"></textarea>
@@ -79,32 +80,29 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
     <button onclick="sendChat()">送出</button>
     <button class="gray" onclick="closeChat()">關閉</button>
   </div>
-</section>
+</div></details>
 
-<section class="panel" id="trackPanel" hidden>
-  <h2 id="trackTitle">路線圖</h2>
+<details class="panel" id="trackPanel" hidden open><summary id="trackTitle">路線圖</summary><div class="details-body">
   <div id="trackMeta" class="meta"></div>
   <canvas id="trackCanvas" width="900" height="480" style="width:100%;background:#141519;border:1px solid var(--line);border-radius:12px"></canvas>
   <div class="actions"><button class="gray" onclick="trackPanel.hidden=true">關閉路線圖</button></div>
-</section>
+</div></details>
 
-<section class="panel" id="ordersPanel">
-  <h2>訂單（待處理／尋車中優先） <span class="badge alert" id="activeOrderCount">0</span></h2>
+<details class="panel" id="ordersPanel" open><summary>訂單（待處理／尋車中優先） <span class="badge alert" id="activeOrderCount">0</span></summary><div class="details-body">
   <div class="actions" style="margin-bottom:12px"><button class="red" onclick="deletePendingOrders()">刪除全部未處理訂單</button></div>
   <div id="activeOrders" class="orders"></div>
-</section>
+</div></details>
 
-<section class="panel" id="customersPanel"><h2>客人訊息／真人待處理 <span class="badge alert" id="humanCount">0</span></h2>
+<details class="panel" id="customersPanel" open><summary>客人訊息／真人待處理 <span class="badge alert" id="humanCount">0</span></summary><div class="details-body">
 <div class="meta" style="margin-bottom:10px">客戶管理：真人專屬／機器人暫停的客人排最前</div>
 <div class="form" style="margin-bottom:12px"><input id="customerSearch" placeholder="搜尋顯示名稱／最近訊息關鍵字" oninput="renderCustomers()" style="flex:1"><span id="customerCount" class="meta"></span></div>
-<div id="customers" class="customer-list"></div></section>
+<div id="customers" class="customer-list"></div></div></details>
 
-<section class="panel" id="driversPanel">
-  <h2>司機狀態</h2>
+<details class="panel" id="driversPanel" open><summary>司機狀態</summary><div class="details-body">
   <label class="meta"><input id="showInactiveDrivers" type="checkbox" onchange="renderDrivers()"> 顯示已停用／封存司機</label>
   <div class="actions"><button class="red" onclick="deleteAllDrivers()">刪除全部司機帳號</button></div>
   <div id="drivers" class="driver-list"></div>
-</section>
+</div></details>
 
 <details class="panel" id="completedPanel"><summary>已完成訂單 <span class="badge" id="completedOrderCount">0</span></summary><div class="details-body">
 <div id="completedOrders" class="orders"></div>
@@ -161,7 +159,25 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 let token=localStorage.getItem("otzAdmin")||"";
 let driverData=[],orderData=[],vehicleData=[],customerData=[],auditData=[],settingsData={};
 let previousPending=new Set(),eventSource=null,adminEventData=[],chatOrderId=null;
+
 adminToken.value=token;
+// 全部區塊可收起：記住展開/收起狀態（localStorage），預設重要區塊展開、次要收起
+(function initCollapsiblePanels(){
+  const KEY="otzAdminPanelsV1";
+  let saved={};
+  try{saved=JSON.parse(localStorage.getItem(KEY)||"{}")||{}}catch(e){saved={}}
+  if(!("loginPanel" in saved)) document.getElementById("loginPanel").open=!token;
+  document.querySelectorAll("details.panel[id]").forEach(panel=>{
+    if(panel.id in saved && panel.id!=="chatPanel" && panel.id!=="trackPanel") panel.open=!!saved[panel.id];
+    panel.addEventListener("toggle",()=>{
+      try{const cur=JSON.parse(localStorage.getItem(KEY)||"{}")||{};cur[panel.id]=panel.open;localStorage.setItem(KEY,JSON.stringify(cur))}catch(e){}
+    });
+  });
+  // 摘要卡點擊時自動展開目標區塊
+  document.querySelectorAll(".summary a[href^='#']").forEach(a=>a.addEventListener("click",()=>{
+    const t=document.querySelector(a.getAttribute("href")); if(t&&t.tagName==="DETAILS") t.open=true;
+  }));
+})();
 
 async function api(url,opt={}){
   opt.headers={...(opt.headers||{}),"x-admin-token":token};
@@ -442,7 +458,7 @@ async function showWallet(driverId){
   }catch(e){alert(e.message)}
 }
 async function openChat(orderId){
-  chatOrderId=orderId;chatPanel.hidden=false;
+  chatOrderId=orderId;chatPanel.hidden=false;chatPanel.open=true;
   try{const r=await api(`/api/admin/orders/${orderId}/chat`);
   chatTitle.textContent=`訂單聊天 ${r.order_no}｜${r.driver_name||"未指派司機"}`;
   chatMessages.innerHTML=r.messages.length?r.messages.map(m=>`<div class="chat-msg ${m.sender==="admin"?"admin":""}"><b>${m.sender==="admin"?"後台":"司機"}</b>｜${esc(new Date(m.created_at).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"}))}<br>${esc(m.text||"")}${m.image?`<img alt="聊天照片" src="data:${esc(m.image.mime)};base64,${m.image.data_base64}">`:""}</div>`).join(""):"<div class='meta'>尚無訊息</div>";
@@ -464,7 +480,7 @@ async function sendChat(){
 }
 async function viewTrack(orderId){
   try{const r=await api(`/api/admin/orders/${orderId}/track`);
-  trackPanel.hidden=false;
+  trackPanel.hidden=false;trackPanel.open=true;
   trackTitle.textContent=`路線圖 ${r.order_no}`;
   trackMeta.innerHTML=`${esc(r.pickup)} → ${esc(r.destination)}｜車資 ${Number(r.final_fare)||0} 元｜軌跡 ${r.points.length} 點${r.meter?`｜跳錶 ${r.meter.distance_km} 公里 / ${r.meter.duration_min} 分鐘`:""}｜保存至 ${esc(r.expires_at?new Date(r.expires_at).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"}):"")}`;
   drawTrack(r.points);

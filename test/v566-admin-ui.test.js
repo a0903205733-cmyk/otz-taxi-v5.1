@@ -28,12 +28,12 @@ test("v5.6.6 後台版面順序：摘要→訂單→客人/真人→司機→低
   assert.ok(at('id="ordersPanel"') < at('id="auditPanel"'));
 });
 
-test("v5.6.6 低頻區塊收合（details），重要區塊不收合", () => {
-  for (const id of ["completedPanel", "vehiclesPanel", "addDriverPanel", "settingsPanel", "auditPanel"]) {
-    assert.match(adminHtml, new RegExp(`<details class="panel" id="${id}">`), `${id} 應為收合區塊`);
+test("v5.7.1 全部區塊可收合（details），重要區塊預設展開、次要預設收起", () => {
+  for (const id of ["completedPanel", "vehiclesPanel", "addDriverPanel", "settingsPanel", "auditPanel", "loginPanel"]) {
+    assert.match(adminHtml, new RegExp(`<details class="panel[^"]*" id="${id}">`), `${id} 應為預設收起區塊`);
   }
-  for (const id of ["ordersPanel", "customersPanel", "driversPanel"]) {
-    assert.match(adminHtml, new RegExp(`<section class="panel" id="${id}">`), `${id} 應直接展開`);
+  for (const id of ["summaryPanel", "eventsPanel", "ordersPanel", "customersPanel", "driversPanel"]) {
+    assert.match(adminHtml, new RegExp(`<details class="panel[^"]*" id="${id}" open>`), `${id} 應預設展開且可收起`);
   }
 });
 
