@@ -25,7 +25,7 @@ function loadFunctions(context, names) {
   return context;
 }
 
-test("version 5.6.6", () => assert.equal(pkg.version, "5.7.9"));
+test("version 5.6.6", () => assert.equal(pkg.version, "5.8.0"));
 
 test("short ack alone: bot stays quiet; ride words are not ack", () => {
   for (const text of ["好", "好的", "謝謝", "謝謝喔".slice(0, 2), "嗯", "OK", "ok", "收到", "好。", "感謝", "沒問題"]) {
@@ -74,7 +74,7 @@ test("muted classification: ack and bare time held for human, explicit reservati
   assert.equal(context.classifyMutedText(event, "12/21 12:00"), "human");
   assert.equal(context.classifyMutedText(event, "想預約明天早上4:30"), "ride");
   assert.equal(context.classifyMutedText(event, "東港到左營高鐵多少錢"), "ride");
-  // 短確認詞靜默不插話（v5.7.9 完全靜音，無未回應提醒）
+  // 短確認詞靜默不插話（v5.8.0 完全靜音，無未回應提醒）
   assert.doesNotMatch(serverSource, /已通知真人客服，請稍等喔/u);
 });
 

@@ -140,7 +140,7 @@ const pendingRide = () => ({
   createdAt: Date.now() - 60_000
 });
 
-// v5.7.9：真人接手期間完全靜音，取代 v5.4.12 主題式靜音放行。
+// v5.8.0：真人接手期間完全靜音，取代 v5.4.12 主題式靜音放行。
 test("muted: ride form, maps link, quote, vehicle, reservation all silent", async () => {
   const { texts, calls, muted } = baseContext();
   await muted("上車 葉巡府\n下車 東港鎮魚鮮生");

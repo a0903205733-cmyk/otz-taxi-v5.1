@@ -1827,7 +1827,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.9 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.8.0 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1888,7 +1888,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.7.9",
+    version: "5.8.0",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1913,7 +1913,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.7.9",
+      backendVersion: "5.8.0",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -4296,7 +4296,7 @@ function cleanupPendingRideFormReplies() {
 function scheduleDispatchSearchNotice(order) {
   if (!order?.id || !order.customer_line_id) return;
   // D7：Intake 單不排尋車提示（客人不在此對話，提示由代叫群組人工跟進）。
-  if (order.ride_details === "百回+30") return;
+  if (/^百回\+30(?:\r?\n|$)/u.test(String(order.ride_details || ""))) return;
   // D7：預約單排到上車前 30 分鐘內才啟動尋車提示（提早建單不催問，
   // 也不像舊版直接不排）；進入窗口後仍等 10 分鐘無接單才提示。
   const scheduledMs = Date.parse(order.scheduled_at || "");
@@ -7743,7 +7743,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.7.9",
+    version: "5.8.0",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -8586,7 +8586,7 @@ function formatDispatchOrderText(order, options = {}) {
 
 function formatDispatchGroupOrderText(order, groupId, defaultText, options = {}) {
   if (groupId !== "C72bb1066c19a12f1655218370fb7f30a") return defaultText;
-  const number = order.ride_details === "百回+30" ? `01-${String(order.id).padStart(5, "0")}` : orderNo(order);
+  const number = /^百回\+30(?:\r?\n|$)/u.test(String(order.ride_details || "")) ? `01-${String(order.id).padStart(5, "0")}` : orderNo(order);
   const field = value => typeof sanitizeDispatchField === "function"
     ? sanitizeDispatchField(value) : String(value ?? "");
   // D2：專用群組格式加預約時間行與人數行（司機接單判斷所需）。

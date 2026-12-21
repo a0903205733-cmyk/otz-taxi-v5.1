@@ -15,8 +15,8 @@ const driver = (id, extra = {}) => ({ id, is_active: true,
   status: "available", ...extra });
 
 test("v5.7.6 版號與監控端點", () => {
-  assert.equal(pkg.version, "5.7.9");
-  assert.match(server, /version: "5\.7\.9"/);
+  assert.equal(pkg.version, "5.8.0");
+  assert.match(server, /version: "5\.8\.0"/);
   assert.match(server, /\/api\/admin\/monitor"/);
   assert.match(server, /\/api\/admin\/monitor\/run/);
   assert.match(server, /\/api\/version/);

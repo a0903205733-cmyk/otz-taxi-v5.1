@@ -1,4 +1,4 @@
-import { parseRideRequest } from "./parser.js";
+import { parseRideRequest, stripAddressPostalCode } from "./parser.js";
 import { getFleetChannelConfig } from "./fleets.js";
 
 const DEFAULT_GROUPS = [
@@ -17,13 +17,20 @@ export function sanitizeDispatchField(value) {
     .trim();
 }
 
+export function isIntakeOrder(order) {
+  return /^百回\+30(?:\r?\n|$)/u.test(String(order?.ride_details || ""));
+}
+
 export function formatIntakeDispatch(order) {
-  if (order.ride_details !== "百回+30") return null;
+  if (!isIntakeOrder(order)) return null;
+  const notes = String(order.ride_details).split(/\r?\n/u).slice(1)
+    .map(line => sanitizeDispatchField(line)).filter(Boolean);
   return [
     `訂單：01-${String(order.id).padStart(5, "0")}`,
     "60/20/2",
     `上車地點：${sanitizeDispatchField(order.pickup)}`,
     order.destination && order.destination !== "尚未提供" ? `下車地點：${sanitizeDispatchField(order.destination)}` : "",
+    ...notes,
     "百回+30"
   ].filter(Boolean).join("\n");
 }
@@ -78,10 +85,75 @@ export function parseIntakeMention(event, mainBotId) {
       invalid: command !== "取消" || orderIds.length > 1 };
   }
   if (isIntakeFollowUp(text)) return null;
-  const parsed = parseRideRequest(text.trim());
+  const intake = parseIntakeOrderText(text.trim());
+  const parsed = intake || parseRideRequest(text.trim());
   if (!parsed.pickup || isIntakeFollowUp(parsed.pickup) ||
       (parsed.destination && isIntakeFollowUp(parsed.destination))) return null;
-  return { ...parsed, rideDetails: "百回+30" };
+  const notes = intake?.notes?.length ? `\n備註：${intake.notes.join("、")}` : "";
+  return { ...parsed, rideDetails: `百回+30${notes}` };
+}
+
+const PAYMENT_PATTERN = "(?:街口(?:支付)?|LINE\\s*Pay|現金|轉帳|刷卡)";
+
+// 群組代叫格式（v5.8.0）：首行常是「+30 街口<代碼>」加價/付款/代碼，
+// 不是地址；上車取地址行、下車取「下車：」標籤行。加價/付款/代碼進備註。
+export function parseIntakeOrderText(text) {
+  const notes = [];
+  let rest = String(text || "").trim();
+  // 同一行前綴：「+30 街口<代碼> <地址>…」
+  const inlineHeader = rest.match(new RegExp(
+    `^\\+\\s*(\\d{1,4})\\s*(${PAYMENT_PATTERN})?\\s*(\\d{5,})?\\s+(?=\\S)`, "iu"));
+  if (inlineHeader && /\n|下車/u.test(rest)) {
+    notes.push(`加價+${inlineHeader[1]}`);
+    if (inlineHeader[2]) notes.push(`付款${inlineHeader[2].replace(/\s+/gu, " ")}`);
+    if (inlineHeader[3]) notes.push(`代碼${inlineHeader[3]}`);
+    rest = rest.slice(inlineHeader[0].length).trim();
+  }
+  const lines = rest.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  const addressLines = [];
+  let pickup = "";
+  let destination = "";
+  for (const line of lines) {
+    const header = line.match(new RegExp(
+      `^\\+\\s*(\\d{1,4})\\s*(${PAYMENT_PATTERN})?\\s*(\\d{5,})?$`, "iu"));
+    if (header) {
+      notes.push(`加價+${header[1]}`);
+      if (header[2]) notes.push(`付款${header[2].replace(/\s+/gu, " ")}`);
+      if (header[3]) notes.push(`代碼${header[3]}`);
+      continue;
+    }
+    const paymentOnly = line.match(new RegExp(`^(${PAYMENT_PATTERN})\\s*(\\d{5,})?$`, "iu"));
+    if (paymentOnly && lines.length > 1) {
+      notes.push(`付款${paymentOnly[1].replace(/\s+/gu, " ")}`);
+      if (paymentOnly[2]) notes.push(`代碼${paymentOnly[2]}`);
+      continue;
+    }
+    const dest = line.match(/^(?:下車(?:地點|點)?|目的地)\s*[：:]\s*(.+)$/u);
+    if (dest) { destination = dest[1].trim(); continue; }
+    const pick = line.match(/^(?:上車(?:地點|點)?)\s*[：:]\s*(.+)$/u);
+    if (pick) { pickup = pick[1].trim(); continue; }
+    addressLines.push(line);
+  }
+  if (!notes.length && !destination && !pickup) return null;
+  if (!pickup && addressLines.length) {
+    // 無下車標籤但有兩行地址：第一行上車、第二行下車。
+    if (!destination && addressLines.length >= 2) {
+      pickup = addressLines[0];
+      destination = addressLines.slice(1).join(" ");
+    } else {
+      pickup = addressLines.join(" ");
+    }
+  } else if (!destination && addressLines.length) {
+    destination = addressLines.join(" ");
+  }
+  // 地址同行含「下車：」：拆開。
+  if (pickup && !destination) {
+    const split = pickup.match(/^(.+?)\s*(?:下車(?:地點|點)?|目的地)\s*[：:]\s*(.+)$/u);
+    if (split) { pickup = split[1].trim(); destination = split[2].trim(); }
+  }
+  if (!pickup) return null;
+  const base = parseRideRequest(`${pickup} ${destination}`);
+  return { pickup: stripAddressPostalCode(pickup), destination: stripAddressPostalCode(destination), passengers: base.passengers, rideTime: base.rideTime, notes };
 }
 
 function isIntakeFollowUp(value) {
