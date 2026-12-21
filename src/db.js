@@ -111,16 +111,43 @@ export async function listDrivers() {
   return data;
 }
 
+// v5.7.2 司機歸屬車隊：權威儲存為 settings.driver_fleets_v572
+// （免 migration）；drivers.fleet 欄位為選用鏡像
+// （database/upgrade_v5_7_2.sql）。欄位未建時比照 orders.fleet
+// 退回相容寫法：剝除 fleet 重試並在回傳物件補上 fleet，
+// 不讓註冊/新增司機/改車隊因欄位未建而失敗；只在「fleet 欄位
+// 不存在」類錯誤重試，避免其他錯誤重送造成重複建立。
+function isMissingFleetColumnError(error) {
+  return /(?:column|schema cache)[^\n]*fleet|fleet[^\n]*(?:column|does not exist)/iu
+    .test(error?.message || "");
+}
+
 export async function createDriver(values) {
   const { data, error } = await db.from("drivers").insert(values).select("*").single();
-  if (error) throw error;
-  return data;
+  if (!error) return data;
+  if (values?.fleet && isMissingFleetColumnError(error)) {
+    const { fleet, ...rest } = values;
+    const retry = await db.from("drivers").insert(rest).select("*").single();
+    if (retry.error) throw retry.error;
+    return { ...retry.data, fleet };
+  }
+  throw error;
 }
 
 export async function updateDriver(id, values) {
   const { data, error } = await db.from("drivers").update(values).eq("id", id).select("*").single();
-  if (error) throw error;
-  return data;
+  if (!error) return data;
+  if (values?.fleet && isMissingFleetColumnError(error)) {
+    const { fleet, ...rest } = values;
+    if (!Object.keys(rest).length) {
+      // 只改車隊且欄位未建：歸屬已存 settings 對照表，回現列＋fleet。
+      return { ...(await getDriverById(id)), fleet };
+    }
+    const retry = await db.from("drivers").update(rest).eq("id", id).select("*").single();
+    if (retry.error) throw retry.error;
+    return { ...retry.data, fleet };
+  }
+  throw error;
 }
 
 

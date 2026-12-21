@@ -314,3 +314,257 @@ export function fleetDispatchSettings(settings = {}, fleet = "otz", env = proces
     return_bonus: Number.isFinite(bonus) ? bonus : defaults.return_bonus
   };
 }
+
+// ---- v5.7.2 司機歸屬車隊 / 每車隊回金 / 車隊篩選統計（純邏輯）----
+// 司機歸屬儲存（免 DB migration）：settings.driver_fleets_v572
+// （JSON：{ "<driverId>": "otz"|"syd"|"ntr" }）為權威來源；
+// drivers.fleet 欄位若已用 database/upgrade_v5_7_2.sql 建立，
+// 建立/改車隊時同步鏡像寫入（db.js 在欄位不存在時自動退回），
+// 讀取優先序：settings 對照表 > drivers.fleet 欄位 > 預設 otz。
+// 既有司機（無對照、無欄位）一律視為 otz，不需回填即可上線。
+
+export function isFleetId(value) {
+  return FLEET_IDS.includes(String(value || "").trim().toLowerCase());
+}
+
+// 使用者輸入的車隊選擇：未給（undefined/null/空字串）預設 otz；
+// 有給但不是 otz/syd/ntr 回 null（呼叫端回 400，不默默改成 otz）。
+export function parseFleetSelection(value) {
+  if (value === undefined || value === null ||
+      String(value).trim() === "") return "otz";
+  const fleet = String(value).trim().toLowerCase();
+  return FLEET_IDS.includes(fleet) ? fleet : null;
+}
+
+// 後台/查詢篩選：未給或 "all" 回 "all"；合法車隊回該車隊；
+// 其他值回 null（呼叫端回 400）。
+export function parseFleetFilter(value) {
+  if (value === undefined || value === null ||
+      String(value).trim() === "") return "all";
+  const fleet = String(value).trim().toLowerCase();
+  if (fleet === "all") return "all";
+  return FLEET_IDS.includes(fleet) ? fleet : null;
+}
+
+export function parseDriverFleetMap(raw) {
+  let value = raw;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return {}; }
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const map = {};
+  for (const [driverId, fleet] of Object.entries(value)) {
+    const id = String(driverId).trim();
+    const normalized = String(fleet || "").trim().toLowerCase();
+    if (/^\d+$/u.test(id) && FLEET_IDS.includes(normalized)) {
+      map[id] = normalized;
+    }
+  }
+  return map;
+}
+
+// 司機歸屬車隊：settings 對照表優先，其次 drivers.fleet 欄位
+// （選用 migration 後），皆無/不合法視為 otz（既有司機預設）。
+export function driverFleet(driver, fleetMap = {}) {
+  const mapped = fleetMap?.[String(driver?.id)];
+  if (isFleetId(mapped)) return String(mapped).trim().toLowerCase();
+  if (isFleetId(driver?.fleet)) {
+    return String(driver.fleet).trim().toLowerCase();
+  }
+  return "otz";
+}
+
+export function withDriverFleet(driver, fleetMap = {}) {
+  if (!driver || typeof driver !== "object") return driver;
+  const fleet = driverFleet(driver, fleetMap);
+  return { ...driver, fleet, fleet_brand: fleetBrand(fleet) };
+}
+
+export function driverMatchesOrderFleet(driver, order, fleetMap = {}) {
+  return driverFleet(driver, fleetMap) === orderFleet(order);
+}
+
+// 每車隊回金（使用者定案）：回金 = 應收金額百位數 × multiplier
+// + fixed_add，應收先套該車隊低消（OTZ 100 / SYD 150 / NTR 120）
+// 再計算。預設：OTZ ×10+0、SYD ×10+40、NTR ×10+50
+// （例：應收 970 → OTZ 扣 90、SYD 扣 130、NTR 扣 140）。
+// settings.fleet_rebate JSON：
+// { "otz": {"multiplier":10,"fixed_add":0},
+//   "syd": {"multiplier":10,"fixed_add":40},
+//   "ntr": {"multiplier":10,"fixed_add":50} }
+// 讀取相容舊寫法數字（視為 multiplier，fixed_add 用該車隊預設）
+// 與 JSON 字串；不合法值退回該車隊預設，不讓髒設定亂扣款。
+// 司機派單費率（fleetDispatchSettings 既有）：SYD/NTR 50/20/2、
+// OTZ 維持既有（一般 60/20/2、專用群組 50/20/2）。
+export const FLEET_REBATE_DEFAULTS = {
+  otz: { multiplier: 10, fixed_add: 0 },
+  syd: { multiplier: 10, fixed_add: 40 },
+  ntr: { multiplier: 10, fixed_add: 50 }
+};
+export const FLEET_REBATE_MAX_MULTIPLIER = 1000;
+export const FLEET_REBATE_MAX_FIXED_ADD = 100000;
+
+function validRebateValue(value, max) {
+  if (value === undefined || value === null || value === "") return undefined;
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 0 && number <= max
+    ? number : undefined;
+}
+
+function parseFleetRebateRule(raw, fleet) {
+  const defaults = FLEET_REBATE_DEFAULTS[fleet];
+  if (raw === undefined || raw === null) return { ...defaults };
+  if (typeof raw !== "object") {
+    return {
+      multiplier: validRebateValue(raw, FLEET_REBATE_MAX_MULTIPLIER) ??
+        defaults.multiplier,
+      fixed_add: defaults.fixed_add
+    };
+  }
+  return {
+    multiplier: validRebateValue(
+      raw.multiplier ?? raw.per_hundred ?? raw.value,
+      FLEET_REBATE_MAX_MULTIPLIER) ?? defaults.multiplier,
+    fixed_add: validRebateValue(
+      raw.fixed_add ?? raw.fixed ?? raw.add,
+      FLEET_REBATE_MAX_FIXED_ADD) ?? defaults.fixed_add
+  };
+}
+
+export function parseFleetRebateSettings(settings = {}) {
+  const raw = parseMaybeJson(settings?.fleet_rebate) ||
+    (settings?.fleet_rebate && typeof settings.fleet_rebate === "object"
+      ? settings.fleet_rebate : {});
+  return Object.fromEntries(FLEET_IDS.map(id => [
+    id, parseFleetRebateRule(raw[id], id)
+  ]));
+}
+
+export function fleetRebateRule(settings = {}, fleet = "otz") {
+  return parseFleetRebateSettings(settings)[normalizeFleet(fleet)];
+}
+
+export function fleetRebateMultiplier(settings = {}, fleet = "otz") {
+  return fleetRebateRule(settings, fleet).multiplier;
+}
+
+// 後台更新 fleet_rebate 驗證：只接受 otz/syd/ntr 鍵；每車隊可給
+// 數字（乘數）或 { multiplier, fixed_add } 部分更新，與現值合併。
+// multiplier 整數 0–1000、fixed_add 整數 0–100000（皆 0 = 不扣）。
+// 回 { value: 合併後完整設定 } 或 { error }。
+export function normalizeFleetRebateInput(input, currentSettings = {}) {
+  const parsed = parseMaybeJson(input) ||
+    (input && typeof input === "object" && !Array.isArray(input)
+      ? input : null);
+  if (!parsed || !Object.keys(parsed).length) {
+    return { error: "fleet_rebate 須為 { otz, syd, ntr } 回金設定物件" };
+  }
+  const value = parseFleetRebateSettings(currentSettings);
+  for (const [key, raw] of Object.entries(parsed)) {
+    const fleet = String(key).trim().toLowerCase();
+    if (!FLEET_IDS.includes(fleet)) {
+      return { error: `fleet_rebate 不支援車隊 ${key}（僅 otz/syd/ntr）` };
+    }
+    if (raw === null || raw === undefined ||
+        (typeof raw === "object" && !Object.keys(raw).length)) {
+      return { error: `fleet_rebate.${fleet} 不可為空` };
+    }
+    const rule = typeof raw === "object" ? raw : { multiplier: raw };
+    if ("multiplier" in rule || "per_hundred" in rule || "value" in rule) {
+      const multiplier = validRebateValue(
+        rule.multiplier ?? rule.per_hundred ?? rule.value,
+        FLEET_REBATE_MAX_MULTIPLIER);
+      if (multiplier === undefined) {
+        return { error: `fleet_rebate.${fleet}.multiplier 須為 0–${FLEET_REBATE_MAX_MULTIPLIER} 整數` };
+      }
+      value[fleet].multiplier = multiplier;
+    }
+    if ("fixed_add" in rule || "fixed" in rule || "add" in rule) {
+      const fixedAdd = validRebateValue(
+        rule.fixed_add ?? rule.fixed ?? rule.add,
+        FLEET_REBATE_MAX_FIXED_ADD);
+      if (fixedAdd === undefined) {
+        return { error: `fleet_rebate.${fleet}.fixed_add 須為 0–${FLEET_REBATE_MAX_FIXED_ADD} 整數` };
+      }
+      value[fleet].fixed_add = fixedAdd;
+    }
+    if (!("multiplier" in rule || "per_hundred" in rule ||
+          "value" in rule || "fixed_add" in rule || "fixed" in rule ||
+          "add" in rule)) {
+      return { error: `fleet_rebate.${fleet} 須含 multiplier 或 fixed_add` };
+    }
+  }
+  return { value };
+}
+
+// 依車隊篩選清單：filter "all" 全回；fleetOf(row) 回該列車隊。
+export function filterByFleet(rows, filter, fleetOf) {
+  if (!filter || filter === "all") return [...(rows || [])];
+  return (rows || []).filter(row => fleetOf(row) === filter);
+}
+
+// 各車隊統計（後台篩選/回金總額）：訂單依 orderFleet、司機依
+// driverFleet、回金依訂單附加狀態 extras.rebate.amount 實際扣款
+// （extrasByOrderId 為 order_extras_v570；訂單本身帶 rebate 欄位時
+// 亦可）。回金總額只計有扣款紀錄者；extras 完成逾 3 天清理後
+// 不再計入（呼叫端須揭露此範圍，不假裝全歷史）。
+export function summarizeFleetStats({
+  orders = [], drivers = [], extrasByOrderId = {},
+  driverFleetMap = {}, settings = {}
+} = {}) {
+  const rebateRules = parseFleetRebateSettings(settings);
+  const blank = fleet => ({
+    fleet, code: fleetCode(fleet), brand: fleetBrand(fleet),
+    rebate_multiplier: rebateRules[fleet].multiplier,
+    rebate_fixed_add: rebateRules[fleet].fixed_add,
+    drivers: { total: 0, active: 0, available: 0 },
+    orders: { total: 0, pending: 0, accepted: 0, completed: 0,
+      cancelled: 0, awaiting_customer: 0 },
+    rebate_total: 0, rebate_count: 0, completed_fare_total: 0
+  });
+  const fleets = Object.fromEntries(FLEET_IDS.map(id => [id, blank(id)]));
+  for (const driver of drivers || []) {
+    const bucket = fleets[driverFleet(driver, driverFleetMap)].drivers;
+    bucket.total += 1;
+    if (driver.is_active) bucket.active += 1;
+    if (driver.is_active && driver.status === "available") {
+      bucket.available += 1;
+    }
+  }
+  for (const order of orders || []) {
+    const fleet = orderFleet(order);
+    const bucket = fleets[fleet];
+    bucket.orders.total += 1;
+    if (order.status in bucket.orders) bucket.orders[order.status] += 1;
+    if (order.status === "completed") {
+      bucket.completed_fare_total +=
+        Number(order.final_fare || order.estimated_fare) || 0;
+    }
+    const rebate = extrasByOrderId?.[String(order.id)]?.rebate ||
+      order.rebate || null;
+    const amount = Number(rebate?.amount);
+    if (rebate && Number.isFinite(amount) && amount > 0) {
+      bucket.rebate_total += amount;
+      bucket.rebate_count += 1;
+    }
+  }
+  const totals = blank("otz");
+  totals.fleet = "all";
+  totals.code = "ALL";
+  totals.brand = "全部車隊";
+  totals.rebate_multiplier = null;
+  totals.rebate_fixed_add = null;
+  for (const fleet of FLEET_IDS) {
+    const bucket = fleets[fleet];
+    for (const key of Object.keys(totals.drivers)) {
+      totals.drivers[key] += bucket.drivers[key];
+    }
+    for (const key of Object.keys(totals.orders)) {
+      totals.orders[key] += bucket.orders[key];
+    }
+    totals.rebate_total += bucket.rebate_total;
+    totals.rebate_count += bucket.rebate_count;
+    totals.completed_fare_total += bucket.completed_fare_total;
+  }
+  return { fleets, totals };
+}

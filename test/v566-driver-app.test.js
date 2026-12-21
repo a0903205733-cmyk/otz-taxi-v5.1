@@ -31,6 +31,12 @@ function baseContext(extra = {}) {
     fleetBrand: fleet => ({ otz: "OTZ車隊", syd: "SYD車隊", ntr: "NTR車隊" })[fleet] || "OTZ車隊",
     orderNo: order => `${String(order.fleet || "otz").toUpperCase()}-${String(order.id).padStart(6, "0")}`,
     dispatchSettings: order => FLEET_DISPATCH[order?.fleet || "otz"],
+    // v5.7.2 車隊隔離 helper（鏡射 fleets.js 語意）
+    resolveDriverFleet: async driver => driver?.fleet || "otz",
+    readDriverFleetMap: async () => ({}),
+    driverMatchesOrderFleet: (driver, order, map = {}) =>
+      (map[String(driver?.id)] || driver?.fleet || "otz") ===
+        (order?.fleet || "otz"),
     sanitizeRideDetailsForDispatch: details =>
       String(details || "").split(/\r?\n/u)
         .filter(line => !/^來源車隊[：:]/u.test(line.trim())).join("\n"),
@@ -168,7 +174,7 @@ function makeRaceWorld() {
 function appClaimContext(world) {
   return loadFunctions(baseContext({
     getOrder: async () => world.order,
-    getDriverById: async id => ({ id, is_active: true, plate: "ABC-1234", vehicle_id: null }),
+    getDriverById: async id => ({ id, is_active: true, plate: "ABC-1234", vehicle_id: null, fleet: "ntr" }),
     getVehicleById: async () => null,
     filterNearbyPickupOrders: async (_driver, orders) => orders.map(o => ({ ...o, pickup_eta_minutes: 10 })),
     claimOrder: world.claimOrder,

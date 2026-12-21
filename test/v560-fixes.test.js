@@ -574,8 +574,8 @@ assert.ok(warnings.some(msg => msg.includes("CAPTURE_USER_IDS")));
 test("A1 root legacy server.js removed; version 5.6.6", () => {
 assert.equal(existsSync(new URL("../server.js", import.meta.url)), false);
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-assert.equal(pkg.version, "5.7.1");
-assert.match(serverSource, /V5\.7\.1/u);
+assert.equal(pkg.version, "5.7.2");
+assert.match(serverSource, /V5\.7\.2/u);
 });
 
 test("A2 stripPasswordHash recurses arrays and SSE payloads", () => {
@@ -587,7 +587,7 @@ old: [{ id: 2, password_hash: "secret2"}]
 assert.ok(!JSON.stringify(cleaned).includes("password_hash"));
 assert.ok(!JSON.stringify(cleaned).includes("secret"));
 assert.match(serverSource, /stripPasswordHash\(drivers\.map/u); // v5.6.6 後台司機附定位欄位後仍去除 password_hash
-assert.match(serverSource, /stripPasswordHash\(updated\)/u);
+assert.match(serverSource, /stripPasswordHash\(await enrichDriverFleet\(updated\)\)/u); // v5.7.2 附車隊後仍去除
 });
 
 test("A3 driverJwtAuth checks DB is_active", async () => {

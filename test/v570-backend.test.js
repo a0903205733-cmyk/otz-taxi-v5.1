@@ -316,8 +316,11 @@ test("S57 接單餘額不足擋下（403 WALLET_INSUFFICIENT）", () => {
   assert.match(serverSource, /儲值餘額不足，無法接單，請聯絡車隊後台加值/);
 });
 test("S58 派單過濾：20 分鐘推播/列表/預約專區都過濾餘額不足", () => {
-  const filters = serverSource.match(/walletCanAcceptOrder\(wallet\.balance, order\.estimated_fare\)\.ok/g) || [];
-  assert.ok(filters.length >= 3, `filters=${filters.length}`);
+  // v5.7.2：列表/預約直接帶車隊規則，推播/接單走 walletCheckForOrder
+  const filters = serverSource.match(/walletCanAcceptOrder\(wallet\.balance, order\.estimated_fare,/g) || [];
+  const checks = serverSource.match(/walletCheckForOrder\(wallet\.balance, order\)/g) || [];
+  assert.ok(filters.length + checks.length >= 3,
+    `filters=${filters.length} checks=${checks.length}`);
 });
 test("S59 錢包 API 契約：App 查餘額/後台加值/後台明細", () => {
   assert.match(serverSource, /app\.get\("\/api\/driver\/wallet", driverJwtAuth/);

@@ -6,6 +6,11 @@
 //   （driver_wallets_v570 / order_extras_v570，沿用 driver_miss_state 模式）
 // - 聊天訊息（含照片 base64）與行程軌跡存 audit_logs.details
 //   （action=order.chat / order.track），逐訂單查詢，不進 settings 熱路徑。
+// v5.7.2：回金依訂單車隊（settings.fleet_rebate，預設 OTZ ×10+0、SYD ×10+40、NTR ×10+50）、
+// 單人遞補派單只派同車隊司機（司機 fleet 由呼叫端以 settings
+// driver_fleets_v572 對照表補上，未補/舊司機視為 otz）。
+
+import { isFleetId, orderFleet } from "./fleets.js";
 
 export const WAITING_FREE_MINUTES = 5; // 抵達後緩衝：5 分鐘內催客拒絕
 export const WAITING_PER_MINUTE = 2; // 第一次催客後等候費每分鐘 2 元
@@ -25,11 +30,18 @@ export function cancellationFeeForFleet(fleet) {
   return id === "syd" || id === "ntr" ? 200 : 0;
 }
 
-// 回金：依 final_fare 百位數 ×10（100–199 扣 10、200–299 扣 20、<100 扣 0）。
-export function rebateForFare(fare) {
+// 回金：應收金額百位數 × 乘數 + 固定加額（v5.7.2 使用者定案：
+// OTZ ×10+0、SYD ×10+40、NTR ×10+50；應收 970 → 90/130/140）。
+// 呼叫端先把應收套該車隊低消（OTZ100/SYD150/NTR120）再傳入；
+// 應收 <=0/非數字回 0。不合法乘數/加額退回預設 10/0。
+export function rebateForFare(fare, multiplier = 10, fixedAdd = 0) {
   const amount = Number(fare);
-  if (!Number.isFinite(amount) || amount < 100) return 0;
-  return Math.floor(amount / 100) * 10;
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  const rate = Number(multiplier);
+  const safeRate = Number.isFinite(rate) && rate >= 0 ? rate : 10;
+  const fixed = Number(fixedAdd);
+  const safeFixed = Number.isFinite(fixed) && fixed >= 0 ? fixed : 0;
+  return Math.round(Math.floor(amount / 100) * safeRate + safeFixed);
 }
 
 // 錢包摘要：餘額 <=0 不可接單；低於 100 標記 low_balance 供 App 通知。
@@ -42,12 +54,16 @@ export function walletSummary(balance) {
   };
 }
 
-// 接單餘額檢查：餘額須 >0 且足以扣該單預估回金（以 estimated_fare 估算；
-// 無預估車資時回金估 0，只看餘額 >0）。實際扣款以 final_fare 為準，
+// 接單餘額檢查：餘額須 >0 且足以扣該單預估回金。預估應收先套
+// 該車隊低消（minFare）再依乘數+固定加額估算；未給低消且無預估
+// 車資時回金估 0、只看餘額 >0。實際扣款以完成應收（套低消）為準，
 // 可能扣到負數，之後不可再接單直到加值。
-export function walletCanAcceptOrder(balance, estimatedFare) {
+export function walletCanAcceptOrder(balance, estimatedFare,
+    multiplier = 10, fixedAdd = 0, minFare = 0) {
   const summary = walletSummary(balance);
-  const estimatedRebate = rebateForFare(estimatedFare);
+  const effectiveFare = Math.max(
+    Number(estimatedFare) || 0, Number(minFare) || 0);
+  const estimatedRebate = rebateForFare(effectiveFare, multiplier, fixedAdd);
   return {
     ...summary,
     estimated_rebate: estimatedRebate,
@@ -304,17 +320,23 @@ export function haversineKmPure(lat1, lng1, lat2, lng2) {
 }
 
 // 候選排序：啟用＋線上待命＋有定位＋未試過（拒絕/逾時/ETA 超距）＋
-// 錢包餘額足以扣預估回金；bbox 預篩後依直線距離由近到遠。
-// ETA 20 分鐘車程由呼叫端依此順序逐一驗證（最近且合格者先派）。
+// 同車隊（v5.7.2：訂單只派給該車隊司機，跨車隊即使最近也不派）＋
+// 錢包餘額足以扣預估回金（依訂單車隊乘數）；bbox 預篩後依直線
+// 距離由近到遠。ETA 20 分鐘車程由呼叫端依此順序逐一驗證。
 export function rankDispatchCandidates(drivers, order, {
-  tried = {}, walletBalances = {}
+  tried = {}, walletBalances = {}, rebateMultiplier = 10,
+  rebateFixedAdd = 0, minFare = 0
 } = {}) {
+  const targetFleet = orderFleet(order);
   const pickupLat = Number(order?.pickup_latitude);
   const pickupLng = Number(order?.pickup_longitude);
   if (!Number.isFinite(pickupLat) || !Number.isFinite(pickupLng)) return [];
   const ranked = [];
   for (const driver of drivers || []) {
     if (!driver?.is_active || driver.status !== "available") continue;
+    const driverFleetId = isFleetId(driver.fleet)
+      ? String(driver.fleet).trim().toLowerCase() : "otz";
+    if (driverFleetId !== targetFleet) continue;
     if (tried[String(driver.id)]) continue;
     if (driver.current_latitude == null || driver.current_longitude == null) {
       continue;
@@ -327,7 +349,8 @@ export function rankDispatchCandidates(drivers, order, {
     const distanceKm = haversineKmPure(lat, lng, pickupLat, pickupLng);
     if (distanceKm > 40) continue;
     const balance = walletBalances[String(driver.id)] ?? 0;
-    if (!walletCanAcceptOrder(balance, order.estimated_fare).ok) continue;
+    if (!walletCanAcceptOrder(balance, order.estimated_fare,
+        rebateMultiplier, rebateFixedAdd, minFare).ok) continue;
     ranked.push({ driver_id: Number(driver.id), distance_km: distanceKm });
   }
   return ranked.sort((a, b) =>

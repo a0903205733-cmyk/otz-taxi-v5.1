@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.7.1</title>
+<title>OTZ 車隊管理後台 V5.7.2</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -54,7 +54,7 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.7.1</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.7.2</span><span id="msg"></span></header>
 <main>
 <details class="panel" id="loginPanel"><summary>管理登入</summary><div class="details-body"><div class="toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
@@ -66,7 +66,21 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   <a class="stat" href="#ordersPanel"><b id="statActive">–</b><span>進行中訂單</span></a>
   <a class="stat" id="statHumanCard" href="#customersPanel"><b id="statHuman">–</b><span>真人待處理</span></a>
   <a class="stat" href="#driversPanel"><b id="statDrivers">–</b><span>啟用司機</span></a>
-</nav></div></details>
+</nav>
+<div class="form" style="margin-top:12px">
+  <label class="meta">車隊篩選（訂單／司機／回金統計）</label>
+  <select id="fleetFilter" onchange="renderFleetFiltered()">
+    <option value="all">全部車隊</option>
+    <option value="otz">OTZ車隊</option>
+    <option value="syd">SYD車隊</option>
+    <option value="ntr">NTR車隊</option>
+  </select>
+</div></div></details>
+
+<details class="panel" id="fleetStatsPanel" open><summary>各車隊回金統計</summary><div class="details-body">
+  <div id="fleetStats" class="grid"></div>
+  <div id="fleetStatsNote" class="meta" style="margin-top:8px"></div>
+</div></details>
 
 <details class="panel" id="eventsPanel" open><summary>即時處置（司機聊天／催客／低餘額／抵達完成） <span class="badge alert" id="eventCount">0</span></summary><div class="details-body">
   <div id="adminEvents" class="event-list"><div class="meta">尚無事件</div></div>
@@ -129,6 +143,7 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
     <input id="dPassword" type="password" placeholder="密碼至少8字元">
     <input id="dPhone" placeholder="電話">
     <select id="dRole"><option value="driver">司機</option><option value="dispatcher">調度</option><option value="manager">管理員</option></select>
+    <select id="dFleet"><option value="otz">OTZ車隊</option><option value="syd">SYD車隊</option><option value="ntr">NTR車隊</option></select>
     <select id="dVehicleId"><option value="">未指派車輛</option></select>
     <button onclick="addDriver()">建立司機</button>
   </div>
@@ -145,6 +160,13 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
     <input id="sToll" type="number" placeholder="預設高速費">
     <input id="sWelcome" placeholder="LINE 歡迎訊息">
     <input id="sIgnored" placeholder="忽略關鍵字（逗號分隔）">
+    <div class="meta" style="width:100%">每車隊回金（應收套低消後：百位數×乘數＋固定加額）</div>
+    <label class="meta">OTZ 乘數<input id="sRebateOtzMultiplier" type="number" min="0" step="1"></label>
+    <label class="meta">OTZ 固定加額<input id="sRebateOtzFixed" type="number" min="0" step="1"></label>
+    <label class="meta">SYD 乘數<input id="sRebateSydMultiplier" type="number" min="0" step="1"></label>
+    <label class="meta">SYD 固定加額<input id="sRebateSydFixed" type="number" min="0" step="1"></label>
+    <label class="meta">NTR 乘數<input id="sRebateNtrMultiplier" type="number" min="0" step="1"></label>
+    <label class="meta">NTR 固定加額<input id="sRebateNtrFixed" type="number" min="0" step="1"></label>
     <button onclick="saveSettings()">儲存設定</button>
   </div>
 
@@ -157,7 +179,12 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 
 <script>
 let token=localStorage.getItem("otzAdmin")||"";
-let driverData=[],orderData=[],vehicleData=[],customerData=[],auditData=[],settingsData={};
+let driverData=[],orderData=[],vehicleData=[],customerData=[],auditData=[],settingsData={},fleetStatsData=null;
+const FLEET_LABEL={otz:"OTZ車隊",syd:"SYD車隊",ntr:"NTR車隊"};
+function fleetOfRow(row){const f=String((row&&row.fleet)||"otz").toLowerCase();return FLEET_LABEL[f]?f:"otz"}
+function fleetFilterValue(){const el=document.getElementById("fleetFilter");return el&&FLEET_LABEL[el.value]?el.value:"all"}
+function matchesFleetFilter(row){const f=fleetFilterValue();return f==="all"||fleetOfRow(row)===f}
+function renderFleetFiltered(){renderDrivers();renderOrders();renderSummary();renderFleetStats()}
 let previousPending=new Set(),eventSource=null,adminEventData=[],chatOrderId=null;
 
 adminToken.value=token;
@@ -198,13 +225,14 @@ async function login(){
 async function refresh(){
   try{
     msg.textContent="更新中…";
-    [driverData,orderData,vehicleData,customerData,auditData,settingsData]=await Promise.all([
+    [driverData,orderData,vehicleData,customerData,auditData,settingsData,fleetStatsData]=await Promise.all([
       api("/api/admin/drivers"),
       api("/api/admin/orders"),
       api("/api/admin/vehicles"),
       api("/api/admin/customers"),
       api("/api/admin/audit-logs"),
-      api("/api/admin/settings")
+      api("/api/admin/settings"),
+      api("/api/admin/fleet-stats").catch(()=>null)
     ]);
     notifyNewOrders();
     renderVehicles();
@@ -214,6 +242,7 @@ async function refresh(){
     renderAudit();
     renderSettings();
     renderSummary();
+    renderFleetStats();
     await loadAdminEvents().catch(()=>{});
     connectRealtime();
     msg.textContent="已更新";
@@ -231,6 +260,7 @@ async function addDriver(){
         password:dPassword.value,
         phone:dPhone.value.trim(),
         memberRole:dRole.value,
+        fleet:dFleet.value,
         vehicleId:dVehicleId.value?Number(dVehicleId.value):null
       })
     });
@@ -282,8 +312,11 @@ async function deleteAllDrivers(){
   }catch(e){alert(e.message)}
 }
 
+async function changeDriverFleet(id,fleet){
+  try{await api(`/api/admin/drivers/${id}/fleet`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({fleet})});await refresh()}catch(e){alert(e.message);await refresh()}
+}
 function renderDrivers(){
-  const visibleDrivers=driverData.filter(d=>d.is_active||showInactiveDrivers.checked);
+  const visibleDrivers=driverData.filter(d=>(d.is_active||showInactiveDrivers.checked)&&matchesFleetFilter(d));
   drivers.innerHTML=visibleDrivers.length?visibleDrivers.map(d=>`
     <div class="card">
       <b>${esc(d.name)}</b><br>
@@ -292,6 +325,7 @@ function renderDrivers(){
       車牌：${esc(d.plate||"—")}<br>
       車型：${esc(d.vehicle||"—")}<br>
       角色：${esc(d.member_role||"driver")}<br>
+      車隊：<select onchange="changeDriverFleet(${Number(d.id)||0},this.value)">${["otz","syd","ntr"].map(f=>`<option value="${f}"${fleetOfRow(d)===f?" selected":""}>${FLEET_LABEL[f]}</option>`).join("")}</select><br>
       狀態：${esc(d.status)}<br>
       啟用：${d.is_active?"是":"否"}<br>
       連續未接：${Number(d.miss_count)||0}/${Number(d.miss_limit)||5}${d.auto_offline_at?`｜自動下線：${esc(d.auto_offline_reason||"")}（${esc(d.auto_offline_at)}）`:""}<br>
@@ -303,7 +337,7 @@ function renderDrivers(){
       <button onclick="topupWallet(${Number(d.id)||0})">儲值加值</button>
       <button class="gray" onclick="showWallet(${Number(d.id)||0})">回金明細</button>
       <div id="wallet-${Number(d.id)||0}" class="meta"></div>
-    </div>`).join(""):"尚未建立司機";
+    </div>`).join(""):(driverData.length?"此車隊尚無司機":"尚未建立司機");
 }
 
 
@@ -316,10 +350,10 @@ function sortOrdersByPriority(list){
   return [...list].sort((a,b)=>orderPriority(a)-orderPriority(b)||(Number(a.id)||0)-(Number(b.id)||0));
 }
 function renderSummary(){
-  const pending=orderData.filter(o=>o.status==="pending").length;
-  const active=orderData.filter(o=>o.status==="accepted").length;
+  const pending=orderData.filter(o=>o.status==="pending"&&matchesFleetFilter(o)).length;
+  const active=orderData.filter(o=>o.status==="accepted"&&matchesFleetFilter(o)).length;
   const human=customerData.filter(c=>c.human_only||c.bot_paused_until).length;
-  const driversOn=driverData.filter(d=>d.is_active).length;
+  const driversOn=driverData.filter(d=>d.is_active&&matchesFleetFilter(d)).length;
   statPending.textContent=pending;
   statActive.textContent=active;
   statHuman.textContent=human;
@@ -328,7 +362,7 @@ function renderSummary(){
   statHumanCard.classList.toggle("alert",human>0);
   activeOrderCount.textContent=pending+active;
   humanCount.textContent=human;
-  completedOrderCount.textContent=orderData.filter(o=>["completed","cancelled"].includes(o.status)).length;
+  completedOrderCount.textContent=orderData.filter(o=>["completed","cancelled"].includes(o.status)&&matchesFleetFilter(o)).length;
 }
 
 function renderOrders(){
@@ -344,10 +378,10 @@ function renderOrders(){
         ${o.arrived_at?`<br>抵達：${esc(new Date(o.arrived_at).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"}))}｜催客：${Number(o.urge_count)||0} 次｜等候費：${Number(o.waiting&&o.waiting.waiting_fee)||0} 元`:""}
         ${o.status==="pending"&&o.dispatch_offer?`<br>派單：${o.dispatch_offer.status==="exhausted"?`已派 ${Number(o.dispatch_offer.attempt)||0} 位皆未接，尋車中（已擴大通知）`:`第 ${Number(o.dispatch_offer.attempt)||0} 位｜${esc(o.dispatch_offer.current_driver_name||"司機")}｜倒計時 <span data-deadline="${esc(o.dispatch_offer.deadline_at||"")}">${Number(o.dispatch_offer.countdown_seconds)||0}</span> 秒`}`:""}
         ${o.cancellation_fee!=null?`<br>取消費記錄：${Number(o.cancellation_fee)||0} 元（未自動收費）`:""}
-        ${o.rebate?`<br>回金扣款：${Number(o.rebate.amount)||0} 元`:""}
+        ${o.rebate?`<br>回金扣款：${Number(o.rebate.amount)||0} 元${o.rebate.fleet?`（${esc(String(o.rebate.fleet).toUpperCase())} 應收 ${Number(o.rebate.effective_fare||o.rebate.fare)||0} 百位數×${Number(o.rebate.multiplier)||0}+${Number(o.rebate.fixed_add)||0}）`:""}`:""}
       </div>
       <div class="actions">
-        ${o.status==="pending"?`<button class="green" onclick="assign(${Number(o.id)||0},${Number(o.estimated_fare)||0})">派單</button>`:""}
+        ${o.status==="pending"?`<button class="green" onclick="assign(${Number(o.id)||0},${Number(o.estimated_fare)||0},'${fleetOfRow(o)}')">派單</button>`:""}
         ${o.status==="accepted"?`<button class="blue" onclick="orderAction(${Number(o.id)||0},'complete')">完成</button>`:""}
         ${!["completed","cancelled"].includes(o.status)?`<button class="gray" onclick="editFare(${Number(o.id)||0},${Number(o.final_fare||o.estimated_fare)||0})">修改車資</button>`:""}
         ${!["completed","cancelled"].includes(o.status)?`<button class="red" onclick="orderAction(${Number(o.id)||0},'cancel')">取消</button>`:""}
@@ -357,8 +391,8 @@ function renderOrders(){
         ${o.has_track?`<button class="gray" onclick="viewTrack(${Number(o.id)||0})">路線圖</button>`:""}
       </div>
     </div>`;
-  const active=sortOrdersByPriority(orderData.filter(o=>!["completed","cancelled"].includes(o.status)));
-  const completed=orderData.filter(o=>["completed","cancelled"].includes(o.status));
+  const active=sortOrdersByPriority(orderData.filter(o=>!["completed","cancelled"].includes(o.status)&&matchesFleetFilter(o)));
+  const completed=orderData.filter(o=>["completed","cancelled"].includes(o.status)&&matchesFleetFilter(o));
   if(!completedAutoOpened&&completed.some(o=>o.status==="completed"&&o.payment_status!=="paid")){completedPanel.open=true;completedAutoOpened=true}
   activeOrders.innerHTML=active.length?active.map(card).join(""):"<div class='meta'>目前沒有未完成訂單</div>";
   completedOrders.innerHTML=completed.length?completed.map(card).join(""):"<div class='meta'>目前沒有已完成訂單</div>";
@@ -368,8 +402,17 @@ async function rebook(id){const rideTime=prompt("新的預約時間（可留空�
 async function recordPayment(id,amount){const method=prompt("付款方式：cash 或 line_pay","cash");if(!method)return;await api(`/api/admin/orders/${id}/payment`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({method,amount})});await refresh()}
 async function editFare(id,current){const value=prompt("最終車資",current);if(value===null)return;await api(`/api/admin/orders/${id}/fare`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({finalFare:Number(value)})});await refresh()}
 
-function renderSettings(){sFleetName.value=settingsData.fleet_name||"OTZ 車隊";sBaseFare.value=settingsData.base_fare??60;sPerKm.value=settingsData.per_km??20;sPerMinute.value=settingsData.per_minute??2;sNight.value=settingsData.night_surcharge??0;sToll.value=settingsData.default_toll??0;sWelcome.value=settingsData.line_welcome_message||"";sIgnored.value=(settingsData.ignored_keywords||[]).join(",")}
-async function saveSettings(){await api("/api/admin/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({fleet_name:sFleetName.value,base_fare:Number(sBaseFare.value),per_km:Number(sPerKm.value),per_minute:Number(sPerMinute.value),night_surcharge:Number(sNight.value),default_toll:Number(sToll.value),line_welcome_message:sWelcome.value,ignored_keywords:sIgnored.value.split(",").map(x=>x.trim()).filter(Boolean)})});await refresh()}
+function renderFleetStats(){
+  const el=document.getElementById("fleetStats");if(!el)return;
+  if(!fleetStatsData||!fleetStatsData.fleets){el.innerHTML="<div class='meta'>尚無統計</div>";return}
+  const filter=fleetFilterValue();
+  const rows=filter==="all"?["otz","syd","ntr"].map(f=>fleetStatsData.fleets[f]).concat([fleetStatsData.totals]):[fleetStatsData.fleets[filter]];
+  el.innerHTML=rows.map(r=>`<div class="card"><b>${esc(r.brand||r.fleet)}</b><br>回金總額：<b>${Number(r.rebate_total)||0} 元</b>（${Number(r.rebate_count)||0} 筆）<br>回金規則：${r.rebate_multiplier==null?"—":`百位數×${Number(r.rebate_multiplier)||0}+${Number(r.rebate_fixed_add)||0}`}<br>訂單：${Number(r.orders&&r.orders.total)||0}（完成 ${Number(r.orders&&r.orders.completed)||0}／待接 ${Number(r.orders&&r.orders.pending)||0}）<br>司機：啟用 ${Number(r.drivers&&r.drivers.active)||0}／共 ${Number(r.drivers&&r.drivers.total)||0}</div>`).join("");
+  const note=document.getElementById("fleetStatsNote");
+  if(note)note.textContent=fleetStatsData.rebate_note||"";
+}
+function renderSettings(){sFleetName.value=settingsData.fleet_name||"OTZ 車隊";sBaseFare.value=settingsData.base_fare??60;sPerKm.value=settingsData.per_km??20;sPerMinute.value=settingsData.per_minute??2;sNight.value=settingsData.night_surcharge??0;sToll.value=settingsData.default_toll??0;sWelcome.value=settingsData.line_welcome_message||"";sIgnored.value=(settingsData.ignored_keywords||[]).join(",");const fr=settingsData.fleet_rebate||{};const rule=(f,m,a)=>({multiplier:(fr[f]&&fr[f].multiplier)??m,fixed_add:(fr[f]&&fr[f].fixed_add)??a});const o=rule("otz",10,0),sy=rule("syd",10,40),n=rule("ntr",10,50);sRebateOtzMultiplier.value=o.multiplier;sRebateOtzFixed.value=o.fixed_add;sRebateSydMultiplier.value=sy.multiplier;sRebateSydFixed.value=sy.fixed_add;sRebateNtrMultiplier.value=n.multiplier;sRebateNtrFixed.value=n.fixed_add}
+async function saveSettings(){try{await api("/api/admin/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({fleet_name:sFleetName.value,base_fare:Number(sBaseFare.value),per_km:Number(sPerKm.value),per_minute:Number(sPerMinute.value),night_surcharge:Number(sNight.value),default_toll:Number(sToll.value),line_welcome_message:sWelcome.value,ignored_keywords:sIgnored.value.split(",").map(x=>x.trim()).filter(Boolean),fleet_rebate:{otz:{multiplier:Number(sRebateOtzMultiplier.value),fixed_add:Number(sRebateOtzFixed.value)},syd:{multiplier:Number(sRebateSydMultiplier.value),fixed_add:Number(sRebateSydFixed.value)},ntr:{multiplier:Number(sRebateNtrMultiplier.value),fixed_add:Number(sRebateNtrFixed.value)}}})});await refresh()}catch(e){alert(e.message)}}
 
 function customerMatchesSearch(c,keyword){
   if(!keyword)return true;
@@ -400,12 +443,13 @@ function notifyNewOrders(){const pending=new Set(orderData.filter(o=>o.status===
 function notifyNativeApp(body){if(window.OTZApp&&typeof window.OTZApp.notifyNewOrder==="function")window.OTZApp.notifyNewOrder("OTZ 新訂單",body)}
 function beep(){const AudioContextClass=window.AudioContext||window.webkitAudioContext;if(!AudioContextClass)return;const c=new AudioContextClass(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=880;g.gain.value=.12;o.start();o.stop(c.currentTime+.25)}
 
-async function assign(id,estimate){
-  const available=driverData.filter(d=>d.is_active);
-  if(!available.length){alert("請先建立並啟用司機");return}
+async function assign(id,estimate,orderFleet){
+  const fleet=FLEET_LABEL[orderFleet]?orderFleet:"otz";
+  const available=driverData.filter(d=>d.is_active&&fleetOfRow(d)===fleet);
+  if(!available.length){alert(`${FLEET_LABEL[fleet]}尚無啟用司機（訂單只派給該車隊司機）`);return}
   const choice=prompt(
     "請輸入司機前面的選擇編號\n"+
-    available.map((d,index)=>`${index+1}：${d.name}（帳號：${d.username||"未設定"}／${d.status}）`).join("\n")
+    available.map((d,index)=>`${index+1}：${d.name}（${FLEET_LABEL[fleetOfRow(d)]}／帳號：${d.username||"未設定"}／${d.status}）`).join("\n")
   );
   if(!choice)return;
   const selected=available[Number(choice)-1];

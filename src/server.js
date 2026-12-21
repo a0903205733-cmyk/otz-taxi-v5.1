@@ -32,7 +32,10 @@ import {
   fleetChannelStatus, fleetFareSettings, fleetSurchargeAmounts,
   fleetCustomerLineId, fleetScopedKey, applyFleetBrand,
   fleetCancellationPolicyText, fleetWaitingPolicyText, fleetReservationCancelReminder,
-  fleetDispatchSettings, orderFleet
+  fleetDispatchSettings, orderFleet,
+  parseFleetSelection, parseFleetFilter, parseDriverFleetMap, driverFleet,
+  withDriverFleet, driverMatchesOrderFleet, parseFleetRebateSettings,
+  normalizeFleetRebateInput, filterByFleet, summarizeFleetStats
 } from "./fleets.js";
 import {
   buildAdminCustomers, createLineProfileResolver, maskLineUserId,
@@ -115,6 +118,107 @@ function fleetSurcharge(requirement, fareSettings) {
   return typeof fleetSurchargeAmounts === "function"
     ? computeVehicleSurcharge(requirement, fleetSurchargeAmounts(fareSettings || currentFareSettings()))
     : computeVehicleSurcharge(requirement);
+}
+
+// ---- v5.7.2 司機歸屬車隊 / 每車隊回金 ----
+// 歸屬儲存（免 migration）：settings.driver_fleets_v572 對照表為
+// 權威來源，drivers.fleet 欄位（選用 migration）僅鏡像；既有司機
+// 無對照一律 otz。每車隊回金乘數存 settings.fleet_rebate
+// （預設 OTZ ×10+0、SYD ×10+40、NTR ×10+50），完成訂單依
+// 「訂單車隊」規則扣款，應收先套該車隊低消再算回金。
+const DRIVER_FLEETS_SETTING = "driver_fleets_v572";
+const FLEET_REBATE_SETTING = "fleet_rebate";
+let fleetSettingsCacheLoaded = false;
+
+async function ensureFleetSettings() {
+  if (fleetSettingsCacheLoaded) return cachedSettings || {};
+  try {
+    const settings = await loadSettings();
+    fleetSettingsCacheLoaded = true;
+    return settings;
+  } catch (error) {
+    // settings 讀取失敗不擋派單/扣款：退回快取（無快取時車隊預設
+    // otz、回金用定案預設），下次再重試載入。
+    console.error("Fleet settings load failed; using cache/defaults:",
+      error?.message || error);
+    return cachedSettings || {};
+  }
+}
+
+async function readDriverFleetMap() {
+  const settings = await ensureFleetSettings();
+  return parseDriverFleetMap(settings[DRIVER_FLEETS_SETTING]);
+}
+
+async function readFleetRebate() {
+  const settings = await ensureFleetSettings();
+  return parseFleetRebateSettings(settings);
+}
+
+// 訂單車隊回金規則：乘數+固定加額+低消（fleetFareSettings 預設
+// OTZ100/SYD150/NTR120，settings fleet_fares 可覆寫低消）。
+async function rebateRuleForFleet(fleet) {
+  const id = normalizeFleet(fleet);
+  const settings = await ensureFleetSettings();
+  const rule = parseFleetRebateSettings(settings)[id];
+  const minFare = Number(fleetFareSettings(settings, id).min_fare) || 0;
+  return { fleet: id, multiplier: rule.multiplier,
+    fixed_add: rule.fixed_add, min_fare: minFare };
+}
+
+// 依訂單車隊回金規則檢查餘額（派單/預約/接單/後台派單共用）：
+// 預估應收先套低消，再算百位數×乘數+固定加額。
+async function walletCheckForOrder(balance, order) {
+  const rule = await rebateRuleForFleet(orderFleet(order));
+  return {
+    ...walletCanAcceptOrder(balance, order?.estimated_fare,
+      rule.multiplier, rule.fixed_add, rule.min_fare),
+    fleet: rule.fleet, rebate_multiplier: rule.multiplier,
+    rebate_fixed_add: rule.fixed_add, min_fare: rule.min_fare
+  };
+}
+
+async function resolveDriverFleet(driver) {
+  return driverFleet(driver, await readDriverFleetMap());
+}
+
+async function enrichDriverFleet(driver) {
+  return withDriverFleet(driver, await readDriverFleetMap());
+}
+
+// 寫入歸屬對照表（settings 鎖序列化讀-改-寫）。
+async function persistDriverFleet(driverId, fleet) {
+  return withSettingsWriteLock(async () => {
+    const settings = await loadSettings();
+    const map = parseDriverFleetMap(settings[DRIVER_FLEETS_SETTING]);
+    map[String(driverId)] = fleet;
+    await updateSetting(DRIVER_FLEETS_SETTING, map);
+    cachedSettings = { ...cachedSettings, [DRIVER_FLEETS_SETTING]: map };
+    fleetSettingsCacheLoaded = true;
+    return map;
+  });
+}
+
+function invalidFleetResponse(res) {
+  return res.status(400).json({
+    error: "車隊須為 otz、syd 或 ntr（篩選另可 all）",
+    code: "INVALID_FLEET"
+  });
+}
+
+// App 切換查看車隊（?fleet=）：僅顯示用，後端永遠只回自己車隊訂單；
+// 切到別車隊時待接/預約清單為空（不擴大可見範圍），不合法值回 400。
+function parseDriverViewFleet(req, res, ownFleet) {
+  const raw = req.query?.fleet;
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return ownFleet;
+  }
+  const parsed = parseFleetSelection(raw);
+  if (!parsed) {
+    invalidFleetResponse(res);
+    return null;
+  }
+  return parsed;
 }
 let dispatchTokenCursor = 0;
 
@@ -439,13 +543,24 @@ function taipeiDateKey(value) {
 app.get("/api/driver/reservations", driverJwtAuth, async (req, res) => {
   try {
     const orders = await listOrders();
+    // v5.7.2：預約專區只看自己車隊（?fleet= 切換僅顯示用，
+    // 切到別車隊回空清單）；餘額依訂單車隊回金乘數檢查。
+    const driver = await getDriverById(req.driver.driverId);
+    const ownFleet = await resolveDriverFleet(driver);
+    const viewFleet = parseDriverViewFleet(req, res, ownFleet);
+    if (!viewFleet) return;
+    const rebateRule = await rebateRuleForFleet(ownFleet);
     // v5.7.0 儲值回金：餘額不足（<=0 或不足扣預估回金）預約專區不派。
     const wallet = typeof driverWalletSummary === "function"
       ? await driverWalletSummary(req.driver.driverId) : null;
     const reservations = orders
       .filter(order => order.status === "pending" && isFutureReservation(order))
+      .filter(order => viewFleet === ownFleet &&
+        orderFleet(order) === ownFleet)
       .filter(order => !wallet || typeof walletCanAcceptOrder !== "function" ||
-        walletCanAcceptOrder(wallet.balance, order.estimated_fare).ok)
+        walletCanAcceptOrder(wallet.balance, order.estimated_fare,
+          rebateRule.multiplier, rebateRule.fixed_add,
+          rebateRule.min_fare).ok)
       .sort((a, b) => String(a.scheduled_at).localeCompare(String(b.scheduled_at)))
       .slice(0, 100);
     res.json(reservations.map(order => {
@@ -502,7 +617,8 @@ function summarizeDriverIncome(orders, driverId, now = new Date()) {
         const summary = driverOrderSummary(order);
         return {
           id: summary.id, order_no: summary.order_no,
-          fleet_brand: summary.fleet_brand, pickup: summary.pickup,
+          fleet: summary.fleet, fleet_brand: summary.fleet_brand,
+          pickup: summary.pickup,
           destination: summary.destination,
           completed_at: order.completed_at || null, fare: fareOf(order)
         };
@@ -526,11 +642,15 @@ async function driverCanReceiveOrder(driverId, order) {
     if (isFutureReservation(order)) return null;
     const driver = await getDriverById(driverId);
     if (!driver?.is_active || driver.status !== "available") return null;
-    // v5.7.0 儲值回金：餘額不足不推播派單（20 分鐘派單過濾）。
+    // v5.7.2：跨車隊不推播（訂單只派給該車隊司機）。
+    if (!driverMatchesOrderFleet(driver, order,
+        await readDriverFleetMap())) return null;
+    // v5.7.0 儲值回金：餘額不足不推播派單（20 分鐘派單過濾，
+    // 預估回金依訂單車隊乘數）。
     if (typeof driverWalletSummary === "function" &&
         typeof walletCanAcceptOrder === "function") {
       const wallet = await driverWalletSummary(driverId);
-      if (!walletCanAcceptOrder(wallet.balance, order.estimated_fare).ok) {
+      if (!(await walletCheckForOrder(wallet.balance, order)).ok) {
         return null;
       }
     }
@@ -778,6 +898,9 @@ function applyWalletTransaction(state, driverId, tx) {
     balance_after: entry.balance,
     order_id: tx.order_id ?? null,
     fare: tx.fare ?? null,
+    fleet: tx.fleet ?? null,
+    rebate_multiplier: tx.rebate_multiplier ?? null,
+    rebate_fixed_add: tx.rebate_fixed_add ?? null,
     note: tx.note ? String(tx.note).slice(0, 200) : null,
     actor: tx.actor || "system"
   };
@@ -832,13 +955,22 @@ function maybeEmitLowBalance(driver, wallet, order = null, force = false) {
 async function deductRebateForOrder(order, finalFare) {
   const driverId = Number(order.assigned_driver_id);
   if (!driverId) return null;
+  // v5.7.2：依「訂單車隊」回金規則扣款（settings.fleet_rebate，
+  // 預設 OTZ ×10+0、SYD ×10+40、NTR ×10+50）；應收先套該車隊
+  // 低消再算回金。規則在鎖外先讀，避免 settings 鎖巢狀等待。
+  const fleet = orderFleet(order);
+  const rule = await rebateRuleForFleet(fleet);
+  const multiplier = rule.multiplier;
+  const effectiveFare = Math.max(Number(finalFare) || 0, rule.min_fare);
   let outcome = null;
   await withV570State(async state => {
     const extras = orderExtrasEntry(state, order.id);
     if (extras.rebate) return;
-    const rebate = rebateForFare(finalFare);
+    const rebate = rebateForFare(effectiveFare, multiplier, rule.fixed_add);
     extras.rebate = {
       amount: rebate, fare: Number(finalFare) || 0,
+      effective_fare: effectiveFare, min_fare: rule.min_fare,
+      fleet, multiplier, fixed_add: rule.fixed_add,
       at: new Date().toISOString()
     };
     extras.updated_at = new Date().toISOString();
@@ -846,19 +978,26 @@ async function deductRebateForOrder(order, finalFare) {
       outcome = applyWalletTransaction(state, driverId, {
         type: "rebate", amount: -rebate, order_id: Number(order.id),
         fare: Number(finalFare) || 0, actor: "system",
-        note: `完成訂單 ${orderNo(order)} 回金`
+        fleet, rebate_multiplier: multiplier,
+        rebate_fixed_add: rule.fixed_add,
+        note: `完成訂單 ${orderNo(order)} 回金（${fleetCode(fleet)} 應收 ${effectiveFare} 百位數×${multiplier}+${rule.fixed_add}）`
       });
     } else {
       outcome = { ...walletSummary(walletEntry(state, driverId).balance),
         transaction: null, crossed_low_balance: false };
     }
-    outcome = { rebate, wallet: outcome };
+    outcome = { rebate, fleet, multiplier, fixed_add: rule.fixed_add,
+      effective_fare: effectiveFare, min_fare: rule.min_fare,
+      wallet: outcome };
   });
   if (outcome?.rebate > 0) {
     await createAuditLog({ actor_type: "system", actor_id: String(driverId),
       action: "wallet.rebate", entity_type: "driver",
       entity_id: String(driverId),
       details: { order_id: Number(order.id), fare: Number(finalFare) || 0,
+        fleet: outcome.fleet, multiplier: outcome.multiplier,
+        fixed_add: outcome.fixed_add,
+        effective_fare: outcome.effective_fare,
         rebate: outcome.rebate, balance_after: outcome.wallet.balance } })
       .catch(() => {});
     sendDriverEvent(driverId, { type: "wallet_updated",
@@ -913,13 +1052,21 @@ async function withDispatchOffers(mutator) {
 // 找下一位候選：依直線距離排序，逐一驗證 ETA 20 分鐘車程（上限 10 位
 // ETA 檢查）；ETA 超距者標記 tried=eta 不再重派。回傳 {driver, eta, etaTried}
 async function findNextDispatchCandidate(order, tried) {
-  const [drivers, v570State] = await Promise.all([
-    listDrivers(), readV570State()]);
+  const [rawDrivers, v570State, fleetMap, rebateRule] =
+    await Promise.all([
+      listDrivers(), readV570State(), readDriverFleetMap(),
+      rebateRuleForFleet(orderFleet(order))]);
+  // v5.7.2：補上司機歸屬車隊後排序，跨車隊候選在 rank 內排除；
+  // 預估回金依訂單車隊規則（低消後百位數×乘數+固定加額；
+  // 單人遞補/20 分鐘/餘額規則不變）。
+  const drivers = rawDrivers.map(driver =>
+    withDriverFleet(driver, fleetMap));
   const walletBalances = Object.fromEntries(
     Object.entries(v570State.wallets || {})
       .map(([id, entry]) => [id, Number(entry?.balance) || 0]));
   const ranked = rankDispatchCandidates(drivers, order,
-    { tried, walletBalances });
+    { tried, walletBalances, rebateMultiplier: rebateRule.multiplier,
+      rebateFixedAdd: rebateRule.fixed_add, minFare: rebateRule.min_fare });
   const etaTried = [];
   for (const candidate of ranked.slice(0, 10)) {
     const driver = drivers.find(d => Number(d.id) === candidate.driver_id);
@@ -1028,6 +1175,11 @@ async function ensureDispatchOffer(order, { force = false } = {}) {
 
 // 全部派完無人接：回尋車中（訂單維持 pending）、後台事件、
 // 擴大通知 LINE 群組（10 分鐘內不重複擴大通知同一張）。
+// 例外（v5.7.2 文件化）：LINE 派單群組維持三車隊共用池——群組
+// 接單回報（handleDispatchBotTagged）不綁司機帳號、無歸屬車隊
+// 可驗證，故不適用 App 派單的車隊隔離，也不扣儲值回金
+// （completeDispatchOrder 無 assigned_driver_id）；車隊隔離適用
+// App 單人遞補派單、預約專區、App 接單與後台派單。
 async function onDispatchExhausted(order, offer) {
   emitAdminEvent("dispatch_exhausted", {
     order_id: Number(order.id), order_no: orderNo(order),
@@ -1357,11 +1509,11 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.1 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.2 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.7.1",
+    version: "5.7.2",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -4061,6 +4213,8 @@ async function cancelIntakeRide(event, command) {
 
 async function handleDispatchBotTagged(event, incomingText) {
   // D6：接單/抵達回報僅限派單群組與 Intake 群組，其他群組/私訊不受理。
+  // v5.7.2 例外：LINE 群組共用池接單不做車隊隔離（見
+  // onDispatchExhausted 註解），App 派單才依司機歸屬車隊隔離。
   const dispatchGroupIds = typeof getDispatchGroupIds === "function"
     ? getDispatchGroupIds() : ["C72bb1066c19a12f1655218370fb7f30a"];
   const inDispatchGroup = event.source?.type === "group" &&
@@ -4445,11 +4599,16 @@ app.post("/api/driver/login", async (req, res) => {
       status: driver.status === "offline" ? "available" : driver.status
     });
 
+    // v5.7.2：登入回歸屬車隊與該車隊回金規則（JWT fleet 僅顯示
+    // 提示，授權一律以伺服器對照表即時判定，改車隊立即生效）。
+    const driverFleetId = await resolveDriverFleet(driver);
+    const rebateRule = await rebateRuleForFleet(driverFleetId);
     const token = jwt.sign(
       {
         driverId: driver.id,
         username: driver.username,
-        name: driver.name
+        name: driver.name,
+        fleet: driverFleetId
       },
       process.env.JWT_SECRET,
       { expiresIn: "7d", algorithm: "HS256" }
@@ -4465,7 +4624,12 @@ app.post("/api/driver/login", async (req, res) => {
         vehicle: driver.vehicle,
         vehicle_id: driver.vehicle_id,
         member_role: driver.member_role,
-        status: driver.status
+        status: driver.status,
+        fleet: driverFleetId,
+        fleet_brand: fleetBrand(driverFleetId),
+        rebate_multiplier: rebateRule.multiplier,
+        rebate_fixed_add: rebateRule.fixed_add,
+        min_fare: rebateRule.min_fare
       }
     });
   } catch (error) {
@@ -4483,6 +4647,9 @@ app.post("/api/driver/register", async (req, res) => {
     const plate = String(req.body.plate || "").trim().toUpperCase();
     const vehicle = String(req.body.vehicle || req.body.vehicleModel || "").trim();
     const vehicleName = String(req.body.vehicleName || "").trim();
+    // v5.7.2：自助註冊選車隊（未給預設 otz，不合法回 400）。
+    const fleet = parseFleetSelection(req.body.fleet);
+    if (!fleet) return invalidFleetResponse(res);
 
     if (!name || !username || !phone || password.length < 8 || password.length > 200 ||
         name.length > 50 || username.length > 64 || phone.length > 20 ||
@@ -4541,10 +4708,12 @@ app.post("/api/driver/register", async (req, res) => {
       vehicle: assignedVehicle?.model || vehicle || vehicleName || null,
       vehicle_id: assignedVehicle?.id || null,
       member_role: "driver",
+      fleet,
       // A4：自助註冊預設停用待審核，管理員啟用後才能登入接單。
       status: "offline",
       is_active: false
     });
+    await persistDriverFleet(driver.id, fleet);
 
     await createAuditLog({
       actor_type: "driver",
@@ -4552,7 +4721,8 @@ app.post("/api/driver/register", async (req, res) => {
       action: "driver.self_register",
       entity_type: "driver",
       entity_id: String(driver.id),
-      details: { username, phone, plate, vehicle, vehicle_name: vehicleName }
+      details: { username, phone, plate, vehicle,
+        vehicle_name: vehicleName, fleet }
     });
 
     res.status(201).json({
@@ -4564,6 +4734,8 @@ app.post("/api/driver/register", async (req, res) => {
       vehicle: driver.vehicle,
       status: driver.status,
       is_active: driver.is_active,
+      fleet,
+      fleet_brand: fleetBrand(fleet),
       message: "註冊完成，待管理員審核啟用後即可登入"
     });
   } catch (error) {
@@ -4572,17 +4744,29 @@ app.post("/api/driver/register", async (req, res) => {
   }
 });
 
-app.get("/api/admin/orders", adminAuth, async (_req, res) => {
+app.get("/api/admin/orders", adminAuth, async (req, res) => {
   try {
+    // v5.7.2：?fleet=otz|syd|ntr|all 篩選（未給=全部）。
+    const fleetFilter = parseFleetFilter(req.query?.fleet);
+    if (!fleetFilter) return invalidFleetResponse(res);
     const state = await readV570State().catch(() => ({ extras: {} }));
     const offers = await readDispatchOffers().catch(() => ({}));
+    const fleetMap = await readDriverFleetMap();
     const driversById = Object.fromEntries(
       (await listDrivers().catch(() => [])).map(d => [String(d.id), d]));
-    res.json((await listOrders()).map(order => {
+    const orders = filterByFleet(await listOrders(), fleetFilter,
+      order => orderFleet(order));
+    res.json(orders.map(order => {
       const extras = state.extras[String(order.id)] || {};
       const offer = offers[String(order.id)] || null;
+      const assignedDriver = order.assigned_driver_id
+        ? driversById[String(order.assigned_driver_id)] : null;
       return {
         ...maskOrderForAdmin(order),
+        fleet: orderFleet(order),
+        fleet_brand: fleetBrand(orderFleet(order)),
+        assigned_driver_fleet: assignedDriver
+          ? driverFleet(assignedDriver, fleetMap) : null,
         arrived_at: extras.arrived_at || null,
         boarded_at: extras.boarded_at || null,
         urge_count: Number(extras.urge_count) || 0,
@@ -4613,10 +4797,15 @@ app.get("/api/admin/orders", adminAuth, async (_req, res) => {
   }
 });
 
-app.get("/api/admin/drivers", adminAuth, async (_req, res) => {
+app.get("/api/admin/drivers", adminAuth, async (req, res) => {
   try {
+    // v5.7.2：?fleet=otz|syd|ntr|all 篩選（未給=全部）。
+    const fleetFilter = parseFleetFilter(req.query?.fleet);
+    if (!fleetFilter) return invalidFleetResponse(res);
     // v5.6.6：附司機即時定位年齡與地圖連結供後台顯示（不設過期離線）。
-    const drivers = await listDrivers();
+    const fleetMap = await readDriverFleetMap();
+    const drivers = filterByFleet(await listDrivers(), fleetFilter,
+      driver => driverFleet(driver, fleetMap));
     const missState = await readDriverMissState();
     const v570State = await readV570State().catch(() => ({ wallets: {} }));
     res.json(stripPasswordHash(drivers.map(driver => {
@@ -4625,7 +4814,7 @@ app.get("/api/admin/drivers", adminAuth, async (_req, res) => {
       const hasLocation = driver.current_latitude != null &&
         driver.current_longitude != null;
       return {
-        ...driver,
+        ...withDriverFleet(driver, fleetMap),
         location_age_seconds: Number.isFinite(locatedAt)
           ? Math.max(0, Math.round((Date.now() - locatedAt) / 1000)) : null,
         location_maps_url: hasLocation
@@ -4642,6 +4831,37 @@ app.get("/api/admin/drivers", adminAuth, async (_req, res) => {
         wallet_can_accept: walletEntry(v570State, driver.id).balance > 0
       };
     })));
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// v5.7.2 後台車隊統計：各車隊司機/訂單數與回金總額，
+// ?fleet= 指定時 selected 為該車隊（all 為總計），fleets 永遠
+// 回三車隊明細供後台對照。回金總額依 order_extras 實際扣款
+// 紀錄彙總；完成逾 3 天的 extras 清理後不再計入（rebate_scope
+// 揭露，不假裝全歷史）。訂單範圍同 listOrders 近 500 筆。
+app.get("/api/admin/fleet-stats", adminAuth, async (req, res) => {
+  try {
+    const fleetFilter = parseFleetFilter(req.query?.fleet);
+    if (!fleetFilter) return invalidFleetResponse(res);
+    const [orders, drivers, state, fleetMap, settings] = await Promise.all([
+      listOrders(), listDrivers(),
+      readV570State().catch(() => ({ extras: {} })),
+      readDriverFleetMap(), ensureFleetSettings()]);
+    const stats = summarizeFleetStats({
+      orders, drivers, extrasByOrderId: state.extras || {},
+      driverFleetMap: fleetMap, settings });
+    res.json({
+      fleet_filter: fleetFilter,
+      selected: fleetFilter === "all"
+        ? stats.totals : stats.fleets[fleetFilter],
+      fleets: stats.fleets,
+      totals: stats.totals,
+      fleet_rebate: parseFleetRebateSettings(settings),
+      rebate_scope: "order_extras_retention",
+      rebate_note: "回金總額依訂單附加狀態實際扣款紀錄彙總（近500筆訂單；完成逾3天清理後不計）"
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -4704,6 +4924,9 @@ app.post("/api/admin/drivers", adminAuth, async (req, res) => {
   try {
     const username = String(req.body.username || "").trim();
     const password = String(req.body.password || "");
+    // v5.7.2：後台新增司機選車隊（未給預設 otz，不合法回 400）。
+    const fleet = parseFleetSelection(req.body.fleet);
+    if (!fleet) return invalidFleetResponse(res);
 
     if (!req.body.name || String(req.body.name).length > 50 || !username ||
         username.length > 64 || password.length < 8 || password.length > 200 ||
@@ -4744,11 +4967,13 @@ app.post("/api/admin/drivers", adminAuth, async (req, res) => {
       vehicle: assignedVehicle?.model || null,
       vehicle_id: assignedVehicle?.id || null,
       member_role: memberRole,
+      fleet,
       status: "available",
       is_active: true
     });
+    await persistDriverFleet(driver.id, fleet);
 
-    await createAuditLog({ actor_type: "admin", action: "member.create", entity_type: "driver", entity_id: String(driver.id), details: { username, member_role: memberRole } });
+    await createAuditLog({ actor_type: "admin", action: "member.create", entity_type: "driver", entity_id: String(driver.id), details: { username, member_role: memberRole, fleet } });
 
     res.json({
       id: driver.id,
@@ -4760,7 +4985,9 @@ app.post("/api/admin/drivers", adminAuth, async (req, res) => {
       vehicle_id: driver.vehicle_id,
       member_role: driver.member_role,
       status: driver.status,
-      is_active: driver.is_active
+      is_active: driver.is_active,
+      fleet,
+      fleet_brand: fleetBrand(fleet)
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -4805,9 +5032,12 @@ app.delete("/api/admin/drivers/all", adminAuth, async (req, res) => {
     await updateSetting(DRIVER_MISS_STATE_SETTING, {}).catch(() => {});
     // v5.7.0：司機全刪時錢包一併清空，避免新帳號沿用舊餘額。
     await updateSetting(DRIVER_WALLETS_SETTING, {}).catch(() => {});
+    // v5.7.2：車隊歸屬對照一併清空，避免新帳號沿用舊歸屬。
+    await updateSetting(DRIVER_FLEETS_SETTING, {}).catch(() => {});
     if (typeof cachedSettings === "object" && cachedSettings) {
       cachedSettings = { ...cachedSettings,
-        [DRIVER_MISS_STATE_SETTING]: {}, [DRIVER_WALLETS_SETTING]: {} };
+        [DRIVER_MISS_STATE_SETTING]: {}, [DRIVER_WALLETS_SETTING]: {},
+        [DRIVER_FLEETS_SETTING]: {} };
     }
     await createAuditLog({
       actor_type: "admin",
@@ -4841,7 +5071,7 @@ app.post("/api/admin/drivers/:id/vehicle", adminAuth, async (req, res) => {
       vehicle: vehicle?.model || null
     });
     await createAuditLog({ actor_type: "admin", action: "driver.vehicle.update", entity_type: "driver", entity_id: String(driver.id), details: { vehicle_id: updated.vehicle_id } });
-    res.json(stripPasswordHash(updated));
+    res.json(stripPasswordHash(await enrichDriverFleet(updated)));
   } catch (error) {
     if (error.message === "DRIVER_NOT_FOUND" || String(error.code) === "PGRST116") {
       return res.status(404).json({ error: "找不到司機或車輛" });
@@ -4859,7 +5089,44 @@ app.post("/api/admin/drivers/:id/toggle", adminAuth, async (req, res) => {
       status: driver.is_active ? "offline" : "available"
     });
     await createAuditLog({ actor_type: "admin", action: "driver.toggle", entity_type: "driver", entity_id: String(driver.id), details: { is_active: updated.is_active } });
-    res.json(stripPasswordHash(updated));
+    res.json(stripPasswordHash(await enrichDriverFleet(updated)));
+  } catch (error) {
+    if (error.message === "DRIVER_NOT_FOUND") {
+      return res.status(404).json({ error: "找不到司機" });
+    }
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// v5.7.2 後台改司機歸屬車隊：寫 settings 對照表（權威）並鏡像
+// drivers.fleet（欄位未建時 db.js 自動退回）；改完釋放其目前
+// 跨車隊派單並觸發補派，立即生效不需司機重新登入。
+app.put("/api/admin/drivers/:id/fleet", adminAuth, async (req, res) => {
+  try {
+    const fleet = parseFleetSelection(req.body?.fleet);
+    if (!fleet || req.body?.fleet === undefined ||
+        String(req.body.fleet).trim() === "") {
+      return invalidFleetResponse(res);
+    }
+    const driver = await getDriverById(Number(req.params.id));
+    const previousFleet = await resolveDriverFleet(driver);
+    await persistDriverFleet(driver.id, fleet);
+    const updated = await updateDriver(driver.id, { fleet })
+      .catch(error => {
+        console.error("Driver fleet mirror update failed:",
+          error?.message || error);
+        return driver;
+      });
+    await createAuditLog({ actor_type: "admin",
+      action: "driver.fleet.update", entity_type: "driver",
+      entity_id: String(driver.id),
+      details: { fleet, previous_fleet: previousFleet } });
+    if (previousFleet !== fleet) {
+      await releaseDriverOffers(driver.id, "fleet_changed").catch(() => {});
+      void sweepDispatchOffers().catch(() => {});
+    }
+    res.json(stripPasswordHash({
+      ...updated, fleet, fleet_brand: fleetBrand(fleet) }));
   } catch (error) {
     if (error.message === "DRIVER_NOT_FOUND") {
       return res.status(404).json({ error: "找不到司機" });
@@ -4888,17 +5155,32 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
       return res.status(404).json({ error: "找不到可用司機" });
     }
 
+    // v5.7.2：訂單只派給該車隊司機；後台人工跨車隊派單須明示
+    // force:true（同餘額不足強制派單慣例），並記 audit 覆寫。
+    const driverFleetId = await resolveDriverFleet(driver);
+    const fleetMismatch = driverFleetId !== orderFleet(order);
+    if (fleetMismatch && req.body.force !== true) {
+      return res.status(409).json({
+        error: `此訂單為 ${fleetBrand(orderFleet(order))}，司機屬 ${fleetBrand(driverFleetId)}，不可跨車隊派單（force 強制派單除外）`,
+        code: "FLEET_MISMATCH",
+        order_fleet: orderFleet(order), driver_fleet: driverFleetId
+      });
+    }
+
     // v5.7.0 儲值回金：餘額不足不派單；後台人工派單可 force 強制
-    // （完成時照扣回金，餘額可為負，之後不可接單直到加值）。
+    // （完成時照訂單車隊規則扣回金，餘額可為負，之後不可接單）。
     const assignWallet = await driverWalletSummary(driver.id);
-    const assignCheck = walletCanAcceptOrder(
-      assignWallet.balance, order.estimated_fare);
+    const assignCheck = await walletCheckForOrder(
+      assignWallet.balance, order);
     if (!assignCheck.ok && req.body.force !== true) {
       maybeEmitLowBalance(driver, assignWallet, order);
       return res.status(409).json({
         error: "司機儲值餘額不足，無法派單（可先加值，或 force 強制派單）",
         code: "WALLET_INSUFFICIENT", wallet: assignWallet,
-        estimated_rebate: assignCheck.estimated_rebate
+        estimated_rebate: assignCheck.estimated_rebate,
+        fleet: assignCheck.fleet,
+        rebate_multiplier: assignCheck.rebate_multiplier,
+        rebate_fixed_add: assignCheck.rebate_fixed_add
       });
     }
 
@@ -4912,7 +5194,7 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
     const updated = await claimOrder(order.id, driver.id, finalFare);
     await clearDispatchOffer(order.id).catch(() => {});
 
-    await createAuditLog({ actor_type: "admin", action: "order.assign", entity_type: "order", entity_id: String(order.id), details: { driver_id: driver.id, final_fare: updated.final_fare } });
+    await createAuditLog({ actor_type: "admin", action: "order.assign", entity_type: "order", entity_id: String(order.id), details: { driver_id: driver.id, final_fare: updated.final_fare, order_fleet: orderFleet(order), driver_fleet: driverFleetId, fleet_override: fleetMismatch } });
 
     // 派單已成功寫入 DB：LINE 通知失敗不可回 500 假裝派單失敗
     // （後台重試會撞已接單），改回成功＋notification_failed 供人工確認。
@@ -4923,6 +5205,8 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
     });
 
     res.json({ ...stripOrderForDriver(updated, driver.id),
+      fleet: orderFleet(order), driver_fleet: driverFleetId,
+      fleet_override: fleetMismatch,
       notification_failed: notificationFailed });
   } catch (error) {
     if (sendClaimError(res, error)) return;
@@ -5004,6 +5288,13 @@ app.post("/api/admin/orders/:id/action", adminAuth, async (req, res) => {
     res.json({ ...stripOrderForDriver(updated, updated.assigned_driver_id),
       notification_failed: notificationFailed,
       rebate: rebateResult?.rebate ?? null,
+      rebate_detail: rebateResult ? {
+        fleet: rebateResult.fleet,
+        multiplier: rebateResult.multiplier,
+        fixed_add: rebateResult.fixed_add,
+        effective_fare: rebateResult.effective_fare,
+        min_fare: rebateResult.min_fare
+      } : null,
       wallet: rebateResult?.wallet
         ? walletSummary(rebateResult.wallet.balance) : null });
   } catch (error) {
@@ -5042,11 +5333,15 @@ const INTERNAL_SETTINGS_KEYS = new Set([
   LINE_MUTED_SOURCES_SETTING, HUMAN_ONLY_CUSTOMERS_SETTING,
   BOT_PAUSED_CUSTOMERS_SETTING, CUSTOMER_DISPLAY_NAMES_SETTING,
   DRIVER_WALLETS_SETTING, ORDER_EXTRAS_SETTING, DRIVER_MISS_STATE_SETTING,
-  DISPATCH_OFFERS_SETTING
+  DISPATCH_OFFERS_SETTING, DRIVER_FLEETS_SETTING
 ]);
 function publicSettings(settings) {
-  return Object.fromEntries(Object.entries(settings || {})
-    .filter(([key]) => !INTERNAL_SETTINGS_KEYS.has(key)));
+  return {
+    ...Object.fromEntries(Object.entries(settings || {})
+      .filter(([key]) => !INTERNAL_SETTINGS_KEYS.has(key))),
+    // v5.7.2：每車隊回金規則永遠回完整值（含預設），後台直接顯示。
+    [FLEET_REBATE_SETTING]: parseFleetRebateSettings(settings || {})
+  };
 }
 
 app.get("/api/admin/settings", adminAuth, async (_req, res) => {
@@ -5062,7 +5357,9 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
   try {
     const allowed = new Set([
       "fleet_name", "base_fare", "per_km", "per_minute", "default_toll",
-      "night_surcharge", "line_welcome_message", "ignored_keywords", "receipt_prefix"
+      "night_surcharge", "line_welcome_message", "ignored_keywords", "receipt_prefix",
+      // v5.7.2：每車隊回金乘數與固定加額（物件，部分更新合併）。
+      FLEET_REBATE_SETTING
     ]);
     const entries = Object.entries(req.body || {}).filter(([key]) => allowed.has(key));
 
@@ -5076,8 +5373,21 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
       night_surcharge: value => Number.isFinite(value) && value >= 0 && value <= 100000,
       default_toll: value => Number.isFinite(value) && value >= 0 && value <= 100000
     };
+    // fleet_rebate 先驗證並正規化為完整三車隊設定再寫入。
+    const fleetRebateEntry = entries.find(
+      ([key]) => key === FLEET_REBATE_SETTING);
+    if (fleetRebateEntry) {
+      const normalized = normalizeFleetRebateInput(
+        fleetRebateEntry[1], await ensureFleetSettings());
+      if (normalized.error) {
+        return res.status(400).json({ error: normalized.error });
+      }
+      fleetRebateEntry[1] = normalized.value;
+    }
     for (const [key, value] of entries) {
-      if (key in numericRules) {
+      if (key === FLEET_REBATE_SETTING) {
+        continue; // 已於上方驗證
+      } else if (key in numericRules) {
         if (typeof value !== "number" || !numericRules[key](value)) {
           return res.status(400).json({ error: `設定 ${key} 須為有效數值` });
         }
@@ -5092,6 +5402,11 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
     }
 
     for (const [key, value] of entries) await updateSetting(key, value);
+    if (fleetRebateEntry) {
+      cachedSettings = { ...cachedSettings,
+        [FLEET_REBATE_SETTING]: fleetRebateEntry[1] };
+      fleetSettingsCacheLoaded = true;
+    }
     await createAuditLog({
       actor_type: "admin", action: "settings.update", entity_type: "settings",
       details: Object.fromEntries(entries)
@@ -5468,8 +5783,23 @@ app.get("/api/driver/me", driverJwtAuth, async (req, res) => {
 
     const missEntry = driverMissEntry(await readDriverMissState(), driver.id);
     const wallet = await driverWalletSummary(driver.id).catch(() => null);
+    // v5.7.2：profile 回歸屬車隊、回金規則與可查看車隊
+    // （切換查看僅顯示用，後端只回自己車隊訂單）。
+    const driverFleetId = await resolveDriverFleet(driver);
+    const rebateRule = await rebateRuleForFleet(driverFleetId);
     res.json({
       wallet,
+      fleet: driverFleetId,
+      fleet_brand: fleetBrand(driverFleetId),
+      rebate_multiplier: rebateRule.multiplier,
+      rebate_fixed_add: rebateRule.fixed_add,
+      min_fare: rebateRule.min_fare,
+      fleet_rebate: await readFleetRebate(),
+      can_view_fleets: [driverFleetId],
+      available_fleets: ["otz", "syd", "ntr"].map(id => ({
+        id, code: fleetCode(id), brand: fleetBrand(id),
+        is_own: id === driverFleetId
+      })),
       id: driver.id,
       name: driver.name,
       username: driver.username,
@@ -5528,12 +5858,19 @@ app.get("/api/driver/orders", driverJwtAuth, async (req, res) => {
   try {
     const orders = await listOrders();
     const driver = await getDriverById(req.driver.driverId);
+    // v5.7.2：待接單只看自己車隊；?fleet= 切換僅顯示用，
+    // 切到別車隊待接清單為空（已接的自己訂單仍顯示）。
+    const ownFleet = await resolveDriverFleet(driver);
+    const viewFleet = parseDriverViewFleet(req, res, ownFleet);
+    if (!viewFleet) return;
+    const rebateRule = await rebateRuleForFleet(ownFleet);
     const ownOrders = orders.filter(order =>
       order.status === "accepted" &&
       Number(order.assigned_driver_id) === Number(driver.id)
     );
     const pendingOrders = orders.filter(order =>
-      order.status === "pending" && !isFutureReservation(order));
+      order.status === "pending" && !isFutureReservation(order) &&
+      viewFleet === ownFleet && orderFleet(order) === ownFleet);
     const wallet = await driverWalletSummary(driver.id);
     // 單人遞補派單：待接單只顯示目前派給我的（15 秒倒計時內）；
     // 無派單的 pending 觸發補派（我可能是最近者），逾時的觸發遞補。
@@ -5551,7 +5888,9 @@ app.get("/api/driver/orders", driverJwtAuth, async (req, res) => {
         const offer = offers[String(order.id)];
         return offerIsActive(offer) &&
           Number(offer.current_driver_id) === Number(driver.id) &&
-          walletCanAcceptOrder(wallet.balance, order.estimated_fare).ok;
+          walletCanAcceptOrder(wallet.balance, order.estimated_fare,
+            rebateRule.multiplier, rebateRule.fixed_add,
+            rebateRule.min_fare).ok;
       })
       .map(order => {
         const offer = offers[String(order.id)];
@@ -5673,12 +6012,23 @@ async function handleDriverClaimOrder(req, res) {
       return res.status(403).json({ error: "司機帳號已停用" });
     }
 
+    // v5.7.2：跨車隊不可接單（即時單與預約單都擋；LINE 群組
+    // 共用池接單為例外，不經此 endpoint）。
+    const driverFleetId = await resolveDriverFleet(driver);
+    if (driverFleetId !== orderFleet(order)) {
+      return res.status(403).json({
+        error: `此訂單為 ${fleetBrand(orderFleet(order))}，您屬 ${fleetBrand(driverFleetId)}，不可跨車隊接單`,
+        code: "FLEET_MISMATCH",
+        order_fleet: orderFleet(order), driver_fleet: driverFleetId
+      });
+    }
+
     // v5.7.0 儲值回金：餘額 <=0 或不足扣預估回金不可接單
-    // （即時單與預約單都擋；派單列表/推播亦已過濾）。
+    // （即時單與預約單都擋；預估回金依訂單車隊規則、低消後計算）。
     if (typeof driverWalletSummary === "function" &&
         typeof walletCanAcceptOrder === "function") {
       const wallet = await driverWalletSummary(driver.id);
-      const check = walletCanAcceptOrder(wallet.balance, order.estimated_fare);
+      const check = await walletCheckForOrder(wallet.balance, order);
       if (!check.ok) {
         if (typeof maybeEmitLowBalance === "function") {
           maybeEmitLowBalance(driver, wallet, order);
@@ -5686,7 +6036,11 @@ async function handleDriverClaimOrder(req, res) {
         return res.status(403).json({
           error: "儲值餘額不足，無法接單，請聯絡車隊後台加值",
           code: "WALLET_INSUFFICIENT", wallet,
-          estimated_rebate: check.estimated_rebate
+          estimated_rebate: check.estimated_rebate,
+          fleet: check.fleet,
+          rebate_multiplier: check.rebate_multiplier,
+          rebate_fixed_add: check.rebate_fixed_add,
+          min_fare: check.min_fare
         });
       }
     }
@@ -5763,6 +6117,7 @@ async function handleDriverClaimOrder(req, res) {
     });
 
     res.json({ ...stripOrderForDriver(updated, driver.id),
+      fleet: orderFleet(order), driver_fleet: driverFleetId,
       claim: claimInfo,
       notification_failed: notificationFailed });
   } catch (error) {
@@ -6059,8 +6414,13 @@ app.post("/api/driver/orders/:id/action", driverJwtAuth, async (req, res) => {
           distance_source: trackKm !== null ? "track" : "app",
           duration_source: boardedMinutes !== null ? "server" : "app" };
       }
+      // 司機端最後跟客人收取金額套用該車隊低消（OTZ100/SYD150/
+      // NTR120，跳錶金額已含低消；無跳錶時以低消為下限），
+      // 等候費另加；回金再依此應收計算。
+      const minFare = meterRatesForFleet(fleet).min_fare;
       const baseFare = meter ? meter.amount
-        : Number(order.final_fare || order.estimated_fare) || 0;
+        : Math.max(Number(order.final_fare || order.estimated_fare) || 0,
+            minFare);
       const finalFare = baseFare + waiting.waiting_fee;
       const detailLines = String(order.ride_details || "")
         .split("\n")
@@ -6124,7 +6484,8 @@ app.post("/api/driver/orders/:id/action", driverJwtAuth, async (req, res) => {
       await updateDriver(req.driver.driverId, { status: "available" })
         .catch(error => console.error("Driver reset after complete failed:",
           error?.message || error));
-      // 儲值回金：依 final_fare 百位數×10 扣款（冪等）。
+      // 儲值回金：依訂單車隊規則扣款（應收套低消後百位數×乘數
+      // +固定加額，冪等）。
       const rebateResult = await deductRebateForOrder(updated, finalFare)
         .catch(error => {
           console.error("Rebate deduction failed:", error?.message || error);
@@ -6152,6 +6513,13 @@ app.post("/api/driver/orders/:id/action", driverJwtAuth, async (req, res) => {
         meter, waiting: waitingStatus(extras),
         waiting_fee: waiting.waiting_fee,
         rebate: rebateResult?.rebate ?? null,
+        rebate_detail: rebateResult ? {
+          fleet: rebateResult.fleet,
+          multiplier: rebateResult.multiplier,
+          fixed_add: rebateResult.fixed_add,
+          effective_fare: rebateResult.effective_fare,
+          min_fare: rebateResult.min_fare
+        } : null,
         wallet: rebateResult?.wallet
           ? walletSummary(rebateResult.wallet.balance) : wallet,
         track_saved: trackSaved,
@@ -6192,7 +6560,7 @@ app.post("/api/driver/status", driverJwtAuth, async (req, res) => {
       missEntry = driverMissEntry(await readDriverMissState(), req.driver.driverId);
     }
     res.json({
-      ...stripPasswordHash(updated),
+      ...stripPasswordHash(await enrichDriverFleet(updated)),
       miss_count: missEntry?.count ?? 0,
       miss_limit: DRIVER_MISS_LIMIT,
       auto_offline_at: missEntry?.auto_offline_at || null,
@@ -6210,10 +6578,20 @@ app.get("/api/driver/wallet", driverJwtAuth, async (req, res) => {
   try {
     const state = await readV570State();
     const entry = walletEntry(state, req.driver.driverId);
+    const driver = await getDriverById(req.driver.driverId)
+      .catch(() => ({ id: req.driver.driverId }));
+    const driverFleetId = await resolveDriverFleet(driver);
+    const rule = await rebateRuleForFleet(driverFleetId);
     res.json({
       driver_id: Number(req.driver.driverId),
+      fleet: driverFleetId,
+      fleet_brand: fleetBrand(driverFleetId),
+      rebate_multiplier: rule.multiplier,
+      rebate_fixed_add: rule.fixed_add,
+      min_fare: rule.min_fare,
+      fleet_rebate: await readFleetRebate(),
       ...walletSummary(entry.balance),
-      rebate_rule: "完成訂單依車資百位數×10 扣回金（100–199 扣 10、200–299 扣 20、未滿 100 不扣）",
+      rebate_rule: `完成訂單應收先套低消 ${rule.min_fare} 元，再依百位數×${rule.multiplier}+${rule.fixed_add} 扣回金（${fleetBrand(driverFleetId)}；例應收 970 扣 ${rebateForFare(970, rule.multiplier, rule.fixed_add)}）`,
       transactions: [...entry.transactions].reverse().slice(0, 50)
     });
   } catch (error) {
@@ -6227,8 +6605,13 @@ app.get("/api/admin/drivers/:id/wallet", adminAuth, async (req, res) => {
     const driver = await getDriverById(Number(req.params.id));
     const state = await readV570State();
     const entry = walletEntry(state, driver.id);
+    const driverFleetId = await resolveDriverFleet(driver);
+    const rule = await rebateRuleForFleet(driverFleetId);
     res.json({
       driver_id: Number(driver.id), driver_name: driver.name,
+      fleet: driverFleetId, fleet_brand: fleetBrand(driverFleetId),
+      rebate_multiplier: rule.multiplier,
+      rebate_fixed_add: rule.fixed_add, min_fare: rule.min_fare,
       ...walletSummary(entry.balance),
       transactions: [...entry.transactions].reverse().slice(0, 100)
     });
@@ -8108,5 +8491,5 @@ runOrderCleanup();
 setInterval(runOrderCleanup, 24 * 60 * 60 * 1000).unref?.();
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.7.1 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.7.2 listening on ${port}`);
 });
