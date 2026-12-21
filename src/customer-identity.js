@@ -349,7 +349,7 @@ export function filterAdminCustomers(customers, query) {
 // （單次抓取上限優先給最近互動的客人）。
 export async function buildAdminCustomers({
   customers, settings, latestMessages, orders, profileResolver,
-  isHumanOnly = () => false, botPausedUntil = () => null, query = ""
+  isHumanOnly = () => false, botPausedUntil = () => null, botPausedReason = () => null, query = ""
 } = {}) {
   const latestOrders = latestOrderByCustomer(orders);
   const base = (customers || []).map(customer => {
@@ -364,6 +364,7 @@ export async function buildAdminCustomers({
       line_user_id_masked: maskLineUserId(userId),
       human_only: Boolean(key && isHumanOnly(fleet, userId)),
       bot_paused_until: key ? botPausedUntil(fleet, userId) : null,
+      bot_paused_reason: key ? botPausedReason(fleet, userId) : null,
       recent_message: (key && latestMessages?.[key]) || null,
       recent_order: (key && latestOrders.get(key)) || null,
       display_name: null,

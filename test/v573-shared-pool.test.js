@@ -23,12 +23,12 @@ const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url),
 const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
 
 test("version 5.7.5（package/lock/admin/server health）", () => {
-  assert.equal(pkg.version, "5.7.7");
-  assert.equal(lock.version, "5.7.7");
-  assert.equal(lock.packages[""].version, "5.7.7");
-  assert.match(serverSource, /V5\.7\.7 is running/u);
-  assert.match(serverSource, /version: "5\.7\.7"/u);
-  assert.match(adminHtml, /OTZ 車隊管理後台 V5\.7\.7/u);
+  assert.equal(pkg.version, "5.7.8");
+  assert.equal(lock.version, "5.7.8");
+  assert.equal(lock.packages[""].version, "5.7.8");
+  assert.match(serverSource, /V5\.7\.8 is running/u);
+  assert.match(serverSource, /version: "5\.7\.8"/u);
+  assert.match(adminHtml, /OTZ 車隊管理後台 V5\.7\.8/u);
   assert.ok(pkg.scripts.test.includes("test/v573-shared-pool.test.js"));
 });
 

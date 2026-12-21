@@ -9,7 +9,8 @@ import {
   parseRideRequest, parseRideFormSubmission, classifyRideSchedule, stripRouteFareQuestion,
   parseReservationText, formatTaipeiScheduleLabel, extractSingleAddressPickup,
   extractSinglePickupCandidate, isRideRequestOnlyText,
-  isPaymentNoticeText, hasExplicitRideSignal, isShortAckText, isBareReservationTimeText
+  isPaymentNoticeText, hasExplicitRideSignal, isShortAckText, isBareReservationTimeText,
+  classifyNonLocationPhrase
 } from "./parser.js";
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
@@ -299,6 +300,7 @@ const pendingMapsPickups = new Map();
 const locationDiagnosticsByEvent = new WeakMap();
 const pendingRideFormReplies = new Map();
 const pendingDispatchSearchPrompts = new Map();
+const nonLocationPhraseStreaks = new Map(); // sourceKey -> {count,lastAt}（v5.7.8 真人接手跡象）
 const recentRideDispatches = new Map();
 const dispatchSearchTimers = new Map();
 const recentLineWebhookEvents = [];
@@ -1608,7 +1610,21 @@ function botPausedUntil(settings, fleet, userId, nowMs = Date.now()) {
   }
   return null;
 }
-function toggleBotPausedList(list, fleet, userId, untilIso, nowMs = Date.now()) {
+function botPausedReason(settings, fleet, userId, nowMs = Date.now()) {
+  const key = humanOnlyCustomerKey(fleet, userId);
+  if (!key) return null;
+  const list = Array.isArray(settings?.[BOT_PAUSED_CUSTOMERS_SETTING])
+    ? settings[BOT_PAUSED_CUSTOMERS_SETTING] : [];
+  for (const entry of list) {
+    const entryKey = typeof entry === "object" && entry
+      ? normalizeHumanOnlyEntry(entry.key || entry) : normalizeHumanOnlyEntry(entry);
+    if (entryKey !== key) continue;
+    const untilMs = Date.parse(entry?.until || "");
+    if (Number.isFinite(untilMs) && untilMs > nowMs) return entry?.reason || "manual";
+  }
+  return null;
+}
+function toggleBotPausedList(list, fleet, userId, untilIso, nowMs = Date.now(), reason = "") {
   const key = humanOnlyCustomerKey(fleet, userId);
   const entries = (Array.isArray(list) ? list : [])
     .map(entry => {
@@ -1616,11 +1632,11 @@ function toggleBotPausedList(list, fleet, userId, untilIso, nowMs = Date.now()) 
         ? normalizeHumanOnlyEntry(entry.key || entry) : normalizeHumanOnlyEntry(entry);
       const untilMs = Date.parse(entry?.until || "");
       return entryKey && Number.isFinite(untilMs) && untilMs > nowMs
-        ? { key: entryKey, until: new Date(untilMs).toISOString() } : null;
+        ? { key: entryKey, until: new Date(untilMs).toISOString(), ...(entry?.reason ? { reason: String(entry.reason) } : {}) } : null;
     })
     .filter(Boolean)
     .filter(entry => entry.key !== key);
-  if (key && untilIso) entries.push({ key, until: untilIso });
+  if (key && untilIso) entries.push({ key, until: untilIso, ...(reason ? { reason } : {}) });
   return entries;
 }
 async function isBotPausedLineCustomer(event) {
@@ -1635,6 +1651,40 @@ async function isBotPausedLineCustomer(event) {
     return false;
   }
 }
+// 表單狀態連續非地點短語（v5.7.8）：真人在 OA 後台回覆不進 webhook，
+// 客人連回「上車通知/好的/有嗎」代表真人已接手。連續 2 則（30 分鐘內）
+// 自動暫停機器人 2 小時（同 bot_paused 機制、後台顯示），清表單狀態。
+async function noteNonLocationPhrase(event, kind) {
+  const key = getLineSourceKey(event);
+  const now = Date.now();
+  const prev = nonLocationPhraseStreaks.get(key);
+  const count = prev && now - prev.lastAt <= 30 * 60 * 1000 ? prev.count + 1 : 1;
+  nonLocationPhraseStreaks.set(key, { count, lastAt: now });
+  if (count < 2) return { count, paused: false };
+  nonLocationPhraseStreaks.delete(key);
+  const fleet = (typeof currentFleet === "function" ? currentFleet : () => "otz")(event);
+  const until = new Date(now + 2 * 60 * 60 * 1000).toISOString();
+  try {
+    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
+    const next = toggleBotPausedList(settings[BOT_PAUSED_CUSTOMERS_SETTING],
+      fleet, event.source.userId, until, now, "auto-human-takeover");
+    await updateSetting(BOT_PAUSED_CUSTOMERS_SETTING, next);
+    cachedSettings = { ...settings, [BOT_PAUSED_CUSTOMERS_SETTING]: next };
+    if (typeof createAuditLog === "function") {
+      await createAuditLog({ actor_type: "system", action: "customer.bot_pause_auto",
+        entity_type: "customer", entity_id: String(event.source.userId || ""),
+        details: { fleet, until, reason: "auto-human-takeover", kind } }).catch(() => {});
+    }
+  } catch (error) {
+    console.error("Auto bot pause failed:", error?.message || error);
+  }
+  if (typeof clearPendingRideFormState === "function") clearPendingRideFormState(event);
+  return { count, paused: true, until };
+}
+function resetNonLocationPhraseStreak(event) {
+  nonLocationPhraseStreaks.delete(getLineSourceKey(event));
+}
+
 // 真人手動聊天進行中：customers.is_manual_chat 且更新時間在 2 小時內
 // （LINE 手動聊天一次 60 分鐘，留緩衝；無時間戳視為進行中），
 // 或 manual_chat_updated_at 在 60 分鐘內。過期旗標不永久靜音。
@@ -1717,7 +1767,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.7 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.7.8 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1778,7 +1828,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.7.7",
+    version: "5.7.8",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1803,7 +1853,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.7.7",
+      backendVersion: "5.7.8",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2309,6 +2359,26 @@ async function handleText(event) {
   const incomingText = /^[１２12][。!！~～\s]*$/u.test(rawIncomingText)
     ? rawIncomingText.normalize("NFKC").replace(/[。!！~～\s]/gu, "")
     : rawIncomingText;
+  // 非地點短語（上車通知/有嗎/好的/稍等，v5.7.8）：表單進行中不解析
+  // 為地點、不報錯；連續 2 則視為真人接手，自動暫停機器人 2 小時。
+  if (event.source?.type === "user" &&
+      typeof classifyNonLocationPhrase === "function") {
+    const phrase = classifyNonLocationPhrase(incomingText);
+    const inFormState = Boolean(getPendingMapsPickup(event) ||
+      getPendingRideFormReply(event) || getPendingRideConfirmation(event) ||
+      getPendingQuoteOrder(event));
+    if (phrase && inFormState) {
+      const noted = await noteNonLocationPhrase(event, phrase.kind);
+      if (noted.paused) return;
+      if (phrase.kind === "progress") {
+        return reply(event.replyToken,
+          "還在幫您尋車中，有司機接單會馬上通知您，請稍等喔。",
+          { event, meta: { diagnostics: { reason: "progress_inquiry" } } });
+      }
+      return;
+    }
+    if (!phrase && inFormState) resetNonLocationPhraseStreak(event);
+  }
   // 短確認詞單獨出現（好/謝謝/收到/OK）：多半回真人客服，機器人不插話。
   // 例外：待確認 1/2、報價卡、尋車提示等明確叫車上下文照常處理。
   if (event.source?.type === "user" &&
@@ -5853,6 +5923,7 @@ app.get("/api/admin/customers", adminAuth, async (req, res) => {
       profileResolver: customerProfileResolver,
       isHumanOnly: (fleet, userId) => isHumanOnlyListed(settings, fleet, userId),
       botPausedUntil: (fleet, userId) => botPausedUntil(settings, fleet, userId),
+      botPausedReason: (fleet, userId) => botPausedReason(settings, fleet, userId),
       query: req.query?.q || req.query?.search || ""
     }));
   } catch (error) {
@@ -7609,7 +7680,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.7.7",
+    version: "5.7.8",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

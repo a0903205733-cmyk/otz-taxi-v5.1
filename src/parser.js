@@ -571,3 +571,23 @@ export function hasExplicitRideSignal(value, parsed, options = {}) {
   }
   return false;
 }
+
+// 非地點短語（v5.7.8）：表單進行中客人回「上車通知/有嗎/好的/稍等」
+// 多半在跟真人客服對話，絕不可解析為上下車地點或報「無法確認地點」。
+// 回傳 {kind: ack|progress|notice|dispatch} 或 null（可能是地點）。
+export function classifyNonLocationPhrase(value) {
+  const text = String(value || "").normalize("NFKC").trim()
+    .replace(/[。!！~～、,，\s]+$/u, "");
+  if (!text || text.length > 16) return null;
+  if (isShortAckText(text)) return { kind: "ack" };
+  if (/^(?:上車通知|下車通知|通知我|通知一下|記得通知|到了通知|通知)$/u.test(text)) {
+    return { kind: "notice" };
+  }
+  if (/^(?:有嗎|有車嗎|好了嗎|派車了嗎|找到車了嗎|找到車嗎|司機呢|車呢|還要多久|等多久|多久|進度|現在呢|然後呢|人呢)$/u.test(text)) {
+    return { kind: "progress" };
+  }
+  if (/^(?:稍等|等一下|等我一下|派車|幫我派車|找車|尋車中|還在找車|幫我找車)$/u.test(text)) {
+    return { kind: "dispatch" };
+  }
+  return null;
+}

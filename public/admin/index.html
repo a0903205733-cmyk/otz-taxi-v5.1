@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.7.7</title>
+<title>OTZ 車隊管理後台 V5.7.8</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -55,7 +55,7 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.7.7</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.7.8</span><span id="msg"></span></header>
 <main>
 <details class="panel" id="loginPanel"><summary>管理登入</summary><div class="details-body"><div class="toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
@@ -523,7 +523,7 @@ function renderCustomers(){
     const title=c.display_name||c.name||(c.display_name_status==="failed"?"名稱取得失敗":c.display_name_status==="pending"?"名稱載入中…":"LINE 客戶");
     const alias=c.display_name&&c.name&&c.name!==c.display_name?`<br>備註姓名：${esc(c.name)}`:"";
     const order=c.recent_order?`<br>最近訂單：${esc(c.recent_order.order_no)} ${esc(c.recent_order.pickup||"")} → ${esc(c.recent_order.destination||"")}${c.recent_order.created_at?"（"+fmtTime(c.recent_order.created_at)+"）":""}`:"<br>最近訂單：無";
-    return `<div class="card${c.human_only||c.bot_paused_until?" human":""}"><b>${esc(title)}</b>${alias}<br>車隊：${esc(c.fleet_brand||((c.fleet||"otz").toUpperCase()+"車隊"))}｜LINE ID：${esc(c.line_user_id_masked||"—")}<br>電話：${esc(c.phone||"未登記")}｜類型：${esc(c.customer_type)}<br>真人專屬：${c.human_only?"開（機器人不回復）":"關"}<br>機器人暫停：${c.bot_paused_until?"暫停至 "+fmtTime(c.bot_paused_until):"未暫停"}<br>最近訊息：${c.recent_message?esc(c.recent_message.content)+"（"+fmtTime(c.recent_message.created_at)+"）":"無"}${order}<br><button class="gray" onclick="editCustomer(${Number(c.id)||0})">編輯</button> <button class="${c.bot_paused_until?"red":"green"}" onclick="toggleBotPause(${Number(c.id)||0},${c.bot_paused_until?"false":"true"})">${c.bot_paused_until?"恢復機器人":"暫停機器人2小時"}</button> <button class="${c.human_only?"red":"green"}" onclick="toggleHumanOnly(${Number(c.id)||0},${c.human_only?"false":"true"})">${c.human_only?"取消真人專屬":"設為真人專屬"}</button></div>`;
+    return `<div class="card${c.human_only||c.bot_paused_until?" human":""}"><b>${esc(title)}</b>${alias}<br>車隊：${esc(c.fleet_brand||((c.fleet||"otz").toUpperCase()+"車隊"))}｜LINE ID：${esc(c.line_user_id_masked||"—")}<br>電話：${esc(c.phone||"未登記")}｜類型：${esc(c.customer_type)}<br>真人專屬：${c.human_only?"開（機器人不回復）":"關"}<br>機器人暫停：${c.bot_paused_until?"暫停至 "+fmtTime(c.bot_paused_until)+(c.bot_paused_reason==="auto-human-takeover"?"（自動偵測真人接手）":""):"未暫停"}<br>最近訊息：${c.recent_message?esc(c.recent_message.content)+"（"+fmtTime(c.recent_message.created_at)+"）":"無"}${order}<br><button class="gray" onclick="editCustomer(${Number(c.id)||0})">編輯</button> <button class="${c.bot_paused_until?"red":"green"}" onclick="toggleBotPause(${Number(c.id)||0},${c.bot_paused_until?"false":"true"})">${c.bot_paused_until?"恢復機器人":"暫停機器人2小時"}</button> <button class="${c.human_only?"red":"green"}" onclick="toggleHumanOnly(${Number(c.id)||0},${c.human_only?"false":"true"})">${c.human_only?"取消真人專屬":"設為真人專屬"}</button></div>`;
   }).join(""):(customerData.length?"找不到符合搜尋的客戶":"尚無客戶資料");
 }
 async function toggleHumanOnly(id,enabled){if(!confirm(enabled?"設為真人專屬後，機器人將完全不回復這位客人，確定？":"取消真人專屬，恢復機器人回復？"))return;await api(`/api/admin/customers/${id}/human-only`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({human_only:enabled})});await refresh()}
