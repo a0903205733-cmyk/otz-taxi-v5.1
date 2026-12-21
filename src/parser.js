@@ -578,6 +578,12 @@ export function hasExplicitRideSignal(value, parsed, options = {}) {
 export function classifyNonLocationPhrase(value) {
   const text = String(value || "").normalize("NFKC").trim()
     .replace(/[。!！~～、,，\s]+$/u, "");
+  // 人數/行李/車型資訊（v5.8.2）：客人回「總共四大兩小」「總共六件行李箱」
+  // 多半在回答真人客服提問。長度放寬至 24，kind=ride-info；
+  // 是否靜默由 server 依表單狀態判定（機器人表單詢問中照常處理）。
+  if (/^(?:明天|後天|今天)?(?:可以|能)?(?:更改|改)?[，,、\s]*(?:總共|共|一共)?\s*(?:[一二兩三四五六七八九十\d]+大[一二兩三四五六七八九十\d]+小|[一二兩三四五六七八九十\d]+\s*(?:個人|人|位|件行李箱|件行李|個行李箱|個行李|行李箱|行李)|行李\s*[一二兩三四五六七八九十\d]+\s*件|七人座|休旅車)$/u.test(text) && text.length <= 24) {
+    return { kind: "ride-info" };
+  }
   if (!text || text.length > 16) return null;
   if (isShortAckText(text)) return { kind: "ack" };
   if (/^(?:上車通知|下車通知|通知我|通知一下|記得通知|到了通知|通知)$/u.test(text)) {

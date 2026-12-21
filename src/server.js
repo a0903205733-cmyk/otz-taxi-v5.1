@@ -1828,7 +1828,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.8.1 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.8.2 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1889,7 +1889,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.8.1",
+    version: "5.8.2",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1914,7 +1914,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.8.1",
+      backendVersion: "5.8.2",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2213,6 +2213,24 @@ async function handleLineEventInner(event) {
   const sourceKey = getLineSourceKey(event);
   logIncomingMessage(event);
 
+  // LINE 手動聊天 standby 模式（v5.8.2 根因修復）：真人在 OA 後台
+  // 開手動聊天時，webhook 事件帶 mode:"standby"，機器人不應回覆。
+  // 先前未讀 event.mode，只靠 chatControl 事件/DB 旗標同步，
+  // 旗標沒同步就插話。standby 一律最前靜音並同步旗標；
+  // mode:"active" 代表機器人模式，清除殘留手動旗標。
+  if (event.source?.type === "user" && event.mode === "standby") {
+    await startHumanHandoff(sourceKey, "line-standby-mode").catch(() => {});
+    if (typeof syncManualChatFlag === "function") {
+      await syncManualChatFlag(event, true).catch(() => {});
+    }
+    console.log(`LINE standby (manual chat) held silent: ${sourceKey}`);
+    return;
+  }
+  if (event.source?.type === "user" && event.mode === "active" &&
+      typeof syncManualChatFlag === "function") {
+    syncManualChatFlag(event, false).catch(() => {});
+  }
+
   // 永久真人專屬名單：只紀錄、不回復、不轉發，由真人處理。
   if (typeof isHumanOnlyLineCustomer === "function" && await isHumanOnlyLineCustomer(event)) {
     console.log(`Human-only customer held for human: ${sourceKey}`);
@@ -2499,7 +2517,13 @@ async function handleText(event) {
       getPendingRideFormReply(event) || getPendingRideConfirmation(event) ||
       getPendingQuoteOrder(event));
     const quotedReply = Boolean(event.message?.quotedMessageId);
-    if (phrase && (inFormState || phrase.kind !== "dispatch")) {
+    if (phrase?.kind === "ride-info" && !inFormState) {
+      // 人數/行李資訊且不在機器人表單中：多半回答真人提問，靜默。
+      await noteNonLocationPhrase(event, phrase.kind);
+      return;
+    }
+    if (phrase && phrase.kind !== "ride-info" &&
+        (inFormState || phrase.kind !== "dispatch")) {
       // 進度/時間詢問（有嗎/到底15還是25/還要多久）一律靜默，
       // 不回尋車中、不解析地點；連續 2 則判定真人接手自動暫停。
       await noteNonLocationPhrase(event, phrase.kind);
@@ -7801,7 +7825,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.8.1",
+    version: "5.8.2",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

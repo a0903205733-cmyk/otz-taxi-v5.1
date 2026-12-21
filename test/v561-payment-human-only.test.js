@@ -92,7 +92,7 @@ test("human-only list: fleet scoped, toggle add/remove, object entries", () => {
   assert.equal(context.isHumanOnlyListed(
     { human_only_customers: [{ fleet: "syd", line_user_id: "Uxyz" }] }, "syd", "Uxyz"), true);
   // 名單內只紀錄不回復：logIncoming 後、任何回覆前 return
-  assert.match(serverSource, /logIncomingMessage\(event\);\s*\n\s*\n\s*\/\/ 永久真人專屬名單[\s\S]{0,200}isHumanOnlyLineCustomer\(event\)/u);
+  assert.match(serverSource, /logIncomingMessage\(event\);[\s\S]{0,900}永久真人專屬名單[\s\S]{0,200}isHumanOnlyLineCustomer\(event\)/u);
   // 後台一鍵切換
   assert.match(serverSource, /\/api\/admin\/customers\/:id\/human-only/u);
   assert.match(adminHtml, /toggleHumanOnly/u);
