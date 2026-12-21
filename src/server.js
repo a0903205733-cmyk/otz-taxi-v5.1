@@ -367,32 +367,37 @@ function broadcastOrderTaken(order, source) {
   });
 }
 
-// App 接單車訊（v5.6.6）：車牌/顏色/分鐘可自填，未填用預設車輛
-// （司機車牌 + 車輛顏色）；分鐘限 1–60 或「準時」，與 LINE 群組格式一致。
-function parseDriverClaimInfo(body, driver, vehicleColor) {
-  const input = body && typeof body === "object" ? body : {};
-  const plate = String(input.plate ?? driver?.plate ?? "").trim().toUpperCase();
-  const color = String(input.color ?? vehicleColor ?? "").trim();
-  const etaRaw = input.eta_minutes ?? input.etaMinutes ?? null;
+// App 接單車訊（v5.6.9）：車牌/顏色只讀司機帳號與預設車輛，
+// 不接受 App 手填覆寫；抵達分鐘由後端依司機定位 ETA 自動計算
+// （backendEtaMinutes），預約單提前接顯示「準時」。
+function parseDriverClaimInfo(body, driver, vehicleColor, backendEtaMinutes = null) {
+  const plate = String(driver?.plate ?? "").trim().toUpperCase();
+  const color = String(vehicleColor ?? "").trim();
   let eta = null;
-  if (etaRaw !== null && etaRaw !== "") {
-    if (String(etaRaw).trim() === "準時") {
-      eta = "準時";
-    } else {
-      const minutes = Number(etaRaw);
-      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) {
-        return { error: "抵達分鐘請填 1–60，或選準時" };
-      }
-      eta = minutes;
-    }
+  if (backendEtaMinutes === "準時") {
+    eta = "準時";
+  } else if (backendEtaMinutes !== null && backendEtaMinutes !== undefined) {
+    const minutes = Math.ceil(Number(backendEtaMinutes));
+    if (Number.isFinite(minutes) && minutes >= 1) eta = Math.min(minutes, 60);
   }
   if (plate && !/^[\p{L}\p{N}-]{2,12}$/u.test(plate)) {
-    return { error: "車牌格式不正確" };
+    return { error: "帳號車牌格式不正確，請聯絡車隊後台修正" };
   }
   if (color && (color.length > 8 || /[\d/]/u.test(color))) {
-    return { error: "車輛顏色格式不正確" };
+    return { error: "帳號車輛顏色格式不正確，請聯絡車隊後台修正" };
   }
   return { plate: plate || null, color: color || null, eta_minutes: eta };
+}
+
+// 預約單分流（v5.6.9）：預約時間在 30 分鐘後者進「預約單專區」，
+// 不進即時派單（不推播、不起 15 秒未接判定），司機可提前接，
+// 不受 20 分鐘車程限制；30 分鐘內到期的預約單視同即時單，
+// 適用 20 分鐘車程與 15 秒接單規則。
+function isFutureReservation(order, now = Date.now()) {
+  const RESERVATION_EARLY_MS = 30 * 60 * 1000;
+  if (!order?.is_reservation) return false;
+  const scheduledMs = Date.parse(order.scheduled_at || "");
+  return Number.isFinite(scheduledMs) && scheduledMs - now > RESERVATION_EARLY_MS;
 }
 
 function taipeiDateKey(value) {
@@ -402,6 +407,34 @@ function taipeiDateKey(value) {
     timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit"
   }).format(date);
 }
+
+// 預約單專區（v5.6.9）：未來 30 分鐘後到期的 pending 預約單，
+// 依預約時間排序；不適用 20 分鐘車程過濾（司機提前規劃），
+// 接單走同一 claim endpoint（後端對此類單跳過車程檢查、ETA 準時）。
+// 未接單司機不看客人電話/LINE id（stripOrderForDriver）。
+app.get("/api/driver/reservations", driverJwtAuth, async (req, res) => {
+  try {
+    const orders = await listOrders();
+    const reservations = orders
+      .filter(order => order.status === "pending" && isFutureReservation(order))
+      .sort((a, b) => String(a.scheduled_at).localeCompare(String(b.scheduled_at)))
+      .slice(0, 100);
+    res.json(reservations.map(order => {
+      const summary = driverOrderSummary(order);
+      return {
+        ...stripOrderForDriver(order, req.driver.driverId),
+        order_no: summary.order_no,
+        fleet: summary.fleet,
+        fleet_brand: summary.fleet_brand,
+        dispatch: summary.dispatch,
+        offered_at: null,
+        miss_deadline_at: null
+      };
+    }));
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 
 // 司機收入統計（v5.6.6）：只計 App 接單且已完成（assigned_driver_id
 // 為本人）；LINE 群組接單結案無 assigned_driver_id，不在此統計。
@@ -454,6 +487,7 @@ function haversineKm(lat1, lng1, lat2, lng2) {
 // 才推播；超出/離線/無座標不推（LINE 群組派單不受影響）。
 async function driverCanReceiveOrder(driverId, order) {
   try {
+    if (isFutureReservation(order)) return null;
     const driver = await getDriverById(driverId);
     if (!driver?.is_active || driver.status !== "available") return null;
     const nearby = await filterNearbyPickupOrders(driver, [order]);
@@ -536,7 +570,7 @@ function evaluateOfferedTimeouts(state, ordersById, now = Date.now()) {
     const entry = driverMissEntry(state, driverId);
     for (const [orderId, offeredAt] of Object.entries(entry.offered)) {
       const order = ordersById[orderId] || ordersById[Number(orderId)];
-      if (!order || order.status !== "pending") {
+      if (!order || order.status !== "pending" || isFutureReservation(order, now)) {
         delete entry.offered[orderId];
         continue;
       }
@@ -865,11 +899,11 @@ setInterval(() => {
     console.error("Driver missed-order sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.8 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.6.9 is running"));
 app.get("/health", async (_req, res) => {
   const checks = {
     app: "ok",
-    version: "5.6.8",
+    version: "5.6.9",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets: fleetChannelStatus(),
     google_maps: Boolean(process.env.GOOGLE_MAPS_API_KEY),
@@ -4237,7 +4271,7 @@ app.post("/api/admin/drivers", adminAuth, async (req, res) => {
 
 
 
-// v5.6.8：刪除全部未處理訂單（pending＋awaiting_customer，不可逆）。
+// v5.6.9：刪除全部未處理訂單（pending＋awaiting_customer，不可逆）。
 // 需 admin token＋確認文字；進行中/已完成/已取消保留；寫 audit log。
 app.delete("/api/admin/orders/pending", adminAuth, async (req, res) => {
   try {
@@ -4955,7 +4989,8 @@ app.get("/api/driver/orders", driverJwtAuth, async (req, res) => {
       order.status === "accepted" &&
       Number(order.assigned_driver_id) === Number(driver.id)
     );
-    const pendingOrders = orders.filter(order => order.status === "pending");
+    const pendingOrders = orders.filter(order =>
+      order.status === "pending" && !isFutureReservation(order));
     let nearbyOrders = await filterNearbyPickupOrders(driver, pendingOrders);
     // 防呆：已拒絕或派單逾 15 秒未接的訂單從該司機列表移除；
     // 首次顯示（線上待命）記錄 offered 起算倒數。
@@ -5033,6 +5068,10 @@ async function handleDriverRejectOrder(req, res) {
     if (order.status !== "pending") {
       return res.json({ ok: true, counted: false, error: "訂單已被接走或取消，不計次" });
     }
+    if (isFutureReservation(order)) {
+      // 預約單專區按拒絕只是不接此預約，不計連續未接。
+      return res.json({ ok: true, counted: false, error: "預約單不計未接次數" });
+    }
     let outcome;
     await withDriverMissState(async state => {
       outcome = recordDriverMiss(state, req.driver.driverId, order.id, "reject");
@@ -5087,16 +5126,23 @@ async function handleDriverClaimOrder(req, res) {
       try { vehicleColor = (await getVehicleById(driver.vehicle_id))?.color || null; }
       catch { /* 查不到顏色時以手填/空值處理 */ }
     }
-    const claimInfo = parseDriverClaimInfo(req.body, driver, vehicleColor);
+    let claimInfo;
+    if (isFutureReservation(order)) {
+      // 預約單提前接：不受 20 分鐘車程限制，抵達時間顯示準時。
+      claimInfo = parseDriverClaimInfo(req.body, driver, vehicleColor, "準時");
+    } else {
+      const nearby = await filterNearbyPickupOrders(driver, [order], { bypassCache: true });
+      if (!nearby.length) {
+        return res.status(409).json({
+          error: "此訂單距離目前位置超過 20 分鐘車程，或尚無定位，無法接單"
+        });
+      }
+      // 抵達分鐘由後端依司機當下定位到上車點 ETA 自動計算。
+      claimInfo = parseDriverClaimInfo(req.body, driver, vehicleColor,
+        nearby[0].pickup_eta_minutes);
+    }
     if (claimInfo.error) {
       return res.status(400).json({ error: claimInfo.error });
-    }
-
-    const nearby = await filterNearbyPickupOrders(driver, [order], { bypassCache: true });
-    if (!nearby.length) {
-      return res.status(409).json({
-        error: "此訂單距離目前位置超過 20 分鐘車程，或尚無定位，無法接單"
-      });
     }
 
     // 競態先接先得：claimOrder 為條件更新（pending 才成功），
@@ -6793,7 +6839,7 @@ async function driverJwtAuth(req, res, next) {
   }
 }
 
-// v5.6.8：已完成/已取消超過三天自動刪除——啟動時跑一次，之後每日定時。
+// v5.6.9：已完成/已取消超過三天自動刪除——啟動時跑一次，之後每日定時。
 async function runOrderCleanup() {
   try {
     const result = await cleanupExpiredOrders();
@@ -6816,5 +6862,5 @@ runOrderCleanup();
 setInterval(runOrderCleanup, 24 * 60 * 60 * 1000).unref?.();
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`OTZ/NTR/SYD V5.6.8 listening on ${port}`);
+  console.log(`OTZ/NTR/SYD V5.6.9 listening on ${port}`);
 });

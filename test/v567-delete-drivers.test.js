@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-// v5.6.8 刪除全部司機帳號：adminAuth 保護、確認文字、訂單保留、
+// v5.6.9 刪除全部司機帳號：adminAuth 保護、確認文字、訂單保留、
 // 刪除後列表空、audit log、後台二次確認按鈕。
 const serverSource = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 const dbSource = readFileSync(new URL("../src/db.js", import.meta.url), "utf8");
 const adminHtml = readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("version 5.6.8", () => assert.equal(pkg.version, "5.6.8"));
+test("version 5.6.9", () => assert.equal(pkg.version, "5.6.9"));
 
 test("API 路由存在且掛 adminAuth（未授權擋下）", () => {
   assert.match(serverSource,

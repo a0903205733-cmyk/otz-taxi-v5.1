@@ -39,6 +39,7 @@ function baseContext(extra = {}) {
 }
 const HELPERS = ["driverOrderSummary", "buildDriverRealtimeEvent",
   "broadcastDriverEvent", "broadcastOrderTaken", "parseDriverClaimInfo",
+  "isFutureReservation",
   "taipeiDateKey", "summarizeDriverIncome"];
 
 const SECRET_ORDER = {
@@ -100,19 +101,18 @@ test("broadcastOrderTaken 只送司機 client、不送 admin", () => {
   assert.ok(!sent.driver[0].includes("0912345678"));
 });
 
-test("接單車訊：預設車輛帶入、自填覆寫、分鐘驗證", () => {
+test("接單車訊：只讀帳號車牌/顏色，ETA 後端自動算（v5.6.9）", () => {
   const ctx = loadFunctions(baseContext(), HELPERS);
   const driver = { plate: "ABC-1234" };
   assert.deepEqual({ ...ctx.parseDriverClaimInfo({}, driver, "白色") },
     { plate: "ABC-1234", color: "白色", eta_minutes: null });
+  // 手填一律忽略
   assert.deepEqual({ ...ctx.parseDriverClaimInfo(
-    { plate: "xyz-9876", color: "黑", eta_minutes: 12 }, driver, "白色") },
-    { plate: "XYZ-9876", color: "黑", eta_minutes: 12 });
-  assert.equal(ctx.parseDriverClaimInfo({ eta_minutes: "準時" }, driver, null).eta_minutes, "準時");
-  for (const bad of [{ eta_minutes: 0 }, { eta_minutes: 61 },
-    { eta_minutes: 1.5 }, { plate: "!!" }, { color: "白2" }]) {
-    assert.ok(ctx.parseDriverClaimInfo(bad, driver, null).error, JSON.stringify(bad));
-  }
+    { plate: "xyz-9876", color: "黑", eta_minutes: 3 }, driver, "白色", 12) },
+    { plate: "ABC-1234", color: "白色", eta_minutes: 12 });
+  assert.equal(ctx.parseDriverClaimInfo({}, driver, null, "準時").eta_minutes, "準時");
+  assert.ok(ctx.parseDriverClaimInfo({}, { plate: "!!" }, null, 5).error);
+  assert.ok(ctx.parseDriverClaimInfo({}, driver, "白2", 5).error);
 });
 
 test("收入統計：只計本人已完成、台北日期分桶", () => {
@@ -170,7 +170,7 @@ function appClaimContext(world) {
     getOrder: async () => world.order,
     getDriverById: async id => ({ id, is_active: true, plate: "ABC-1234", vehicle_id: null }),
     getVehicleById: async () => null,
-    filterNearbyPickupOrders: async (_driver, orders) => orders,
+    filterNearbyPickupOrders: async (_driver, orders) => orders.map(o => ({ ...o, pickup_eta_minutes: 10 })),
     claimOrder: world.claimOrder,
     createAuditLog: async () => {},
     realtimeClients: new Map([
@@ -289,7 +289,7 @@ function dispatchContext(etaMinutes, extra = {}) {
       return { durationMin: etaMinutes, distanceKm: 8.5 };
     },
     ...extra
-  }), ["haversineKm", "filterNearbyPickupOrders", "driverCanReceiveOrder"]);
+  }), ["haversineKm", "isFutureReservation", "filterNearbyPickupOrders", "driverCanReceiveOrder"]);
   return { ctx, calls };
 }
 const NEAR_ORDER = { id: 501, fleet: "otz", status: "pending",
@@ -370,7 +370,7 @@ function missContext() {
     DRIVER_MISS_LIMIT: 5,
     DRIVER_MISS_WINDOW_MS: 15000
   }), ["parseDriverMissState", "driverMissEntry", "recordDriverMiss",
-    "resetDriverMiss", "evaluateOfferedTimeouts"]);
+    "resetDriverMiss", "isFutureReservation", "evaluateOfferedTimeouts"]);
 }
 
 test("防呆：拒絕連續 5 次觸發自動下線，第 4 次不觸發", () => {
