@@ -36,7 +36,7 @@ function stub(t, results) {
 
 test("v5.11.10 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.11");
+  assert.equal(pkg.version, "5.11.12");
 });
 
 test("sub number differs accepted, original address kept, google coords used", async t => {

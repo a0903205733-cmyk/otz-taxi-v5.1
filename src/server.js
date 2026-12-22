@@ -1516,7 +1516,8 @@ function isCustomerCancelIntent(text) {
   if (/不要取消|別取消|不用取消|先不要取消/u.test(input)) return false;
   if (/取消費|取消政策|怎麼取消|如何取消|可以取消嗎|取消要收/u.test(input) &&
       !/我要取消|幫我取消/u.test(input)) return false;
-  if (/^取消(?:了|喔|哦|謝謝(?:你|您)?)?[。!！~～\s]*$/u.test(input)) return true;
+  if (/^(?:先|那就?|好[，,]?)?取消(?:了|喔|哦|吧|好了|謝謝(?:你|您)?)?[。!！~～\s]*$/u.test(input)) return true;
+  if (/^取消\s*(?:OTZ|SYD|NTR)-\d+[。!！~～\s]*$/iu.test(input)) return true;
   return /(?:取消叫車|我要取消|取消訂單|取消這筆|取消行程|取消預約|幫我取消|先不用了|不用車了|不要車了|不需要車了)/u.test(input);
 }
 
@@ -1799,7 +1800,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.11 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.12 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1860,7 +1861,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.11",
+    version: "5.11.12",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1885,7 +1886,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.11",
+      backendVersion: "5.11.12",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -8963,7 +8964,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.11",
+    version: "5.11.12",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
