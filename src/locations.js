@@ -482,17 +482,28 @@ function corroboratedCompleteAddress(parts, result) {
   if ((parts.city && formattedCity && formattedCity !== parts.city) ||
       (formattedDistrict && formattedDistrict !== parts.district) ||
       !formattedHouses.some(houseCompatible)) return false;
+  // v5.11.6：Google formatted 可能同時帶兩個門牌，如客人「2之11號」
+  // 回「新生路2之2號2之11號」、street_number component 只給「2之2號」。
+  // formatted 明確含客人完整門牌、且所有 formatted 門牌主號相同
+  // （上方縣市/鄉鎮檢查已過、路名下方再驗）時，component 之號不同
+  // 不再擋下；formatted 含不同主號門牌時不適用此放寬。
+  const houseBase = parts.house.split("-")[0];
+  const formattedExactHouse = parts.house.includes("-") && new RegExp(
+    `(?:^|[^\\d-])${parts.house}號`, "u").test(formatted) &&
+    formattedHouses.every(house => house.split("-")[0] === houseBase);
   const subpremiseNames = components
     .filter(component => component.types?.includes("subpremise"))
     .flatMap(componentNames)
     .map(name => name.replace(/^之/u, "").replace(/(?:樓|室|號)$/u, ""));
   const houseSub = parts.house.split("-")[1] || "";
-  if (subpremiseNames.some(name => name !== houseSub)) return false;
+  if (!formattedExactHouse &&
+      subpremiseNames.some(name => name !== houseSub)) return false;
   const roadBase = parts.road.match(/^[\p{Script=Han}]+(?:路|街|大道)/u)?.[0] || parts.road;
   if (!formatted.includes(roadBase)) return false;
   const route = components.find(component => component.types?.includes("route"));
   if (route && !componentNames(route).some(name =>
     parts.source.includes(name) && formatted.includes(name))) return false;
+  if (formattedExactHouse) return true;
   const street = components.find(component => component.types?.includes("street_number"));
   // v5.11.5：Google 可能不給 street_number component，但 formatted
   // 已含相容門牌（上方已驗）時仍接受。

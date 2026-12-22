@@ -37,9 +37,9 @@ function stubGeocode(t, results) {
       ? { status: "OK", results } : { status: "ZERO_RESULTS", results: [] }));
 }
 
-test("v5.11.5 version and failure cache ttl", () => {
+test("v5.11.6 version and failure cache ttl", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.5");
+  assert.equal(pkg.version, "5.11.6");
   assert.equal(LOCATION_FAILURE_TTL_MS, 5 * 60 * 1000);
 });
 
