@@ -5,7 +5,7 @@
 // fleet / line_user_id / exp。簽名金鑰用該車隊 LINE channel secret
 // （或 BOOKING_LINK_SECRET 覆寫），不可偽造、過期失效。
 import crypto from "node:crypto";
-import { getFleetChannelConfig, normalizeFleet } from "./fleets.js";
+import { getFleetChannelConfig, normalizeFleet, fleetBrand } from "./fleets.js";
 
 export const BOOKING_LINK_TTL_MS = 2 * 60 * 60 * 1000; // 2 小時
 
@@ -69,4 +69,38 @@ export function bookingPageUrl({ fleet, token, env = process.env } = {}) {
   if (token) params.set("lt", token);
   const query = params.toString();
   return `${base}/guest/${query ? `?${query}` : ""}`;
+}
+
+// v5.11.18：叫車頁 Flex 按鈕，網址藏在按鈕 action，不露長網址。
+export function bookingButtonFlex({ fleet, url } = {}) {
+  return {
+    type: "flex",
+    altText: "點「叫車」填地點試算車資並下單",
+    contents: {
+      type: "bubble",
+      header: {
+        type: "box", layout: "vertical",
+        contents: [
+          { type: "text", text: `🚕 ${fleetBrand(normalizeFleet(fleet))}`,
+            weight: "bold", size: "xl" }
+        ]
+      },
+      body: {
+        type: "box", layout: "vertical", spacing: "md",
+        contents: [
+          { type: "text", wrap: true,
+            text: "點下方「叫車」填好地點，就能試算車資並下單。下單完成後訂單會出現在這個聊天室。" },
+          { type: "text", wrap: true, size: "sm", color: "#777777",
+            text: "也可以直接在這裡傳上車與下車地點給我。" }
+        ]
+      },
+      footer: {
+        type: "box", layout: "vertical",
+        contents: [
+          { type: "button", style: "primary", height: "md",
+            action: { type: "uri", label: "叫車", uri: String(url || "") } }
+        ]
+      }
+    }
+  };
 }
