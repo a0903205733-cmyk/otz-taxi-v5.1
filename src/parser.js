@@ -311,7 +311,7 @@ export function stripAddressPostalCode(value) {
 
 export function normalizeAddressInput(value) {
   return stripAddressPostalCode(value)
-    // v5.11.13 歷史地址測試：樓層/室/括號建築名尾綴、號之N、中文數字巷弄
+    // v5.11.14 歷史地址測試：樓層/室/括號建築名尾綴、號之N、中文數字巷弄
     // 是客人常見寫法，驗證前正規化（座標以門牌為準）。
     .replace(/(\d{1,6}(?:[-之]\d{1,4})?號(?:\s*\d{1,3}\s*(?:樓|F|f)(?:之\d+)?|\s*\d{1,4}\s*室)?)\s*(?:[（(][^）)]{1,30}[）)])\s*$/u, "$1")
     .replace(/(\d{1,6})號之(\d{1,4})/gu, "$1-$2號")
