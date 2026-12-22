@@ -17,7 +17,7 @@
   .seg button.on{background:var(--brand);border-color:var(--brand);color:#fff}
   button.primary,button.secondary,button.danger,a.button{display:block;width:100%;text-align:center;text-decoration:none;border:0;border-radius:14px;padding:15px;font-size:18px;font-weight:800;margin-top:16px;cursor:pointer}
   button.primary{background:var(--brand);color:#fff}button.primary:disabled{background:#98a2b3}
-  button.secondary,a.button{background:#e6f4f1;color:var(--brand2)}button.danger{background:#fff1f0;color:var(--danger);border:1px solid #f2b8b5}
+  button.secondary,a.button{background:#e6f4f1;color:var(--brand2)}button.line{background:#06c755;color:#fff}button.danger{background:#fff1f0;color:var(--danger);border:1px solid #f2b8b5}
   .fare{font-size:34px;font-weight:900;color:var(--brand2);margin:6px 0}.meta{color:var(--muted);line-height:1.65}.small{font-size:14px}
   .notice{background:var(--warn);border:1px solid #f2d492;border-radius:12px;padding:12px;line-height:1.6}
   .error{display:none;background:#fff1f0;border:1px solid #f2b8b5;color:var(--danger);border-radius:12px;padding:12px;line-height:1.55;margin-top:14px}
@@ -43,6 +43,7 @@
       <label for="accountPassword">密碼（至少 8 個字元）</label>
       <input id="accountPassword" type="password" autocomplete="current-password" placeholder="請輸入密碼">
       <div class="error" id="accountError"></div>
+      <button class="line" id="lineLoginButton" type="button" hidden>用 LINE 登入／註冊</button>
       <button class="primary" id="loginButton" type="button">登入</button>
       <button class="secondary" id="registerButton" type="button">註冊新帳號</button>
     </div>
@@ -56,6 +57,7 @@
       </div>
       <button class="secondary" id="historyButton" type="button">歷史訂單</button>
       <div id="historyBox" style="margin-top:10px"></div>
+      <button class="line" id="lineLinkButton" type="button" hidden>綁定 LINE 登入（共用歷史與常用地址）</button>
       <button class="danger" id="logoutButton" type="button">登出</button>
     </div>
   </section>
@@ -251,8 +253,10 @@ function renderAccount() {
   $("accountLoggedOut").hidden = Boolean(account);
   $("accountLoggedIn").hidden = !account;
   if (!account) return;
-  $("accountTitle").textContent = `已登入：${account.phone}`;
-  $("phone").value = account.phone;
+  $("accountTitle").textContent =
+    `已登入：${account.display_name || account.phone || "LINE 會員"}`;
+  if (account.phone) $("phone").value = account.phone;
+  $("lineLinkButton").hidden = !(config?.line_login_enabled && !account.line_linked);
   const box = $("favoritesBox");
   box.innerHTML = account.favorites?.length ? "" :
     '<div class="meta small">尚無常用地址，填好上車或下車後按下方儲存。</div>';
@@ -297,6 +301,18 @@ async function accountAuth(path) {
     renderAccount();
   } catch (error) { showAccountError(error.message); }
 }
+async function startLineLogin() {
+  showAccountError("");
+  try {
+    const data = await api("/api/guest/auth/line/start", {
+      method: "POST", body: JSON.stringify({ fleet }) });
+    location.href = data.authorize_url;
+  } catch (error) {
+    if (account) alert(error.message); else showAccountError(error.message);
+  }
+}
+$("lineLoginButton").onclick = startLineLogin;
+$("lineLinkButton").onclick = startLineLogin;
 $("loginButton").onclick = () => accountAuth("/api/guest/auth/login");
 $("registerButton").onclick = () => accountAuth("/api/guest/auth/register");
 $("logoutButton").onclick = async () => {
@@ -526,7 +542,24 @@ $("newOrderButton").onclick = () => {
 
 (async () => {
   // 查單連結可用 #token=... 帶入，讀完立刻清掉網址避免外流。
-  const hashToken = new URLSearchParams(location.hash.slice(1)).get("token");
+  const hashParams = new URLSearchParams(location.hash.slice(1));
+  const lineSession = hashParams.get("line_session");
+  if (lineSession) {
+    sessionToken = lineSession;
+    localStorage.setItem("guestSessionToken", sessionToken);
+    history.replaceState(null, "", pageUrlWithoutHash());
+  }
+  const lineError = new URLSearchParams(location.search).get("line_error");
+  if (lineError) {
+    const messages = { cancelled: "已取消 LINE 登入",
+      state: "LINE 登入連結已失效，請重新點 LINE 登入",
+      conflict: "此 LINE 已綁定其他帳號，請先登出後再用 LINE 登入",
+      disabled: "LINE 登入尚未開放，請用手機號碼登入",
+      failed: "LINE 登入失敗，請稍後再試" };
+    showAccountError(messages[lineError] || messages.failed);
+    history.replaceState(null, "", pageUrlWithoutHash());
+  }
+  const hashToken = hashParams.get("token");
   if (hashToken) {
     accessToken = hashToken;
     localStorage.setItem("guestAccessToken", accessToken);
@@ -538,6 +571,7 @@ $("newOrderButton").onclick = () => {
     config = { enabled: false, fleets: [] };
   }
   updateContact();
+  $("lineLoginButton").hidden = !config.line_login_enabled;
   await restoreSession();
   if (accessToken) {
     await refreshStatus();

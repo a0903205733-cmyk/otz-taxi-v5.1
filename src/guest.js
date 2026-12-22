@@ -367,7 +367,11 @@ export function parseGuestAccountsState(settings = {}) {
   return {
     accounts: parseMaybeObject(raw.accounts),
     sessions: parseMaybeObject(raw.sessions),
-    login_failures: parseMaybeObject(raw.login_failures)
+    login_failures: parseMaybeObject(raw.login_failures),
+    // v5.11.0 LINE Login：userId -> account key 索引；oauth_states 只存
+    // state 的 SHA-256（key）與 nonce/到期，state 原文不落 DB。
+    line_index: parseMaybeObject(raw.line_index),
+    oauth_states: parseMaybeObject(raw.oauth_states)
   };
 }
 
@@ -375,6 +379,10 @@ export function pruneGuestAccountsState(state, now = Date.now()) {
   for (const [key, session] of Object.entries(state.sessions)) {
     const expires = Date.parse(session?.expires_at || "");
     if (!Number.isFinite(expires) || expires < now) delete state.sessions[key];
+  }
+  for (const [key, oauth] of Object.entries(state.oauth_states || {})) {
+    const expires = Date.parse(oauth?.expires_at || "");
+    if (!Number.isFinite(expires) || expires < now) delete state.oauth_states[key];
   }
   for (const [key, failure] of Object.entries(state.login_failures)) {
     const lockedUntil = Date.parse(failure?.locked_until || "");
@@ -397,8 +405,99 @@ export function normalizeGuestFavorite(body = {}) {
 export function publicGuestAccount(account) {
   if (!account) return null;
   return {
-    phone: account.phone,
+    phone: account.phone || null,
+    display_name: account.display_name || null,
+    line_linked: Boolean(account.line_user_id),
     favorites: Array.isArray(account.favorites) ? account.favorites : [],
     created_at: account.created_at || null
   };
+}
+
+// ── LINE Login（v5.11.0）────────────────────────────────────────────
+// env LINE_LOGIN_CHANNEL_ID / LINE_LOGIN_CHANNEL_SECRET 未設定時停用，
+// 客人頁隱藏按鈕、維持手機+密碼。callback URL 可用
+// LINE_LOGIN_CALLBACK_URL 明確指定，否則由請求 host 推導。
+export const GUEST_LINE_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+
+export function lineLoginConfig(env = process.env) {
+  const channelId = String(env.LINE_LOGIN_CHANNEL_ID || "").trim();
+  const channelSecret = String(env.LINE_LOGIN_CHANNEL_SECRET || "").trim();
+  const callbackUrl = cleanHttpsUrl(env.LINE_LOGIN_CALLBACK_URL) ||
+    (String(env.LINE_LOGIN_CALLBACK_URL || "").trim().startsWith("http://localhost")
+      ? String(env.LINE_LOGIN_CALLBACK_URL).trim() : "");
+  return {
+    enabled: Boolean(channelId && channelSecret),
+    channel_id: channelId,
+    channel_secret: channelSecret,
+    callback_url: callbackUrl
+  };
+}
+
+export function buildLineAuthorizeUrl({ channelId, redirectUri, state, nonce }) {
+  const url = new URL("https://access.line.me/oauth2/v2.1/authorize");
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", channelId);
+  url.searchParams.set("redirect_uri", redirectUri);
+  url.searchParams.set("state", state);
+  url.searchParams.set("scope", "profile openid");
+  url.searchParams.set("nonce", nonce);
+  return url.toString();
+}
+
+// LINE verify endpoint 回傳的 claims 再做一次本地檢查：iss/aud/exp/nonce/sub。
+export function validateLineIdTokenClaims(claims, channelId, nonce,
+  nowSeconds = Math.floor(Date.now() / 1000)) {
+  if (!claims || typeof claims !== "object") return "";
+  if (claims.iss !== "https://access.line.me") return "";
+  if (String(claims.aud || "") !== String(channelId || "")) return "";
+  if (!Number.isFinite(Number(claims.exp)) || Number(claims.exp) <= nowSeconds) return "";
+  if (nonce && claims.nonce !== nonce) return "";
+  const sub = String(claims.sub || "").trim();
+  return /^[A-Za-z0-9_-]{8,128}$/u.test(sub) ? sub : "";
+}
+
+// LINE 登入建/登入/綁定帳號：歷史訂單與常用地址都在同一 account 物件，
+// 手機帳號登入中綁 LINE 後共用同一份；未登入則建 line:<userId> 帳號。
+export function resolveLineGuestAccount(state, { lineUserId, displayName = "",
+  linkAccountId = "", nowIso = new Date().toISOString() } = {}) {
+  state.line_index = state.line_index || {};
+  let existingKey = state.line_index[lineUserId] || "";
+  if (!existingKey || !state.accounts[existingKey]) {
+    existingKey = Object.keys(state.accounts)
+      .find(key => state.accounts[key]?.line_user_id === lineUserId) || "";
+  }
+  const cleanName = cleanText(displayName, 60);
+  if (linkAccountId && state.accounts[linkAccountId]) {
+    const account = state.accounts[linkAccountId];
+    if ((existingKey && existingKey !== linkAccountId) ||
+        (account.line_user_id && account.line_user_id !== lineUserId)) {
+      return { conflict: true };
+    }
+    account.id = linkAccountId;
+    account.line_user_id = lineUserId;
+    if (cleanName) account.display_name = cleanName;
+    account.favorites = Array.isArray(account.favorites) ? account.favorites : [];
+    account.order_ids = Array.isArray(account.order_ids) ? account.order_ids : [];
+    state.line_index[lineUserId] = linkAccountId;
+    return { dirty: true, linked: true, account_key: linkAccountId, account };
+  }
+  if (existingKey) {
+    const account = state.accounts[existingKey];
+    account.id = existingKey;
+    account.line_user_id = lineUserId;
+    if (cleanName) account.display_name = cleanName;
+    account.favorites = Array.isArray(account.favorites) ? account.favorites : [];
+    account.order_ids = Array.isArray(account.order_ids) ? account.order_ids : [];
+    state.line_index[lineUserId] = existingKey;
+    return { dirty: true, account_key: existingKey, account };
+  }
+  const accountKey = `line:${lineUserId}`;
+  state.accounts[accountKey] = {
+    id: accountKey, phone: null, line_user_id: lineUserId,
+    display_name: cleanName || null,
+    favorites: [], order_ids: [], created_at: nowIso
+  };
+  state.line_index[lineUserId] = accountKey;
+  return { dirty: true, created: true, account_key: accountKey,
+    account: state.accounts[accountKey] };
 }

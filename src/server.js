@@ -87,7 +87,9 @@ import {
   normalizeGuestPhone, validateGuestPassword,
   hashGuestPassword, verifyGuestPassword,
   parseGuestAccountsState, pruneGuestAccountsState,
-  normalizeGuestFavorite, publicGuestAccount
+  normalizeGuestFavorite, publicGuestAccount,
+  GUEST_LINE_OAUTH_STATE_TTL_MS, lineLoginConfig, buildLineAuthorizeUrl,
+  validateLineIdTokenClaims, resolveLineGuestAccount
 } from "./guest.js";
 
 dotenv.config();
@@ -1792,7 +1794,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.10.0 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.0 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1853,7 +1855,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.10.0",
+    version: "5.11.0",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1878,7 +1880,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.10.0",
+      backendVersion: "5.11.0",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -5270,14 +5272,16 @@ async function resolveGuestSession(req) {
   const state = pruneGuestAccountsState(
     parseGuestAccountsState({ ...cachedSettings, ...settings }));
   const session = state.sessions[guestTokenHash(token)];
-  const account = session ? state.accounts[session.phone] : null;
-  return account ? { account, token } : null;
+  const accountId = session?.account_id || session?.phone || "";
+  const account = accountId ? state.accounts[accountId] : null;
+  return account ? { account, token, account_id: accountId } : null;
 }
 
-function issueGuestSession(state, phone) {
+function issueGuestSession(state, accountId) {
   const token = crypto.randomBytes(32).toString("base64url");
   state.sessions[guestTokenHash(token)] = {
-    phone,
+    account_id: accountId,
+    phone: state.accounts[accountId]?.phone || null,
     created_at: new Date().toISOString(),
     expires_at: new Date(Date.now() + GUEST_SESSION_TTL_MS).toISOString()
   };
@@ -5296,7 +5300,7 @@ app.post("/api/guest/auth/register", async (req, res) => {
   const outcome = await withGuestAccounts(async state => {
     if (state.accounts[phone]) return { exists: true };
     state.accounts[phone] = {
-      phone, password_hash: passwordHash,
+      id: phone, phone, password_hash: passwordHash,
       favorites: [], order_ids: [],
       created_at: new Date().toISOString()
     };
@@ -5375,6 +5379,142 @@ app.get("/api/guest/auth/me", async (req, res) => {
   res.json({ ok: true, account: publicGuestAccount(session.account) });
 });
 
+
+// LINE Login（v5.11.0）：env 未設定時停用（按鈕隱藏、維持手機+密碼）。
+// state 只存 SHA-256、10 分鐘、一次性消費防 CSRF；id_token 經 LINE
+// verify endpoint 後端驗證（iss/aud/exp/nonce/sub 再本地檢查）。
+function lineLoginRedirectUri(req, lineConfig) {
+  return lineConfig.callback_url ||
+    `${req.protocol}://${req.get("host")}/api/guest/auth/line/callback`;
+}
+function guestLineErrorRedirect(res, fleet, code) {
+  const query = fleet && fleet !== "otz" ? `?fleet=${fleet}&` : "?";
+  return res.redirect(`/guest/${query}line_error=${encodeURIComponent(code)}`);
+}
+async function startGuestLineLogin(req, res) {
+  if (!guestRateLimit(req, res, "line-login", 10, 10 * 60 * 1000)) return;
+  const config = await requireGuestEnabled(res);
+  if (!config) return;
+  const lineConfig = lineLoginConfig();
+  if (!lineConfig.enabled) {
+    return res.status(503).json({
+      error: "LINE 登入尚未開放，請用手機號碼登入",
+      code: "LINE_LOGIN_DISABLED" });
+  }
+  const fleetRaw = String(req.body?.fleet || req.query?.fleet || "otz")
+    .trim().toLowerCase();
+  const fleet = ["otz", "syd", "ntr"].includes(fleetRaw) ? fleetRaw : "otz";
+  // 已登入（手機帳號）時綁定到同一帳號，歷史/常用地址共用。
+  const session = await resolveGuestSession(req).catch(() => null);
+  const state = crypto.randomBytes(32).toString("base64url");
+  const nonce = crypto.randomBytes(32).toString("base64url");
+  const redirectUri = lineLoginRedirectUri(req, lineConfig);
+  const saved = await withGuestAccounts(async accountsState => {
+    accountsState.oauth_states[guestTokenHash(state)] = {
+      nonce, fleet, redirect_uri: redirectUri,
+      link_account_id: session?.account_id || null,
+      expires_at: new Date(Date.now() + GUEST_LINE_OAUTH_STATE_TTL_MS)
+        .toISOString()
+    };
+    return { dirty: true };
+  }).catch(() => null);
+  if (!saved) return res.status(502).json({ error: "LINE 登入啟動失敗，請稍後再試" });
+  const authorizeUrl = buildLineAuthorizeUrl({
+    channelId: lineConfig.channel_id, redirectUri, state, nonce });
+  if (req.method === "GET") return res.redirect(authorizeUrl);
+  return res.json({ ok: true, authorize_url: authorizeUrl });
+}
+app.get("/api/guest/auth/line/start", startGuestLineLogin);
+app.post("/api/guest/auth/line/start", startGuestLineLogin);
+
+app.get("/api/guest/auth/line/callback", async (req, res) => {
+  const fleetRaw = "otz";
+  if (!guestRateLimit(req, res, "line-callback", 20, 10 * 60 * 1000)) return;
+  const lineConfig = lineLoginConfig();
+  if (!lineConfig.enabled) return guestLineErrorRedirect(res, fleetRaw, "disabled");
+  if (req.query.error) return guestLineErrorRedirect(res, fleetRaw, "cancelled");
+  const code = String(req.query.code || "").trim();
+  const state = String(req.query.state || "").trim();
+  if (!code || !state) return guestLineErrorRedirect(res, fleetRaw, "state");
+  // 一次性消費 state（防 CSRF / 重放）。
+  const consumed = await withGuestAccounts(async accountsState => {
+    const record = accountsState.oauth_states[guestTokenHash(state)];
+    if (record) delete accountsState.oauth_states[guestTokenHash(state)];
+    const expires = Date.parse(record?.expires_at || "");
+    if (!record || !Number.isFinite(expires) || expires < Date.now()) {
+      return { dirty: Boolean(record), invalid: true };
+    }
+    return { dirty: true, record };
+  }).catch(() => null);
+  if (!consumed || consumed.invalid) {
+    return guestLineErrorRedirect(res, fleetRaw, "state");
+  }
+  const oauth = consumed.record;
+  const fleet = ["otz", "syd", "ntr"].includes(oauth.fleet) ? oauth.fleet : "otz";
+  try {
+    const tokenResponse = await fetch("https://api.line.me/oauth2/v2.1/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code", code,
+        redirect_uri: oauth.redirect_uri,
+        client_id: lineConfig.channel_id,
+        client_secret: lineConfig.channel_secret
+      }),
+      signal: AbortSignal.timeout(8000)
+    });
+    const tokenData = await tokenResponse.json().catch(() => ({}));
+    if (!tokenResponse.ok || !tokenData.id_token || !tokenData.access_token) {
+      return guestLineErrorRedirect(res, fleet, "failed");
+    }
+    // id_token 後端驗證：LINE verify endpoint + 本地 claims 檢查。
+    const verifyResponse = await fetch("https://api.line.me/oauth2/v2.1/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        id_token: tokenData.id_token, client_id: lineConfig.channel_id }),
+      signal: AbortSignal.timeout(8000)
+    });
+    const claims = await verifyResponse.json().catch(() => ({}));
+    const lineUserId = verifyResponse.ok
+      ? validateLineIdTokenClaims(claims, lineConfig.channel_id, oauth.nonce)
+      : "";
+    if (!lineUserId) return guestLineErrorRedirect(res, fleet, "failed");
+    let displayName = String(claims.name || "");
+    const profileResponse = await fetch("https://api.line.me/v2/profile", {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      signal: AbortSignal.timeout(8000)
+    }).catch(() => null);
+    if (profileResponse?.ok) {
+      const profile = await profileResponse.json().catch(() => ({}));
+      if (profile.userId === lineUserId && profile.displayName) {
+        displayName = String(profile.displayName);
+      }
+    }
+    const outcome = await withGuestAccounts(async accountsState => {
+      const resolved = resolveLineGuestAccount(accountsState, {
+        lineUserId, displayName,
+        linkAccountId: oauth.link_account_id || "" });
+      if (resolved.conflict) return { conflict: true };
+      const token = issueGuestSession(accountsState, resolved.account_key);
+      return { dirty: true, token, created: Boolean(resolved.created),
+        linked: Boolean(resolved.linked) };
+    }).catch(() => null);
+    if (!outcome) return guestLineErrorRedirect(res, fleet, "failed");
+    if (outcome.conflict) return guestLineErrorRedirect(res, fleet, "conflict");
+    await createAuditLog({
+      actor_type: "guest", action: "guest.line_login",
+      entity_type: "guest_account", entity_id: "line",
+      details: { fleet, created: outcome.created, linked: outcome.linked }
+    }).catch(() => {});
+    const query = fleet === "otz" ? "" : `?fleet=${fleet}`;
+    // session token 放 URL fragment（不送伺服器、不進 log），頁面讀完清除。
+    return res.redirect(`/guest/${query}#line_session=${outcome.token}`);
+  } catch {
+    return guestLineErrorRedirect(res, fleet, "failed");
+  }
+});
+
 app.get("/api/guest/account/orders", async (req, res) => {
   if (!guestRateLimit(req, res, "history", 30, 60 * 1000)) return;
   const session = await resolveGuestSession(req);
@@ -5396,7 +5536,7 @@ app.post("/api/guest/account/favorites", async (req, res) => {
   const normalized = normalizeGuestFavorite(req.body);
   if (normalized.error) return res.status(400).json({ error: normalized.error });
   const outcome = await withGuestAccounts(async state => {
-    const account = state.accounts[session.account.phone];
+    const account = state.accounts[session.account_id];
     if (!account) return { missing: true };
     account.favorites = Array.isArray(account.favorites) ? account.favorites : [];
     const existing = account.favorites.findIndex(
@@ -5426,7 +5566,7 @@ app.post("/api/guest/account/favorites/delete", async (req, res) => {
   if (!session) return res.status(401).json({ error: "尚未登入" });
   const address = String(req.body?.address || "").trim();
   const outcome = await withGuestAccounts(async state => {
-    const account = state.accounts[session.account.phone];
+    const account = state.accounts[session.account_id];
     if (!account) return { missing: true };
     account.favorites = (account.favorites || [])
       .filter(f => f.address !== address);
@@ -5443,6 +5583,7 @@ app.get("/api/guest/config", async (req, res) => {
   const config = await readGuestConfig();
   res.json({
     enabled: config.enabled,
+    line_login_enabled: lineLoginConfig().enabled,
     fleets: ["otz", "syd", "ntr"].map(fleet => ({
       id: fleet,
       brand: fleetBrand(fleet),
@@ -5478,7 +5619,9 @@ app.post("/api/guest/orders", async (req, res) => {
   if (!config) return;
   // 已登入客人自動帶帳號電話；未登入維持免註冊下單。
   const guestSession = await resolveGuestSession(req).catch(() => null);
-  if (guestSession) req.body = { ...req.body, phone: guestSession.account.phone };
+  if (guestSession?.account.phone) {
+    req.body = { ...req.body, phone: guestSession.account.phone };
+  }
   const normalized = normalizeGuestRideInput(req.body);
   if (normalized.error) {
     return res.status(400).json({
@@ -5587,7 +5730,7 @@ app.post("/api/guest/orders", async (req, res) => {
     const historyOrderId = (created || replay)?.order?.id;
     if (historyOrderId) {
       await withGuestAccounts(async state => {
-        const account = state.accounts[guestSession.account.phone];
+        const account = state.accounts[guestSession.account_id];
         if (!account) return {};
         account.order_ids = Array.isArray(account.order_ids)
           ? account.order_ids : [];
@@ -8618,7 +8761,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.10.0",
+    version: "5.11.0",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
