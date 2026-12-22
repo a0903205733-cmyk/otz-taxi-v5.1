@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.8.4</title>
+<title>OTZ 車隊管理後台 V5.9.0</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -55,7 +55,7 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.8.4</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.9.0</span><span id="msg"></span></header>
 <main>
 <details class="panel" id="loginPanel"><summary>管理登入</summary><div class="details-body"><div class="toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
@@ -236,6 +236,9 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
     <label class="meta">SYD 固定加額<input id="sRebateSydFixed" type="number" min="0" step="1"></label>
     <label class="meta">NTR 乘數<input id="sRebateNtrMultiplier" type="number" min="0" step="1"></label>
     <label class="meta">NTR 固定加額<input id="sRebateNtrFixed" type="number" min="0" step="1"></label>
+    <div class="meta" style="width:100%">客人網頁叫車（/guest）：部署後預設關閉，開啟後客人才可線上估價下單。</div>
+    <label class="meta"><input id="sGuestEnabled" type="checkbox"> 開啟客人網頁入口</label>
+    <input id="sGuestContactUrl" placeholder="客人網頁客服連結（https，可留空）" style="flex:1">
     <button onclick="saveSettings()">儲存設定</button>
   </div>
 
@@ -443,7 +446,7 @@ function renderSummary(){
 function renderOrders(){
   const card=o=>`
     <div class="order ${esc(o.status)}" data-status="${esc(o.status)}">
-      <b>${esc(String(o.fleet||"otz").toUpperCase())}-${String(Number(o.id)||0).padStart(6,"0")}</b>｜<span class="pill ${esc(o.status)}">${esc(ORDER_STATUS_LABEL[o.status]||o.status)}</span>${o.is_reservation?"｜📅 預約單":""}
+      <b>${esc(String(o.fleet||"otz").toUpperCase())}-${String(Number(o.id)||0).padStart(6,"0")}</b>｜<span class="pill ${esc(o.status)}">${esc(ORDER_STATUS_LABEL[o.status]||o.status)}</span>${o.is_reservation?"｜📅 預約單":""}｜<span class="pill">${esc(o.source_label||"後台／系統")}</span>
       <div class="route">${esc(o.pickup)} → ${esc(o.destination)}</div>
       ${o.ride_details?`<div class="meta">特殊要求／備註：${esc(o.ride_details).replace(/\n/g,"<br>")}</div>`:""}
       <div class="meta">
@@ -504,8 +507,8 @@ function renderFleetStats(){
   const note=document.getElementById("fleetStatsNote");
   if(note)note.textContent=fleetStatsData.rebate_note||"";
 }
-function renderSettings(){sFleetName.value=settingsData.fleet_name||"OTZ 車隊";sBaseFare.value=settingsData.base_fare??60;sPerKm.value=settingsData.per_km??20;sPerMinute.value=settingsData.per_minute??2;sNight.value=settingsData.night_surcharge??0;sToll.value=settingsData.default_toll??0;sWelcome.value=settingsData.line_welcome_message||"";sIgnored.value=(settingsData.ignored_keywords||[]).join(",");const fr=settingsData.fleet_rebate||{};const rule=(f,m,a)=>({multiplier:(fr[f]&&fr[f].multiplier)??m,fixed_add:(fr[f]&&fr[f].fixed_add)??a});const o=rule("otz",10,0),sy=rule("syd",10,40),n=rule("ntr",10,50);sRebateOtzMultiplier.value=o.multiplier;sRebateOtzFixed.value=o.fixed_add;sRebateSydMultiplier.value=sy.multiplier;sRebateSydFixed.value=sy.fixed_add;sRebateNtrMultiplier.value=n.multiplier;sRebateNtrFixed.value=n.fixed_add}
-async function saveSettings(){try{await api("/api/admin/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({fleet_name:sFleetName.value,base_fare:Number(sBaseFare.value),per_km:Number(sPerKm.value),per_minute:Number(sPerMinute.value),night_surcharge:Number(sNight.value),default_toll:Number(sToll.value),line_welcome_message:sWelcome.value,ignored_keywords:sIgnored.value.split(",").map(x=>x.trim()).filter(Boolean),fleet_rebate:{otz:{multiplier:Number(sRebateOtzMultiplier.value),fixed_add:Number(sRebateOtzFixed.value)},syd:{multiplier:Number(sRebateSydMultiplier.value),fixed_add:Number(sRebateSydFixed.value)},ntr:{multiplier:Number(sRebateNtrMultiplier.value),fixed_add:Number(sRebateNtrFixed.value)}}})});await refresh()}catch(e){alert(e.message)}}
+function renderSettings(){sFleetName.value=settingsData.fleet_name||"OTZ 車隊";sBaseFare.value=settingsData.base_fare??60;sPerKm.value=settingsData.per_km??20;sPerMinute.value=settingsData.per_minute??2;sNight.value=settingsData.night_surcharge??0;sToll.value=settingsData.default_toll??0;sWelcome.value=settingsData.line_welcome_message||"";sIgnored.value=(settingsData.ignored_keywords||[]).join(",");const fr=settingsData.fleet_rebate||{};const rule=(f,m,a)=>({multiplier:(fr[f]&&fr[f].multiplier)??m,fixed_add:(fr[f]&&fr[f].fixed_add)??a});const o=rule("otz",10,0),sy=rule("syd",10,40),n=rule("ntr",10,50);sRebateOtzMultiplier.value=o.multiplier;sRebateOtzFixed.value=o.fixed_add;sRebateSydMultiplier.value=sy.multiplier;sRebateSydFixed.value=sy.fixed_add;sRebateNtrMultiplier.value=n.multiplier;sRebateNtrFixed.value=n.fixed_add;const guest=settingsData.guest_web_v590||{};sGuestEnabled.checked=guest.enabled===true;sGuestContactUrl.value=guest.contact_url||""}
+async function saveSettings(){try{await api("/api/admin/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({fleet_name:sFleetName.value,base_fare:Number(sBaseFare.value),per_km:Number(sPerKm.value),per_minute:Number(sPerMinute.value),night_surcharge:Number(sNight.value),default_toll:Number(sToll.value),line_welcome_message:sWelcome.value,ignored_keywords:sIgnored.value.split(",").map(x=>x.trim()).filter(Boolean),fleet_rebate:{otz:{multiplier:Number(sRebateOtzMultiplier.value),fixed_add:Number(sRebateOtzFixed.value)},syd:{multiplier:Number(sRebateSydMultiplier.value),fixed_add:Number(sRebateSydFixed.value)},ntr:{multiplier:Number(sRebateNtrMultiplier.value),fixed_add:Number(sRebateNtrFixed.value)}},guest_web_v590:{enabled:sGuestEnabled.checked,contact_url:sGuestContactUrl.value.trim(),contact_urls:(settingsData.guest_web_v590&&settingsData.guest_web_v590.contact_urls)||{}}})});await refresh()}catch(e){alert(e.message)}}
 
 function customerMatchesSearch(c,keyword){
   if(!keyword)return true;
@@ -574,7 +577,7 @@ async function orderAction(id,action){
   }catch(e){alert(e.message)}
 }
 
-const EVENT_LABEL={chat_message:"司機聊天",urge:"催客",low_balance:"低餘額",arrived:"司機抵達",arrived_notify_failed:"抵達推播失敗",order_completed:"訂單完成",waiting_cancelled:"等候逾時取消",wallet_topup:"儲值加值",monthly_fee_updated:"月費狀態變更",monthly_fee_expiring:"月費即將到期",monthly_fee_expired:"月費已逾期鎖定",monitor_alert:"監控警示"};
+const EVENT_LABEL={chat_message:"司機聊天",urge:"催客",low_balance:"低餘額",arrived:"司機抵達",arrived_notify_failed:"抵達推播失敗",order_completed:"訂單完成",waiting_cancelled:"等候逾時取消",wallet_topup:"儲值加值",monthly_fee_updated:"月費狀態變更",monthly_fee_expiring:"月費即將到期",monthly_fee_expired:"月費已逾期鎖定",monitor_alert:"監控警示",guest_order:"客人網頁新訂單",guest_order_cancelled:"客人網頁取消",dispatch_exhausted:"派單無人接"};
 
 // v5.7.6 監控機器人狀態
 function escHtml(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}

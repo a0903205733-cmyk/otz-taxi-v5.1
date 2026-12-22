@@ -1,0 +1,316 @@
+import crypto from "crypto";
+
+// 客人端 v1 手機網頁（v5.9.0）：免 migration。
+// 入口開關/客服連結存 settings.guest_web_v590；查單 token 與
+// 冪等紀錄存 settings.guest_orders_v590（internal，不回後台設定頁）。
+// token 本身為 256-bit 隨機值，查單只認 token，不認訂單流水號。
+
+export const GUEST_CONFIG_SETTING = "guest_web_v590";
+export const GUEST_ORDERS_SETTING = "guest_orders_v590";
+export const GUEST_SOURCE_LABEL = "客人網頁";
+export const GUEST_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+const FLEETS = new Set(["otz", "ntr", "syd"]);
+const VEHICLE_TYPES = new Set(["standard", "suv", "seven_seater"]);
+
+function cleanText(value, maxLength) {
+  return String(value ?? "")
+    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu, " ")
+    .replace(/[{}]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, maxLength);
+}
+
+function parseMaybeObject(value) {
+  if (!value) return {};
+  if (typeof value === "object" && !Array.isArray(value)) return value;
+  try {
+    const parsed = JSON.parse(String(value));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function cleanHttpsUrl(value) {
+  const text = String(value || "").trim().slice(0, 500);
+  if (!text) return "";
+  try {
+    const url = new URL(text);
+    return url.protocol === "https:" ? url.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
+// 入口預設關閉：部署後由後台系統設定開啟，避免未公告先被公開流量
+// 打進派單。env GUEST_WEB_ENABLED=1 可強制開啟（維運開關）。
+export function parseGuestConfig(settings = {}, env = process.env) {
+  const raw = parseMaybeObject(settings?.[GUEST_CONFIG_SETTING]);
+  const envEnabled = ["1", "true", "on", "yes"].includes(
+    String(env.GUEST_WEB_ENABLED || "").trim().toLowerCase());
+  const contactUrlsRaw = parseMaybeObject(raw.contact_urls);
+  const contactUrls = {};
+  for (const fleet of FLEETS) {
+    const url = cleanHttpsUrl(contactUrlsRaw[fleet]);
+    if (url) contactUrls[fleet] = url;
+  }
+  // OTZ 官方 LINE 為既有公開客服入口；NTR/SYD 未提供連結前不臆測，
+  // 後台可填 contact_url（共用）或 contact_urls（分車隊）。
+  if (!contactUrls.otz) {
+    contactUrls.otz = "https://line.me/R/ti/p/@167aulmd";
+  }
+  return {
+    enabled: envEnabled || raw.enabled === true,
+    contact_url: cleanHttpsUrl(raw.contact_url),
+    contact_urls: contactUrls
+  };
+}
+
+export function normalizeGuestConfigInput(value) {
+  const raw = parseMaybeObject(value);
+  if (typeof raw.enabled !== "boolean") {
+    return { error: "客人網頁入口開關須為 true/false" };
+  }
+  const contactUrl = cleanHttpsUrl(raw.contact_url);
+  if (raw.contact_url && !contactUrl) {
+    return { error: "客服連結須為 https 網址" };
+  }
+  const contactUrlsRaw = parseMaybeObject(raw.contact_urls);
+  const contactUrls = {};
+  for (const [fleet, url] of Object.entries(contactUrlsRaw)) {
+    if (!FLEETS.has(fleet)) return { error: "客服連結車隊不正確" };
+    const cleaned = cleanHttpsUrl(url);
+    if (url && !cleaned) return { error: "客服連結須為 https 網址" };
+    if (cleaned) contactUrls[fleet] = cleaned;
+  }
+  return {
+    value: {
+      enabled: raw.enabled,
+      contact_url: contactUrl,
+      contact_urls: contactUrls
+    }
+  };
+}
+
+export function guestContactUrl(config, fleet) {
+  return config?.contact_urls?.[fleet] || config?.contact_url || "";
+}
+
+export function normalizeGuestRideInput(body = {}, now = new Date()) {
+  const fleet = String(body.fleet || "").trim().toLowerCase();
+  if (!FLEETS.has(fleet)) return { error: "請選擇車隊" };
+
+  const pickup = cleanText(body.pickup, 160);
+  const destination = cleanText(body.destination, 160);
+  if (pickup.length < 2) return { error: "請輸入上車地點" };
+  if (destination.length < 2) return { error: "請輸入下車地點" };
+  if (pickup === destination) return { error: "上車與下車地點不可相同" };
+
+  const passengers = Number(body.passengers ?? 1);
+  if (!Number.isInteger(passengers) || passengers < 1 || passengers > 20) {
+    return { error: "人數不正確" };
+  }
+  if (passengers >= 8) {
+    return {
+      error: "8 人以上請聯絡客服由真人確認車輛",
+      code: "GUEST_HUMAN_REQUIRED"
+    };
+  }
+
+  const vehicleType = String(body.vehicle_type || "standard").trim();
+  if (!VEHICLE_TYPES.has(vehicleType)) return { error: "車型不正確" };
+
+  const luggage = Number(body.luggage ?? 0);
+  if (!Number.isInteger(luggage) || luggage < 0 || luggage > 20) {
+    return { error: "行李件數不正確" };
+  }
+
+  const name = cleanText(body.name, 40);
+  const phone = String(body.phone || "").replace(/[\s()-]/gu, "").trim();
+  if (!/^09\d{8}$/u.test(phone) && !/^0\d{8,9}$/u.test(phone)) {
+    return { error: "請輸入正確聯絡電話（司機聯絡用）" };
+  }
+
+  const needs = cleanText(body.needs, 300);
+  const note = cleanText(body.note, 300);
+
+  const mode = String(body.mode || "now").trim();
+  if (!["now", "reservation"].includes(mode)) return { error: "時間類型不正確" };
+  let scheduledAt = null;
+  if (mode === "reservation") {
+    const ms = Date.parse(String(body.scheduled_at || ""));
+    if (!Number.isFinite(ms)) return { error: "請選擇預約日期與時間" };
+    if (ms < now.getTime() - 5 * 60 * 1000) {
+      return { error: "預約時間已過去，請重新選擇" };
+    }
+    if (ms > now.getTime() + 30 * 24 * 60 * 60 * 1000) {
+      return { error: "預約時間最多 30 天內" };
+    }
+    scheduledAt = new Date(ms).toISOString();
+  }
+
+  return {
+    value: {
+      fleet,
+      pickup,
+      destination,
+      passengers,
+      vehicle_type: vehicleType,
+      luggage,
+      name,
+      phone,
+      needs,
+      note,
+      mode,
+      scheduled_at: scheduledAt
+    }
+  };
+}
+
+export function normalizeIdempotencyKey(value) {
+  const key = String(value || "").trim();
+  return /^[A-Za-z0-9_-]{16,128}$/u.test(key) ? key : "";
+}
+
+export function guestRequestHash(input) {
+  return crypto.createHash("sha256")
+    .update(JSON.stringify(input)).digest("hex");
+}
+
+export function guestTokenHash(token) {
+  return crypto.createHash("sha256")
+    .update(String(token || "")).digest("hex");
+}
+
+export function isGuestAccessToken(value) {
+  return /^[A-Za-z0-9_-]{32,128}$/u.test(String(value || "").trim());
+}
+
+// 滑動窗限流（記憶體、單 instance）：公開端點防刷報價/下單/查單。
+export function createGuestRateLimiter() {
+  const windows = new Map();
+  return {
+    check(key, limit, windowMs, now = Date.now()) {
+      const hits = (windows.get(key) || []).filter(t => now - t < windowMs);
+      if (hits.length >= limit) {
+        windows.set(key, hits);
+        return {
+          ok: false,
+          retry_after_seconds: Math.max(1,
+            Math.ceil((hits[0] + windowMs - now) / 1000))
+        };
+      }
+      hits.push(now);
+      windows.set(key, hits);
+      if (windows.size > 5000) {
+        for (const [k, v] of windows) {
+          if (!v.length || now - v[v.length - 1] > windowMs) windows.delete(k);
+        }
+      }
+      return { ok: true, retry_after_seconds: 0 };
+    }
+  };
+}
+
+export function parseGuestOrdersState(settings = {}) {
+  const raw = parseMaybeObject(settings?.[GUEST_ORDERS_SETTING]);
+  return {
+    by_token_hash: parseMaybeObject(raw.by_token_hash),
+    by_idempotency: parseMaybeObject(raw.by_idempotency)
+  };
+}
+
+// 清理逾 30 天紀錄並封頂，避免 settings blob 無限膨脹。
+export function pruneGuestOrdersState(state, now = Date.now()) {
+  const cutoff = now - GUEST_TOKEN_TTL_MS;
+  for (const map of [state.by_token_hash, state.by_idempotency]) {
+    for (const [key, record] of Object.entries(map)) {
+      const created = Date.parse(record?.created_at || "");
+      if (!Number.isFinite(created) || created < cutoff) delete map[key];
+    }
+    const entries = Object.entries(map)
+      .sort((a, b) => String(b[1]?.created_at || "")
+        .localeCompare(String(a[1]?.created_at || "")));
+    for (const [key] of entries.slice(5000)) delete map[key];
+  }
+  return state;
+}
+
+export function isGuestOrder(order, extras = {}) {
+  if (extras?.guest?.source === "guest_web") return true;
+  return /(?:^|\n)來源[：:]客人網頁(?:\n|$)/u
+    .test(String(order?.ride_details || ""));
+}
+
+export function orderSourceLabel(order, extras = {}) {
+  if (isGuestOrder(order, extras)) return GUEST_SOURCE_LABEL;
+  const details = String(order?.ride_details || "");
+  if (/^百回\+30(?:\r?\n|$)/u.test(details)) return "接單群組";
+  if (order?.customer_line_id) return "LINE 客服";
+  return "後台／系統";
+}
+
+// 客人看的狀態：LINE 群組接單在既有系統會把訂單標 completed
+// （結案=已派車），客人端以 guest_claim 還原為已接單/已抵達，
+// 不誤報行程完成；司機 App/後台完成（finished_at/boarded）才顯示完成應收。
+export function guestOrderPhase(order, extras = {}) {
+  if (!order) return "unknown";
+  if (order.status === "cancelled" || order.cancelled_at) return "cancelled";
+  const lineGroupClaim = extras?.guest_claim?.source === "line_group";
+  if (order.status === "completed" || order.completed_at) {
+    if (lineGroupClaim && !extras?.finished_at && !extras?.boarded_at) {
+      return extras?.arrived_at ? "arrived" : "accepted";
+    }
+    return "completed";
+  }
+  if (extras?.boarded_at) return "boarded";
+  if (extras?.arrived_at) return "arrived";
+  if (order.status === "accepted" || extras?.guest_claim) return "accepted";
+  if (order.status === "pending") return "searching";
+  return "searching";
+}
+
+export const GUEST_PHASE_LABELS = {
+  searching: "尋車中",
+  accepted: "司機已接單",
+  arrived: "司機已抵達",
+  boarded: "行程進行中",
+  completed: "行程完成",
+  cancelled: "已取消",
+  unknown: "狀態確認中"
+};
+
+export function guestCanCancel(order, extras = {}) {
+  const phase = guestOrderPhase(order, extras);
+  return ["searching", "accepted"].includes(phase) &&
+    !extras?.arrived_at && !extras?.boarded_at;
+}
+
+// 取消費只記錄不線上扣款：SYD/NTR 預約出發前 20 分鐘內取消 200，
+// OTZ 免費；費率參數由 fleetFareSettings 帶入。
+export function guestCancellationFee(order, fareSettings = {}, now = Date.now()) {
+  const fee = Math.max(0, Number(fareSettings.cancellation_fee) || 0);
+  if (!fee || !order?.is_reservation) return 0;
+  const scheduledMs = Date.parse(order.scheduled_at || "");
+  if (!Number.isFinite(scheduledMs)) return 0;
+  const noticeMinutes =
+    Number(fareSettings.reservation_cancel_notice_minutes) || 20;
+  return scheduledMs - now < noticeMinutes * 60 * 1000 ? fee : 0;
+}
+
+export function buildGuestRideDetails(input, idempotencyHash) {
+  const lines = [
+    `來源：${GUEST_SOURCE_LABEL}`,
+    input.name ? `聯絡姓名：${input.name}` : null,
+    input.luggage > 0 ? `行李：${input.luggage} 件` : null,
+    input.needs ? `特殊需求：${input.needs}` : null,
+    input.note ? `備註：${input.note}` : null,
+    // 冪等標記只存 hash，settings 紀錄遺失時可由訂單反查防重複建單；
+    // 派單訊息會過濾此行（sanitizeRideDetailsForDispatch）。
+    `客人網頁冪等：${String(idempotencyHash || "").slice(0, 32)}`
+  ];
+  return lines.filter(Boolean).join("\n");
+}

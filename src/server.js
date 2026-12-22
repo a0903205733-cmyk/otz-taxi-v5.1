@@ -73,6 +73,15 @@ import {
   logMessage, listRecentMessages, listMessagesSince, listLatestCustomerMessages,
   createAuditRecord, listAuditByEntity, deleteExpiredAuditRecords
 } from "./db.js";
+import {
+  GUEST_CONFIG_SETTING, GUEST_ORDERS_SETTING, GUEST_PHASE_LABELS,
+  parseGuestConfig, normalizeGuestConfigInput, guestContactUrl,
+  normalizeGuestRideInput, normalizeIdempotencyKey, guestRequestHash,
+  guestTokenHash, isGuestAccessToken, createGuestRateLimiter,
+  parseGuestOrdersState, pruneGuestOrdersState, isGuestOrder,
+  orderSourceLabel, guestOrderPhase, guestCanCancel,
+  guestCancellationFee, buildGuestRideDetails
+} from "./guest.js";
 
 dotenv.config();
 
@@ -1798,7 +1807,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.8.4 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.9.0 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1859,7 +1868,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.8.4",
+    version: "5.9.0",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1884,7 +1893,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.8.4",
+      backendVersion: "5.9.0",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -1928,6 +1937,8 @@ async function handleReviewMessages(req, res) {
 
 app.use("/admin", express.static("public/admin"));
 app.use("/driver", express.static("public/driver"));
+// 客人端 v1 手機網頁（v5.9.0）：/guest 下單、查單、取消。
+app.use("/guest", express.static("public/guest"));
 
 // 多租戶 webhook：/webhook 與 /webhook/otz 為 OTZ（相容既有設定），
 // /webhook/ntr、/webhook/syd 各自驗證該車隊 channel secret。
@@ -4750,6 +4761,12 @@ async function handleDispatchBotTagged(event, incomingText) {
     if (!updated) return reply(event.replyToken, "此訂單狀態已變更，請確認是否已取消或已由其他人回報。");
     // v5.6.6：LINE 群組接走即時同步司機 App，該單立刻不可再接/消失。
     if (typeof broadcastOrderTaken === "function") broadcastOrderTaken(updated, "line_group");
+    await (typeof recordGuestClaim === "function" ? recordGuestClaim(updated, {
+      source: "line_group",
+      plate: completion.fourDigits,
+      color: completion.color,
+      eta_minutes: completion.twoDigits === "準時" ? "準時" : Number(completion.twoDigits)
+    }) : null);
     await createAuditLog({
       actor_type: "line",
       action: "order.dispatch_tag_complete",
@@ -4809,6 +4826,19 @@ function isDispatchArrivalText(text) {
 }
 
 async function handleDispatchArrival(event, order, displayOrderNo) {
+  // 客人網頁單無 LINE 客人：抵達寫入附加狀態供查單頁顯示，不推 LINE。
+  if (typeof isGuestOrder === "function" && isGuestOrder(order) &&
+      !order.customer_line_id) {
+    const nowIso = new Date().toISOString();
+    await withV570State(async state => {
+      const extras = orderExtrasEntry(state, order.id);
+      if (!extras.arrived_at) extras.arrived_at = nowIso;
+      extras.updated_at = nowIso;
+    });
+    const nickname = await getLineNickname(event);
+    return replyMentionUser(event.replyToken, event.source?.userId || "",
+      nickname || "回覆者", `抵達已紀錄，客人查單頁會顯示已抵達 ${displayOrderNo}`);
+  }
   let target = order.customer_line_id;
   if (formatIntakeDispatch(order)) {
     const source = await getIntakeSource(order.id);
@@ -4974,6 +5004,549 @@ app.use((error, _req, res, next) => {
     return res.status(413).json({ error: "請求內容過大" });
   }
   return next(error);
+});
+
+
+// ---- v5.9.0 客人端 v1 手機網頁 API ----
+// 公開端點一律限流；入口開關由後台控制（預設關閉）。
+// 查單/取消只認隨機 access token（header，不進 URL），不可用流水號。
+// 下單進既有派單（LINE 派單群組＋司機 App 單人遞補），來源標記客人網頁。
+// 不做即時追蹤、不做線上扣款；取消費只記錄。
+const guestRateLimiter = createGuestRateLimiter();
+let guestConfigCache = { at: 0, value: null };
+
+async function readGuestConfig() {
+  if (guestConfigCache.value && Date.now() - guestConfigCache.at < 5000) {
+    return guestConfigCache.value;
+  }
+  const settings = await loadSettingsKeys([GUEST_CONFIG_SETTING])
+    .catch(() => cachedSettings || {});
+  const value = parseGuestConfig({ ...cachedSettings, ...settings });
+  guestConfigCache = { at: Date.now(), value };
+  return value;
+}
+
+function guestRateLimit(req, res, scope, limit, windowMs) {
+  const result = guestRateLimiter.check(
+    clientIpKey(req, `guest-${scope}`), limit, windowMs);
+  if (result.ok) return true;
+  res.set("Retry-After", String(result.retry_after_seconds));
+  res.status(429).json({
+    error: "操作太頻繁，請稍後再試",
+    code: "RATE_LIMITED",
+    retry_after_seconds: result.retry_after_seconds
+  });
+  return false;
+}
+
+async function requireGuestEnabled(res) {
+  const config = await readGuestConfig();
+  if (config.enabled) return config;
+  res.status(503).json({
+    error: "客人網頁叫車尚未開放，請聯絡客服",
+    code: "GUEST_WEB_DISABLED",
+    contact_url: guestContactUrl(config, "otz") || null
+  });
+  return null;
+}
+
+async function computeGuestQuote(input) {
+  const settings = await ensureFleetSettings();
+  const fareSettings = fleetFareSettings(settings, input.fleet);
+  const verified = await validateRideLocations(
+    { pickup: input.pickup, destination: input.destination },
+    process.env.GOOGLE_MAPS_API_KEY);
+  const route = await getRouteBetweenLocations(
+    verified.verifiedLocations.pickup.location,
+    verified.verifiedLocations.destination.location,
+    process.env.GOOGLE_MAPS_API_KEY,
+    fareSettings,
+    {
+      originAddress: verified.verifiedLocations.pickup.formattedAddress,
+      destinationAddress: verified.verifiedLocations.destination.formattedAddress
+    });
+  const schedule = classifyRideSchedule(
+    null, new Date(), input.scheduled_at || null);
+  const toll = Number(fareSettings.default_toll ?? 0) || 0;
+  const fare = fareSettings.donggang_night_fare_enabled !== false &&
+      isDonggangTownTrip(verified.pickup, verified.destination, route) &&
+      isDonggangNightFareTime(
+        schedule.scheduledAt ? new Date(schedule.scheduledAt) : new Date())
+    ? calculateDonggangTownFare(fareSettings)
+    : calculateFare(route.distanceKm, route.durationMin, toll, fareSettings);
+  const requirement = {
+    vehicleType: input.vehicle_type === "standard" ? null : input.vehicle_type,
+    passengers: input.passengers
+  };
+  const surcharge = computeVehicleSurcharge(
+    requirement, fleetSurchargeAmounts(fareSettings));
+  const estimatedFare = fare.estimatedFare + surcharge.total;
+  return {
+    input: { ...input, pickup: verified.pickup, destination: verified.destination },
+    fareSettings,
+    route,
+    fare,
+    toll,
+    requirement,
+    surcharge,
+    estimatedFare,
+    schedule,
+    quote: {
+      fleet: input.fleet,
+      fleet_brand: fleetBrand(input.fleet),
+      pickup: verified.pickup,
+      destination: verified.destination,
+      distance_km: Number(route.distanceKm.toFixed(2)),
+      duration_min: Number(route.durationMin.toFixed(2)),
+      base_fare: fare.baseFare,
+      mileage_fare: fare.mileageFare,
+      time_fare: fare.timeFare,
+      toll,
+      night_surcharge: fare.nightSurcharge,
+      min_fare: Number(fareSettings.min_fare) || 0,
+      surcharge_items: surcharge.items,
+      surcharge_total: surcharge.total,
+      estimated_fare: estimatedFare,
+      is_reservation: schedule.isReservation,
+      scheduled_at: schedule.scheduledAt,
+      disclaimer:
+        "此為預估車資，已套用該車隊低消與車型／人數加價；" +
+        "實際應收以司機跳錶與後端結算為準。"
+    }
+  };
+}
+
+function guestQuoteError(res, error) {
+  if (["LOCATION_UNVERIFIED", "LOCATION_OUTSIDE_TAIWAN",
+    "LOCATION_AMBIGUOUS", "LOCATION_CONFLICT", "LOCATION_CITY_REQUIRED"]
+    .includes(error?.code)) {
+    return res.status(400).json({
+      error: error.message || "地點無法確認，請補上縣市區或完整地址",
+      code: error.code
+    });
+  }
+  if (["INVALID_RIDE_TIME", "RIDE_TIME_EXPIRED"].includes(error?.code)) {
+    return res.status(400).json({ error: error.message, code: error.code });
+  }
+  console.error("Guest quote/order failed:", error?.message || error);
+  return res.status(502).json({
+    error: "目前無法完成估價，請稍後再試或聯絡客服",
+    code: "GUEST_QUOTE_FAILED"
+  });
+}
+
+// 三端接單（司機 App／後台派單／LINE 群組）統一寫入客人可查車訊。
+async function recordGuestClaim(order, claim) {
+  if (!order?.id) return;
+  await withV570State(async state => {
+    const extras = orderExtrasEntry(state, order.id);
+    extras.guest_claim = {
+      source: claim.source,
+      plate: claim.plate || null,
+      color: claim.color || null,
+      eta_minutes: claim.eta_minutes ?? null,
+      at: new Date().toISOString()
+    };
+    extras.updated_at = extras.guest_claim.at;
+  }).catch(error => {
+    console.error("Guest claim save failed:", error?.message || error);
+  });
+}
+
+async function readGuestOrderExtras(orderId) {
+  const state = await readV570State().catch(() => ({ extras: {} }));
+  return state.extras[String(orderId)] || {};
+}
+
+async function guestDriverInfo(order, extras) {
+  const claim = extras?.guest_claim || {};
+  let plate = claim.plate || order.driver_plate || null;
+  let color = claim.color || null;
+  if (order.assigned_driver_id && (!plate || !color)) {
+    const driver = await getDriverById(order.assigned_driver_id).catch(() => null);
+    plate = plate || driver?.plate || null;
+    if (!color && driver?.vehicle_id) {
+      color = (await getVehicleById(driver.vehicle_id).catch(() => null))
+        ?.color || null;
+    }
+  }
+  let etaMinutes = claim.eta_minutes ?? null;
+  if (typeof etaMinutes === "number" && claim.at &&
+      !extras?.arrived_at && !extras?.boarded_at) {
+    const elapsed = Math.floor((Date.now() - Date.parse(claim.at)) / 60000);
+    etaMinutes = Math.max(1, etaMinutes - Math.max(0, elapsed));
+  }
+  return {
+    plate: plate || null,
+    color: color || null,
+    eta_minutes: etaMinutes,
+    claimed_at: claim.at || null
+  };
+}
+
+async function buildGuestOrderStatus(order, config) {
+  const extras = await readGuestOrderExtras(order.id);
+  const phase = guestOrderPhase(order, extras);
+  const fleet = orderFleet(order);
+  const driver = ["accepted", "arrived", "boarded", "completed"].includes(phase)
+    ? await guestDriverInfo(order, extras)
+    : { plate: null, color: null, eta_minutes: null, claimed_at: null };
+  return {
+    order_no: orderNo(order),
+    fleet,
+    fleet_brand: fleetBrand(fleet),
+    source: "guest_web",
+    phase,
+    phase_label: GUEST_PHASE_LABELS[phase] || phase,
+    pickup: order.pickup,
+    destination: order.destination,
+    passengers: order.passengers ?? null,
+    is_reservation: Boolean(order.is_reservation),
+    scheduled_at: order.scheduled_at || null,
+    ride_time: order.ride_time || null,
+    estimated_fare: order.estimated_fare ?? null,
+    // 完成應收以後端 final_fare 為準；未完成不假裝已結算。
+    amount_due: phase === "completed"
+      ? Number(order.final_fare || order.estimated_fare) || null
+      : null,
+    cancellation_fee_recorded: extras.cancellation_fee ?? null,
+    driver,
+    arrived_at: extras.arrived_at || null,
+    boarded_at: extras.boarded_at || null,
+    completed_at: phase === "completed" ? order.completed_at || null : null,
+    cancelled_at: order.cancelled_at || null,
+    can_cancel: guestCanCancel(order, extras),
+    contact_url: guestContactUrl(config, fleet) || null,
+    created_at: order.created_at || null
+  };
+}
+
+function guestAccessTokenFromRequest(req) {
+  const bearer = String(req.get("authorization") || "")
+    .match(/^Bearer\s+(.+)$/iu)?.[1] || "";
+  return String(req.get("x-guest-access-token") || bearer || "").trim();
+}
+
+async function findGuestOrderByToken(token) {
+  if (!isGuestAccessToken(token)) return null;
+  const settings = await loadSettingsKeys([GUEST_ORDERS_SETTING])
+    .catch(() => cachedSettings || {});
+  const state = parseGuestOrdersState({ ...cachedSettings, ...settings });
+  const record = state.by_token_hash[guestTokenHash(token)];
+  if (!record?.order_id) return null;
+  const created = Date.parse(record.created_at || "");
+  if (!Number.isFinite(created) ||
+      Date.now() - created > 30 * 24 * 60 * 60 * 1000) return null;
+  const order = await getOrder(record.order_id).catch(() => null);
+  return order ? { order, record } : null;
+}
+
+app.get("/api/guest/config", async (req, res) => {
+  if (!guestRateLimit(req, res, "config", 60, 60 * 1000)) return;
+  const config = await readGuestConfig();
+  res.json({
+    enabled: config.enabled,
+    fleets: ["otz", "syd", "ntr"].map(fleet => ({
+      id: fleet,
+      brand: fleetBrand(fleet),
+      contact_url: guestContactUrl(config, fleet) || null
+    })),
+    notice: "預估車資僅供參考，實際應收以司機跳錶與後端結算為準；不提供即時追蹤與線上扣款。"
+  });
+});
+
+app.post("/api/guest/quote", async (req, res) => {
+  if (!guestRateLimit(req, res, "quote", 20, 10 * 60 * 1000)) return;
+  const config = await requireGuestEnabled(res);
+  if (!config) return;
+  const normalized = normalizeGuestRideInput(req.body);
+  if (normalized.error) {
+    return res.status(400).json({
+      error: normalized.error,
+      code: normalized.code || "GUEST_INPUT_INVALID",
+      contact_url: guestContactUrl(config, normalized.value?.fleet || "otz") || null
+    });
+  }
+  try {
+    const computed = await computeGuestQuote(normalized.value);
+    res.json({ ok: true, quote: computed.quote });
+  } catch (error) {
+    guestQuoteError(res, error);
+  }
+});
+
+app.post("/api/guest/orders", async (req, res) => {
+  if (!guestRateLimit(req, res, "orders", 10, 10 * 60 * 1000)) return;
+  const config = await requireGuestEnabled(res);
+  if (!config) return;
+  const normalized = normalizeGuestRideInput(req.body);
+  if (normalized.error) {
+    return res.status(400).json({
+      error: normalized.error,
+      code: normalized.code || "GUEST_INPUT_INVALID"
+    });
+  }
+  const idempotencyKey = normalizeIdempotencyKey(
+    req.body.idempotency_key || req.get("idempotency-key"));
+  if (!idempotencyKey) {
+    return res.status(400).json({
+      error: "缺少冪等鍵，請重新整理後再下單",
+      code: "IDEMPOTENCY_KEY_REQUIRED"
+    });
+  }
+  const input = normalized.value;
+  const requestHash = guestRequestHash(input);
+  const idempotencyHash = guestTokenHash(idempotencyKey);
+
+  let computed;
+  try {
+    computed = await computeGuestQuote(input);
+  } catch (error) {
+    return guestQuoteError(res, error);
+  }
+
+  let created = null;
+  let replay = null;
+  try {
+    const outcome = await withSettingsWriteLock(async () => {
+      const settings = await loadSettingsKeys([GUEST_ORDERS_SETTING]);
+      const state = pruneGuestOrdersState(
+        parseGuestOrdersState({ ...cachedSettings, ...settings }));
+      const existing = state.by_idempotency[idempotencyHash];
+      if (existing?.order_id) {
+        if (existing.request_hash !== requestHash) {
+          return { conflict: true };
+        }
+        const order = await getOrder(existing.order_id).catch(() => null);
+        if (order) return { replay: { order, token: existing.access_token } };
+      }
+      const areas = String(
+        process.env.SERVICE_AREAS || "東港,潮州,林邊,佳冬,枋寮").split(",");
+      const rideDetails = mergeRideDetailsWithVehicle(
+        buildGuestRideDetails(computed.input, idempotencyHash),
+        computed.requirement, computed.surcharge);
+      const order = await createOrder({
+        fleet: input.fleet,
+        customer_line_id: null,
+        customer_phone: input.phone,
+        pickup: computed.input.pickup,
+        destination: computed.input.destination,
+        ride_time: computed.schedule.scheduledAt
+          ? formatTaipeiScheduleLabel(computed.schedule.scheduledAt)
+          : "即時叫車",
+        is_reservation: computed.schedule.isReservation,
+        scheduled_at: computed.schedule.scheduledAt,
+        passengers: input.passengers,
+        ride_details: rideDetails,
+        pickup_latitude: computed.route.originLocation?.latitude ?? null,
+        pickup_longitude: computed.route.originLocation?.longitude ?? null,
+        distance_km: Number(computed.route.distanceKm.toFixed(2)),
+        duration_min: Number(computed.route.durationMin.toFixed(2)),
+        base_fare: computed.fare.baseFare,
+        mileage_fare: computed.fare.mileageFare,
+        time_fare: computed.fare.timeFare,
+        toll: computed.toll,
+        night_surcharge: computed.fare.nightSurcharge,
+        estimated_fare: computed.estimatedFare,
+        in_service_area: areas.some(area =>
+          `${computed.input.pickup} ${computed.input.destination}`
+            .includes(area.trim())),
+        status: "pending"
+      });
+      const accessToken = crypto.randomBytes(32).toString("base64url");
+      const record = {
+        order_id: order.id,
+        access_token: accessToken,
+        request_hash: requestHash,
+        fleet: input.fleet,
+        created_at: new Date().toISOString()
+      };
+      state.by_idempotency[idempotencyHash] = record;
+      state.by_token_hash[guestTokenHash(accessToken)] = record;
+      await updateSetting(GUEST_ORDERS_SETTING, state);
+      cachedSettings = { ...cachedSettings, [GUEST_ORDERS_SETTING]: state };
+      return { created: { order, token: accessToken } };
+    });
+    if (outcome.conflict) {
+      return res.status(409).json({
+        error: "同一冪等鍵已用於不同下單內容，請重新整理",
+        code: "IDEMPOTENCY_CONFLICT"
+      });
+    }
+    created = outcome.created || null;
+    replay = outcome.replay || null;
+  } catch (error) {
+    console.error("Guest order create failed:", error?.message || error);
+    return res.status(502).json({
+      error: "下單失敗，尚未確認建單，請稍後再試或聯絡客服",
+      code: "GUEST_ORDER_FAILED"
+    });
+  }
+
+  if (replay) {
+    return res.json({
+      ok: true,
+      replayed: true,
+      access_token: replay.token,
+      order: await buildGuestOrderStatus(replay.order, config)
+    });
+  }
+
+  const order = created.order;
+  await withV570State(async state => {
+    const extras = orderExtrasEntry(state, order.id);
+    extras.guest = {
+      source: "guest_web",
+      fleet: input.fleet,
+      created_at: new Date().toISOString()
+    };
+    extras.updated_at = extras.guest.created_at;
+  }).catch(error => {
+    console.error("Guest extras save failed:", error?.message || error);
+  });
+  await createAuditLog({
+    actor_type: "guest",
+    action: "order.guest_create",
+    entity_type: "order",
+    entity_id: String(order.id),
+    details: { source: "guest_web", fleet: input.fleet }
+  }).catch(() => {});
+  emitAdminEvent("guest_order", {
+    order_id: Number(order.id),
+    order_no: orderNo(order),
+    title: "客人網頁新訂單",
+    message: `${orderNo(order)} 客人網頁下單：${order.pickup} → ${order.destination}`,
+    extra: { source: "guest_web", fleet: input.fleet }
+  });
+
+  let dispatchError = null;
+  const dispatched = await pushOrderToDispatchGroup(order).catch(error => {
+    dispatchError = error;
+    logLinePushError("Guest order dispatch group push failed", error);
+    return false;
+  });
+  // 司機 App 單人遞補（預約單自動跳過即時派單，進預約專區）。
+  await ensureDispatchOffer(order).catch(error => {
+    console.error("Guest dispatch offer failed:", error?.message || error);
+  });
+
+  res.status(201).json({
+    ok: true,
+    replayed: false,
+    access_token: created.token,
+    dispatch_notice_failed: !dispatched,
+    dispatch_partial: !dispatched &&
+      Array.isArray(dispatchError?.results) && dispatchError.results.length > 0,
+    order: await buildGuestOrderStatus(order, config)
+  });
+});
+
+app.get("/api/guest/orders/status", async (req, res) => {
+  if (!guestRateLimit(req, res, "status", 120, 60 * 1000)) return;
+  const config = await readGuestConfig();
+  const found = await findGuestOrderByToken(guestAccessTokenFromRequest(req));
+  if (!found) {
+    return res.status(404).json({
+      error: "查不到訂單，請確認查單連結或聯絡客服",
+      code: "GUEST_ORDER_NOT_FOUND"
+    });
+  }
+  res.json({
+    ok: true,
+    order: await buildGuestOrderStatus(found.order, config)
+  });
+});
+
+app.post("/api/guest/orders/cancel", async (req, res) => {
+  if (!guestRateLimit(req, res, "cancel", 20, 10 * 60 * 1000)) return;
+  const config = await readGuestConfig();
+  const found = await findGuestOrderByToken(guestAccessTokenFromRequest(req));
+  if (!found) {
+    return res.status(404).json({
+      error: "查不到訂單，請確認查單連結或聯絡客服",
+      code: "GUEST_ORDER_NOT_FOUND"
+    });
+  }
+  const order = found.order;
+  const extras = await readGuestOrderExtras(order.id);
+  if (order.status === "cancelled" || order.cancelled_at) {
+    return res.json({
+      ok: true,
+      order: await buildGuestOrderStatus(order, config)
+    });
+  }
+  if (!guestCanCancel(order, extras)) {
+    return res.status(409).json({
+      error: "司機已抵達或行程進行中，無法線上取消，請聯絡客服",
+      code: "GUEST_CANCEL_NOT_ALLOWED",
+      contact_url: guestContactUrl(config, orderFleet(order)) || null,
+      order: await buildGuestOrderStatus(order, config)
+    });
+  }
+  const fareSettings = fleetFareSettings(
+    await ensureFleetSettings(), orderFleet(order));
+  const cancellationFee = guestCancellationFee(order, fareSettings);
+  const nowIso = new Date().toISOString();
+  const updated = await updateOrderIfStatus(order.id, order.status, {
+    status: "cancelled",
+    cancelled_at: nowIso
+  }).catch(() => null);
+  if (!updated) {
+    const latest = await getOrder(order.id).catch(() => order);
+    return res.status(409).json({
+      error: "訂單狀態已變更，無法線上取消，請聯絡客服",
+      code: "GUEST_CANCEL_CONFLICT",
+      order: await buildGuestOrderStatus(latest, config)
+    });
+  }
+  await clearDispatchOffer(order.id).catch(() => {});
+  clearDispatchSearchPromptForOrder(order.id);
+  await withV570State(async state => {
+    const entry = orderExtrasEntry(state, order.id);
+    entry.cancellation_fee = cancellationFee;
+    entry.cancellation_reason = "guest_web_cancel";
+    entry.finished_at = nowIso;
+    entry.updated_at = nowIso;
+  }).catch(() => {});
+  if (order.assigned_driver_id) {
+    await updateDriver(order.assigned_driver_id, { status: "available" })
+      .catch(() => {});
+  }
+  await createAuditLog({
+    actor_type: "guest",
+    action: "order.guest_cancel",
+    entity_type: "order",
+    entity_id: String(order.id),
+    details: {
+      source: "guest_web",
+      cancellation_fee_recorded: cancellationFee
+    }
+  }).catch(() => {});
+  emitAdminEvent("guest_order_cancelled", {
+    order_id: Number(order.id),
+    order_no: orderNo(order),
+    title: "客人網頁取消訂單",
+    message: `${orderNo(order)} 客人已線上取消` +
+      (cancellationFee ? `，取消費記錄 ${cancellationFee} 元（未線上扣款）` : ""),
+    extra: { source: "guest_web", cancellation_fee: cancellationFee }
+  });
+  // 通知派單群組勿前往；失敗不回滾取消，後台事件已提示人工確認。
+  let notifyFailed = false;
+  try {
+    await pushDispatchLineMessages(getDispatchGroupIds(),
+      `訂單：${orderNo(order)}\n此單已由客人取消，請勿前往。\n` +
+      `上車地點：${sanitizeDispatchField(order.pickup)}`);
+  } catch (error) {
+    notifyFailed = true;
+    logLinePushError("Guest cancel dispatch notify failed", error);
+  }
+  broadcastOrderTaken(updated, "guest_web");
+  res.json({
+    ok: true,
+    cancellation_fee_recorded: cancellationFee,
+    dispatch_notify_failed: notifyFailed,
+    order: await buildGuestOrderStatus(updated, config)
+  });
 });
 
 // 所有 :id 路徑參數嚴格正整數，注入/NaN/小數一律 400 不進 DB。
@@ -5257,6 +5830,8 @@ app.get("/api/admin/orders", adminAuth, async (req, res) => {
         ? driversById[String(order.assigned_driver_id)] : null;
       return {
         ...maskOrderForAdmin(order),
+        source: isGuestOrder(order, extras) ? "guest_web" : null,
+        source_label: orderSourceLabel(order, extras),
         fleet: orderFleet(order),
         fleet_brand: fleetBrand(orderFleet(order)),
         assigned_driver_fleet: assignedDriver
@@ -5689,6 +6264,14 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
     }
     const updated = await claimOrder(order.id, driver.id, finalFare);
     await clearDispatchOffer(order.id).catch(() => {});
+    await (typeof recordGuestClaim === "function" ? recordGuestClaim(updated, {
+      source: "admin_assign",
+      plate: driver.plate || null,
+      color: driver.vehicle_id
+        ? (await getVehicleById(driver.vehicle_id).catch(() => null))?.color || null
+        : null,
+      eta_minutes: null
+    }) : null);
 
     await createAuditLog({ actor_type: "admin", action: "order.assign", entity_type: "order", entity_id: String(order.id), details: { driver_id: driver.id, final_fare: updated.final_fare, order_fleet: orderFleet(order), driver_fleet: driverFleetId, cross_fleet: crossFleet, fleet_override: false } });
 
@@ -5829,7 +6412,7 @@ const INTERNAL_SETTINGS_KEYS = new Set([
   LINE_MUTED_SOURCES_SETTING, HUMAN_ONLY_CUSTOMERS_SETTING,
   BOT_PAUSED_CUSTOMERS_SETTING, CUSTOMER_DISPLAY_NAMES_SETTING,
   DRIVER_WALLETS_SETTING, ORDER_EXTRAS_SETTING, DRIVER_MISS_STATE_SETTING,
-  DISPATCH_OFFERS_SETTING, DRIVER_FLEETS_SETTING,
+  DISPATCH_OFFERS_SETTING, DRIVER_FLEETS_SETTING, GUEST_ORDERS_SETTING,
   // 月費紀錄走專用端點，不進一般設定回應。
   MONTHLY_FEE_RECORDS_SETTING
 ]);
@@ -5841,7 +6424,9 @@ function publicSettings(settings) {
     [FLEET_REBATE_SETTING]: parseFleetRebateSettings(settings || {}),
     // 月費設定永遠回完整值（含預設：啟用、1 個月、寬限 0、提前 7 天）。
     [MONTHLY_FEE_CONFIG_SETTING]:
-      parseMonthlyFeeConfig(settings?.[MONTHLY_FEE_CONFIG_SETTING])
+      parseMonthlyFeeConfig(settings?.[MONTHLY_FEE_CONFIG_SETTING]),
+    // 客人網頁入口開關/客服連結（v5.9.0）永遠回完整值供後台顯示。
+    [GUEST_CONFIG_SETTING]: parseGuestConfig(settings || {})
   };
 }
 
@@ -5860,7 +6445,9 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
       "fleet_name", "base_fare", "per_km", "per_minute", "default_toll",
       "night_surcharge", "line_welcome_message", "ignored_keywords", "receipt_prefix",
       // v5.7.2：每車隊回金乘數與固定加額（物件，部分更新合併）。
-      FLEET_REBATE_SETTING
+      FLEET_REBATE_SETTING,
+      // v5.9.0：客人網頁入口開關與客服連結。
+      GUEST_CONFIG_SETTING
     ]);
     const entries = Object.entries(req.body || {}).filter(([key]) => allowed.has(key));
 
@@ -5885,8 +6472,17 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
       }
       fleetRebateEntry[1] = normalized.value;
     }
+    const guestConfigEntry = entries.find(
+      ([key]) => key === GUEST_CONFIG_SETTING);
+    if (guestConfigEntry) {
+      const normalized = normalizeGuestConfigInput(guestConfigEntry[1]);
+      if (normalized.error) {
+        return res.status(400).json({ error: normalized.error });
+      }
+      guestConfigEntry[1] = normalized.value;
+    }
     for (const [key, value] of entries) {
-      if (key === FLEET_REBATE_SETTING) {
+      if (key === FLEET_REBATE_SETTING || key === GUEST_CONFIG_SETTING) {
         continue; // 已於上方驗證
       } else if (key in numericRules) {
         if (typeof value !== "number" || !numericRules[key](value)) {
@@ -5907,6 +6503,11 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
       cachedSettings = { ...cachedSettings,
         [FLEET_REBATE_SETTING]: fleetRebateEntry[1] };
       fleetSettingsCacheLoaded = true;
+    }
+    if (guestConfigEntry) {
+      cachedSettings = { ...cachedSettings,
+        [GUEST_CONFIG_SETTING]: guestConfigEntry[1] };
+      guestConfigCache = { at: 0, value: null };
     }
     await createAuditLog({
       actor_type: "admin", action: "settings.update", entity_type: "settings",
@@ -6612,6 +7213,12 @@ async function handleDriverClaimOrder(req, res) {
     // 競態先接先得：claimOrder 為條件更新（pending 才成功），
     // 與 LINE 群組 completeDispatchOrder 共用同一狀態門檻。
     const updated = await claimOrder(order.id, driver.id, order.estimated_fare);
+    await (typeof recordGuestClaim === "function" ? recordGuestClaim(updated, {
+      source: "driver_app",
+      plate: claimInfo.plate,
+      color: claimInfo.color,
+      eta_minutes: claimInfo.eta_minutes
+    }) : null);
 
     await createAuditLog({ actor_type: "driver", actor_id: String(driver.id), action: "order.claim", entity_type: "order", entity_id: String(order.id), details: { source: "driver_app", claim: claimInfo } });
     // 接單成功：連續未接計數歸零、清除派單狀態。
@@ -7793,7 +8400,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.8.4",
+    version: "5.9.0",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -8595,7 +9202,7 @@ function sanitizeRideDetailsForDispatch(details) {
     .split(/\r?\n/u)
     .map(line => line.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu, " ").replace(/\s+/gu, " ").trim())
     .filter(Boolean)
-    .filter(line => !/^來源車隊[：:]/u.test(line) && !/^(?:備註[：:])?上車地點由客人提供(?:地址)?$/u.test(line))
+    .filter(line => !/^來源車隊[：:]/u.test(line) && !/^客人網頁冪等[：:]/u.test(line) && !/^(?:備註[：:])?上車地點由客人提供(?:地址)?$/u.test(line))
     .filter((line, index, lines) => lines.indexOf(line) === index)
     .slice(0, 8)
     .map(line => line.slice(0, 120))
