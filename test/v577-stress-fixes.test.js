@@ -9,7 +9,7 @@ const db = readFileSync(new URL("../src/db.js", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(
   new URL("../package.json", import.meta.url), "utf8"));
 
-test("版號 5.8.3", () => assert.equal(pkg.version, "5.11.21"));
+test("版號 5.8.3", () => assert.equal(pkg.version, "5.11.22"));
 
 test("rankDispatchCandidates 接受錢包物件 {id:{balance}} 與數字對照表等價", () => {
   const drivers = [

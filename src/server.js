@@ -1803,7 +1803,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.21 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.22 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1864,7 +1864,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.21",
+    version: "5.11.22",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1889,7 +1889,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.21",
+      backendVersion: "5.11.22",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -6045,11 +6045,15 @@ app.post("/api/guest/orders", async (req, res) => {
   }
 
   const order = created.order;
+  // v5.11.22：叫車頁派群組開關（預設暫停）。暫停時建單/摘要/後台照常，
+  // 只不派進派單群組；旗標存 extras 供取消時判斷是否需通知群組。
+  const guestDispatchToGroup = config.dispatch_to_group === true;
   await withV570State(async state => {
     const extras = orderExtrasEntry(state, order.id);
     extras.guest = {
       source: "guest_web",
       fleet: input.fleet,
+      group_dispatched: guestDispatchToGroup,
       created_at: new Date().toISOString()
     };
     extras.updated_at = extras.guest.created_at;
@@ -6072,11 +6076,13 @@ app.post("/api/guest/orders", async (req, res) => {
   });
 
   let dispatchError = null;
-  const dispatched = await pushOrderToDispatchGroup(order).catch(error => {
-    dispatchError = error;
-    logLinePushError("Guest order dispatch group push failed", error);
-    return false;
-  });
+  const dispatched = guestDispatchToGroup
+    ? await pushOrderToDispatchGroup(order).catch(error => {
+        dispatchError = error;
+        logLinePushError("Guest order dispatch group push failed", error);
+        return false;
+      })
+    : false;
   // 司機 App 單人遞補（預約單自動跳過即時派單，進預約專區）。
   await ensureDispatchOffer(order).catch(error => {
     console.error("Guest dispatch offer failed:", error?.message || error);
@@ -6092,7 +6098,9 @@ app.post("/api/guest/orders", async (req, res) => {
       `上車地點：${order.pickup}`,
       `下車地點：${order.destination}`,
       `預估車資：NT$${Number(order.estimated_fare || computed.estimatedFare || 0).toLocaleString("zh-TW")}`,
-      "狀態：派車中，司機接單後會再通知您。"
+      guestDispatchToGroup
+        ? "狀態：派車中，司機接單後會再通知您。"
+        : "狀態：訂單已收到，客服確認後會再通知您。"
     ].join("\n");
     await pushLineMessage(lineBooking.lineUserId,
       [{ type: "text", text: summary }],
@@ -6105,8 +6113,9 @@ app.post("/api/guest/orders", async (req, res) => {
     ok: true,
     replayed: false,
     access_token: created.token,
-    dispatch_notice_failed: !dispatched,
-    dispatch_partial: !dispatched &&
+    dispatch_paused: !guestDispatchToGroup,
+    dispatch_notice_failed: guestDispatchToGroup && !dispatched,
+    dispatch_partial: guestDispatchToGroup && !dispatched &&
       Array.isArray(dispatchError?.results) && dispatchError.results.length > 0,
     order: await buildGuestOrderStatus(order, config)
   });
@@ -6202,11 +6211,14 @@ app.post("/api/guest/orders/cancel", async (req, res) => {
     extra: { source: "guest_web", cancellation_fee: cancellationFee }
   });
   // 通知派單群組勿前往；失敗不回滾取消，後台事件已提示人工確認。
+  // v5.11.22：未派進群組的叫車頁訂單取消時不通知群組。
   let notifyFailed = false;
   try {
+    if (extras?.guest?.group_dispatched !== false) {
     await pushDispatchLineMessages(getDispatchGroupIds(),
       `訂單：${orderNo(order)}\n此單已由客人取消，請勿前往。\n` +
       `上車地點：${sanitizeDispatchField(order.pickup)}`);
+    }
   } catch (error) {
     notifyFailed = true;
     logLinePushError("Guest cancel dispatch notify failed", error);
@@ -9072,7 +9084,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.21",
+    version: "5.11.22",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
