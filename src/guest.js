@@ -130,7 +130,7 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
     return { error: "行李件數不正確" };
   }
 
-  // v5.9.3：客人頁不收姓名，後端不要求、不儲存、不顯示。
+  // v5.10.0：客人頁不收姓名，後端不要求、不儲存、不顯示。
   const phone = String(body.phone || "").replace(/[\s()-]/gu, "").trim();
   if (!/^09\d{8}$/u.test(phone) && !/^0\d{8,9}$/u.test(phone)) {
     return { error: "請輸入正確聯絡電話（司機聯絡用）" };
@@ -313,4 +313,92 @@ export function buildGuestRideDetails(input, idempotencyHash) {
     `客人網頁冪等：${String(idempotencyHash || "").slice(0, 32)}`
   ];
   return lines.filter(Boolean).join("\n");
+}
+
+// ── 客人註冊/登入（v5.10.0）────────────────────────────────────────
+// 帳號存 settings.guest_accounts_v5100（internal，不回後台設定頁），
+// 無 DB migration。密碼只存 scrypt 雜湊（隨機 salt），不存明文；
+// session 只存 token 的 SHA-256，30 天到期。免註冊下單保留。
+export const GUEST_ACCOUNTS_SETTING = "guest_accounts_v5100";
+export const GUEST_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const GUEST_LOGIN_MAX_FAILURES = 5;
+export const GUEST_LOGIN_LOCK_MS = 15 * 60 * 1000;
+export const GUEST_FAVORITES_MAX = 10;
+export const GUEST_HISTORY_MAX = 100;
+
+export function normalizeGuestPhone(value) {
+  const phone = String(value || "").replace(/[\s()-]/gu, "").trim()
+    .replace(/^\+886/u, "0");
+  return /^09\d{8}$/u.test(phone) ? phone : "";
+}
+
+export function validateGuestPassword(value) {
+  const password = String(value || "");
+  if (password.length < 8) return "密碼至少 8 個字元";
+  if (password.length > 64) return "密碼最多 64 個字元";
+  return "";
+}
+
+export function hashGuestPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(String(password), salt, 64,
+    { N: 16384, r: 8, p: 1 }).toString("hex");
+  return `scrypt$16384$${salt}$${hash}`;
+}
+
+export function verifyGuestPassword(password, stored) {
+  const parts = String(stored || "").split("$");
+  if (parts.length !== 4 || parts[0] !== "scrypt") return false;
+  const n = Number(parts[1]);
+  if (!Number.isInteger(n) || n < 1024 || n > 65536) return false;
+  try {
+    const hash = crypto.scryptSync(String(password || ""), parts[2], 64,
+      { N: n, r: 8, p: 1 });
+    const expected = Buffer.from(parts[3], "hex");
+    return expected.length === hash.length &&
+      crypto.timingSafeEqual(hash, expected);
+  } catch {
+    return false;
+  }
+}
+
+export function parseGuestAccountsState(settings = {}) {
+  const raw = parseMaybeObject(settings?.[GUEST_ACCOUNTS_SETTING]);
+  return {
+    accounts: parseMaybeObject(raw.accounts),
+    sessions: parseMaybeObject(raw.sessions),
+    login_failures: parseMaybeObject(raw.login_failures)
+  };
+}
+
+export function pruneGuestAccountsState(state, now = Date.now()) {
+  for (const [key, session] of Object.entries(state.sessions)) {
+    const expires = Date.parse(session?.expires_at || "");
+    if (!Number.isFinite(expires) || expires < now) delete state.sessions[key];
+  }
+  for (const [key, failure] of Object.entries(state.login_failures)) {
+    const lockedUntil = Date.parse(failure?.locked_until || "");
+    const last = Date.parse(failure?.last_at || "");
+    if ((!Number.isFinite(lockedUntil) || lockedUntil < now) &&
+        (!Number.isFinite(last) || now - last > GUEST_LOGIN_LOCK_MS)) {
+      delete state.login_failures[key];
+    }
+  }
+  return state;
+}
+
+export function normalizeGuestFavorite(body = {}) {
+  const address = cleanText(body.address, 160);
+  const label = cleanText(body.label, 40) || address.slice(0, 20);
+  if (address.length < 2) return { error: "請輸入常用地址" };
+  return { value: { label, address } };
+}
+
+export function publicGuestAccount(account) {
+  if (!account) return null;
+  return {
+    phone: account.phone,
+    favorites: Array.isArray(account.favorites) ? account.favorites : [],
+    created_at: account.created_at || null
+  };
 }

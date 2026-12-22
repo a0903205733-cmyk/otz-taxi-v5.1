@@ -34,6 +34,32 @@
     <div class="sub">填上下車地點，先看預估車資再確認下單。實際應收以司機跳錶與後端結算為準。</div>
   </header>
 
+  <section class="card" id="accountCard">
+    <div id="accountLoggedOut">
+      <div class="phase" style="font-size:20px">會員登入／註冊</div>
+      <div class="meta small">登入後自動帶電話、可看歷史訂單與常用地址；不登入也可直接叫車。</div>
+      <label for="accountPhone">手機號碼</label>
+      <input id="accountPhone" autocomplete="tel" inputmode="tel" placeholder="09xxxxxxxx">
+      <label for="accountPassword">密碼（至少 8 個字元）</label>
+      <input id="accountPassword" type="password" autocomplete="current-password" placeholder="請輸入密碼">
+      <div class="error" id="accountError"></div>
+      <button class="primary" id="loginButton" type="button">登入</button>
+      <button class="secondary" id="registerButton" type="button">註冊新帳號</button>
+    </div>
+    <div id="accountLoggedIn" hidden>
+      <div class="phase" style="font-size:20px" id="accountTitle">已登入</div>
+      <div class="meta small">常用地址點「上車／下車」直接填入。</div>
+      <div id="favoritesBox" style="margin-top:10px"></div>
+      <div class="grid">
+        <button class="secondary" id="savePickupFavorite" type="button">存上車為常用</button>
+        <button class="secondary" id="saveDestinationFavorite" type="button">存下車為常用</button>
+      </div>
+      <button class="secondary" id="historyButton" type="button">歷史訂單</button>
+      <div id="historyBox" style="margin-top:10px"></div>
+      <button class="danger" id="logoutButton" type="button">登出</button>
+    </div>
+  </section>
+
   <section class="card" id="closedCard" hidden>
     <div class="phase">客人網頁尚未開放</div>
     <div class="meta">請透過官方 LINE 聯絡客服叫車。</div>
@@ -132,6 +158,8 @@ let idempotencyKey = "";
 let accessToken = localStorage.getItem("guestAccessToken") || "";
 let pollTimer = null;
 let config = null;
+let sessionToken = localStorage.getItem("guestSessionToken") || "";
+let account = null;
 // 車隊不給客人選：預設 OTZ；各車隊專屬連結以 ?fleet=syd / ?fleet=ntr 指定，
 // 頁面只顯示該車隊品牌。無效參數一律回 OTZ，後端 API 仍驗證 fleet。
 const FLEET_BRANDS = { otz: "OTZ車隊", syd: "SYD車隊", ntr: "NTR車隊" };
@@ -200,7 +228,9 @@ function updateContact() {
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) }
+    headers: { "Content-Type": "application/json",
+      ...(sessionToken ? { "x-guest-session-token": sessionToken } : {}),
+      ...(options.headers || {}) }
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -209,6 +239,123 @@ async function api(path, options = {}) {
     throw error;
   }
   return data;
+}
+
+
+function showAccountError(message) {
+  const box = $("accountError");
+  box.textContent = message || "";
+  box.style.display = message ? "block" : "none";
+}
+function renderAccount() {
+  $("accountLoggedOut").hidden = Boolean(account);
+  $("accountLoggedIn").hidden = !account;
+  if (!account) return;
+  $("accountTitle").textContent = `已登入：${account.phone}`;
+  $("phone").value = account.phone;
+  const box = $("favoritesBox");
+  box.innerHTML = account.favorites?.length ? "" :
+    '<div class="meta small">尚無常用地址，填好上車或下車後按下方儲存。</div>';
+  for (const fav of account.favorites || []) {
+    const row = document.createElement("div");
+    row.className = "meta";
+    row.style.cssText = "display:flex;gap:6px;align-items:center;margin:6px 0";
+    const name = document.createElement("span");
+    name.style.flex = "1";
+    name.textContent = `${fav.label}：${fav.address}`;
+    row.append(name);
+    for (const [label, target] of [["上車", "pickup"], ["下車", "destination"]]) {
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.textContent = label;
+      btn.onclick = () => { $(target).value = fav.address; invalidateQuote();
+        $("orderCard").scrollIntoView({ behavior: "smooth" }); };
+      row.append(btn);
+    }
+    const del = document.createElement("button");
+    del.type = "button"; del.textContent = "刪除";
+    del.onclick = async () => {
+      try {
+        const data = await api("/api/guest/account/favorites/delete", {
+          method: "POST", body: JSON.stringify({ address: fav.address }) });
+        account = data.account; renderAccount();
+      } catch (error) { alert(error.message); }
+    };
+    row.append(del);
+    box.append(row);
+  }
+}
+async function accountAuth(path) {
+  showAccountError("");
+  try {
+    const data = await api(path, { method: "POST", body: JSON.stringify({
+      phone: $("accountPhone").value.trim(),
+      password: $("accountPassword").value }) });
+    sessionToken = data.session_token;
+    localStorage.setItem("guestSessionToken", sessionToken);
+    account = data.account;
+    $("accountPassword").value = "";
+    renderAccount();
+  } catch (error) { showAccountError(error.message); }
+}
+$("loginButton").onclick = () => accountAuth("/api/guest/auth/login");
+$("registerButton").onclick = () => accountAuth("/api/guest/auth/register");
+$("logoutButton").onclick = async () => {
+  await api("/api/guest/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
+  sessionToken = ""; account = null;
+  localStorage.removeItem("guestSessionToken");
+  $("historyBox").innerHTML = "";
+  renderAccount();
+};
+async function saveFavorite(fieldId) {
+  const address = $(fieldId).value.trim();
+  if (!address) return alert("請先填地址再儲存");
+  try {
+    const data = await api("/api/guest/account/favorites", {
+      method: "POST", body: JSON.stringify({ address }) });
+    account = data.account; renderAccount();
+  } catch (error) { alert(error.message); }
+}
+$("savePickupFavorite").onclick = () => saveFavorite("pickup");
+$("saveDestinationFavorite").onclick = () => saveFavorite("destination");
+$("historyButton").onclick = async () => {
+  const box = $("historyBox");
+  box.innerHTML = '<div class="meta small">讀取中…</div>';
+  try {
+    const data = await api("/api/guest/account/orders");
+    box.innerHTML = data.orders.length ? "" :
+      '<div class="meta small">尚無歷史訂單（登入後下單才會記錄）。</div>';
+    for (const order of data.orders) {
+      const row = document.createElement("div");
+      row.className = "meta";
+      row.style.cssText = "border-top:1px solid var(--line);padding:8px 0";
+      const text = document.createElement("div");
+      text.textContent = `${order.order_no}｜${order.phase_label}｜` +
+        `${order.pickup} → ${order.destination}` +
+        (order.amount_due ? `｜應收 ${order.amount_due} 元`
+          : order.estimated_fare ? `｜預估 ${order.estimated_fare} 元` : "");
+      const rebook = document.createElement("button");
+      rebook.type = "button"; rebook.textContent = "再叫一次";
+      rebook.onclick = () => {
+        $("pickup").value = order.pickup;
+        $("destination").value = order.destination;
+        invalidateQuote();
+        $("orderCard").scrollIntoView({ behavior: "smooth" });
+      };
+      row.append(text, rebook);
+      box.append(row);
+    }
+  } catch (error) { box.innerHTML = ""; alert(error.message); }
+};
+async function restoreSession() {
+  if (!sessionToken) return;
+  try {
+    const data = await api("/api/guest/auth/me");
+    account = data.account;
+    renderAccount();
+  } catch {
+    sessionToken = "";
+    localStorage.removeItem("guestSessionToken");
+  }
 }
 
 $("quoteButton").onclick = async () => {
@@ -391,6 +538,7 @@ $("newOrderButton").onclick = () => {
     config = { enabled: false, fleets: [] };
   }
   updateContact();
+  await restoreSession();
   if (accessToken) {
     await refreshStatus();
     if (accessToken) {

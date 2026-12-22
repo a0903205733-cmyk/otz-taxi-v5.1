@@ -80,7 +80,14 @@ import {
   guestTokenHash, isGuestAccessToken, createGuestRateLimiter,
   parseGuestOrdersState, pruneGuestOrdersState, isGuestOrder,
   orderSourceLabel, guestOrderPhase, guestCanCancel,
-  guestCancellationFee, buildGuestRideDetails
+  guestCancellationFee, buildGuestRideDetails,
+  GUEST_ACCOUNTS_SETTING, GUEST_SESSION_TTL_MS,
+  GUEST_LOGIN_MAX_FAILURES, GUEST_LOGIN_LOCK_MS,
+  GUEST_FAVORITES_MAX, GUEST_HISTORY_MAX,
+  normalizeGuestPhone, validateGuestPassword,
+  hashGuestPassword, verifyGuestPassword,
+  parseGuestAccountsState, pruneGuestAccountsState,
+  normalizeGuestFavorite, publicGuestAccount
 } from "./guest.js";
 
 dotenv.config();
@@ -1211,7 +1218,7 @@ function scheduleDispatchTimeout(order, offer) {
   dispatchTimers.set(String(order.id), timer);
 }
 
-// v5.9.3 使用者定案：不再發第二則擴大派單訊息到群組，
+// v5.10.0 使用者定案：不再發第二則擴大派單訊息到群組，
 // 只維持一般派單格式一則；無人接只示警後台並繼續 App 遞補。
 async function expandDispatchToGroups(order, offer, reason = "exhausted") {
   return false;
@@ -1373,7 +1380,7 @@ async function ensureDispatchOfferInner(order, { force = false } = {}) {
 }
 
 // 全部派完無人接：回尋車中（訂單維持 pending）、後台事件；
-// 不另發擴大派單訊息到群組（v5.9.3）。
+// 不另發擴大派單訊息到群組（v5.10.0）。
 // v5.7.5：App 司機池與 LINE 派單群組同為三車隊共用池；群組
 // 接單回報（handleDispatchBotTagged）不綁司機帳號、不扣儲值回金
 // （completeDispatchOrder 無 assigned_driver_id），App 接單則依
@@ -1785,7 +1792,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.9.3 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.10.0 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1846,7 +1853,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.9.3",
+    version: "5.10.0",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1871,7 +1878,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.9.3",
+      backendVersion: "5.10.0",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -5234,6 +5241,203 @@ async function findGuestOrderByToken(token) {
   return order ? { order, record } : null;
 }
 
+
+// 客人註冊/登入（v5.10.0）：手機+密碼，帳號存 settings internal，
+// 密碼 scrypt 雜湊；登入限流+連續失敗鎖定防爆破。免註冊下單保留。
+function guestSessionTokenFromRequest(req) {
+  return String(req.get("x-guest-session-token") || "").trim();
+}
+
+async function withGuestAccounts(task) {
+  return withSettingsWriteLock(async () => {
+    const settings = await loadSettingsKeys([GUEST_ACCOUNTS_SETTING]);
+    const state = pruneGuestAccountsState(
+      parseGuestAccountsState({ ...cachedSettings, ...settings }));
+    const outcome = await task(state);
+    if (outcome?.dirty) {
+      await updateSetting(GUEST_ACCOUNTS_SETTING, state);
+      cachedSettings = { ...cachedSettings, [GUEST_ACCOUNTS_SETTING]: state };
+    }
+    return outcome;
+  });
+}
+
+async function resolveGuestSession(req) {
+  const token = guestSessionTokenFromRequest(req);
+  if (!isGuestAccessToken(token)) return null;
+  const settings = await loadSettingsKeys([GUEST_ACCOUNTS_SETTING])
+    .catch(() => cachedSettings || {});
+  const state = pruneGuestAccountsState(
+    parseGuestAccountsState({ ...cachedSettings, ...settings }));
+  const session = state.sessions[guestTokenHash(token)];
+  const account = session ? state.accounts[session.phone] : null;
+  return account ? { account, token } : null;
+}
+
+function issueGuestSession(state, phone) {
+  const token = crypto.randomBytes(32).toString("base64url");
+  state.sessions[guestTokenHash(token)] = {
+    phone,
+    created_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + GUEST_SESSION_TTL_MS).toISOString()
+  };
+  return token;
+}
+
+app.post("/api/guest/auth/register", async (req, res) => {
+  if (!guestRateLimit(req, res, "register", 5, 10 * 60 * 1000)) return;
+  const config = await requireGuestEnabled(res);
+  if (!config) return;
+  const phone = normalizeGuestPhone(req.body?.phone);
+  if (!phone) return res.status(400).json({ error: "請輸入正確手機號碼（09 開頭）" });
+  const passwordError = validateGuestPassword(req.body?.password);
+  if (passwordError) return res.status(400).json({ error: passwordError });
+  const passwordHash = hashGuestPassword(req.body.password);
+  const outcome = await withGuestAccounts(async state => {
+    if (state.accounts[phone]) return { exists: true };
+    state.accounts[phone] = {
+      phone, password_hash: passwordHash,
+      favorites: [], order_ids: [],
+      created_at: new Date().toISOString()
+    };
+    const token = issueGuestSession(state, phone);
+    return { dirty: true, token, account: state.accounts[phone] };
+  }).catch(() => null);
+  if (!outcome) return res.status(502).json({ error: "註冊失敗，請稍後再試" });
+  if (outcome.exists) {
+    return res.status(409).json({
+      error: "此手機已註冊，請直接登入", code: "GUEST_ACCOUNT_EXISTS" });
+  }
+  res.status(201).json({ ok: true, session_token: outcome.token,
+    account: publicGuestAccount(outcome.account) });
+});
+
+app.post("/api/guest/auth/login", async (req, res) => {
+  if (!guestRateLimit(req, res, "login", 10, 10 * 60 * 1000)) return;
+  const config = await requireGuestEnabled(res);
+  if (!config) return;
+  const phone = normalizeGuestPhone(req.body?.phone);
+  const password = String(req.body?.password || "");
+  if (!phone || !password) {
+    return res.status(400).json({ error: "請輸入手機號碼與密碼" });
+  }
+  const outcome = await withGuestAccounts(async state => {
+    const failure = state.login_failures[phone];
+    const lockedUntil = Date.parse(failure?.locked_until || "");
+    if (Number.isFinite(lockedUntil) && lockedUntil > Date.now()) {
+      return { locked: true,
+        retry_after_seconds: Math.ceil((lockedUntil - Date.now()) / 1000) };
+    }
+    const account = state.accounts[phone];
+    if (!account || !verifyGuestPassword(password, account.password_hash)) {
+      const count = (Number(failure?.count) || 0) + 1;
+      state.login_failures[phone] = {
+        count, last_at: new Date().toISOString(),
+        locked_until: count >= GUEST_LOGIN_MAX_FAILURES
+          ? new Date(Date.now() + GUEST_LOGIN_LOCK_MS).toISOString() : null
+      };
+      return { dirty: true, invalid: true };
+    }
+    delete state.login_failures[phone];
+    const token = issueGuestSession(state, phone);
+    return { dirty: true, token, account };
+  }).catch(() => null);
+  if (!outcome) return res.status(502).json({ error: "登入失敗，請稍後再試" });
+  if (outcome.locked) {
+    res.set("Retry-After", String(outcome.retry_after_seconds));
+    return res.status(429).json({
+      error: "登入失敗次數過多，請 15 分鐘後再試",
+      code: "GUEST_LOGIN_LOCKED",
+      retry_after_seconds: outcome.retry_after_seconds });
+  }
+  if (outcome.invalid) {
+    return res.status(401).json({ error: "手機號碼或密碼不正確" });
+  }
+  res.json({ ok: true, session_token: outcome.token,
+    account: publicGuestAccount(outcome.account) });
+});
+
+app.post("/api/guest/auth/logout", async (req, res) => {
+  const token = guestSessionTokenFromRequest(req);
+  if (isGuestAccessToken(token)) {
+    await withGuestAccounts(async state => {
+      delete state.sessions[guestTokenHash(token)];
+      return { dirty: true };
+    }).catch(() => {});
+  }
+  res.json({ ok: true });
+});
+
+app.get("/api/guest/auth/me", async (req, res) => {
+  if (!guestRateLimit(req, res, "me", 60, 60 * 1000)) return;
+  const session = await resolveGuestSession(req);
+  if (!session) return res.status(401).json({ error: "尚未登入" });
+  res.json({ ok: true, account: publicGuestAccount(session.account) });
+});
+
+app.get("/api/guest/account/orders", async (req, res) => {
+  if (!guestRateLimit(req, res, "history", 30, 60 * 1000)) return;
+  const session = await resolveGuestSession(req);
+  if (!session) return res.status(401).json({ error: "尚未登入" });
+  const config = await readGuestConfig();
+  const ids = [...(session.account.order_ids || [])].reverse().slice(0, 50);
+  const orders = [];
+  for (const id of ids) {
+    const order = await getOrder(id).catch(() => null);
+    if (order) orders.push(await buildGuestOrderStatus(order, config));
+  }
+  res.json({ ok: true, orders });
+});
+
+app.post("/api/guest/account/favorites", async (req, res) => {
+  if (!guestRateLimit(req, res, "favorites", 30, 10 * 60 * 1000)) return;
+  const session = await resolveGuestSession(req);
+  if (!session) return res.status(401).json({ error: "尚未登入" });
+  const normalized = normalizeGuestFavorite(req.body);
+  if (normalized.error) return res.status(400).json({ error: normalized.error });
+  const outcome = await withGuestAccounts(async state => {
+    const account = state.accounts[session.account.phone];
+    if (!account) return { missing: true };
+    account.favorites = Array.isArray(account.favorites) ? account.favorites : [];
+    const existing = account.favorites.findIndex(
+      f => f.address === normalized.value.address);
+    if (existing >= 0) account.favorites[existing] = normalized.value;
+    else {
+      if (account.favorites.length >= GUEST_FAVORITES_MAX) {
+        return { full: true };
+      }
+      account.favorites.push(normalized.value);
+    }
+    return { dirty: true, account };
+  }).catch(() => null);
+  if (!outcome || outcome.missing) {
+    return res.status(502).json({ error: "儲存失敗，請稍後再試" });
+  }
+  if (outcome.full) {
+    return res.status(400).json({
+      error: `常用地址最多 ${GUEST_FAVORITES_MAX} 筆，請先刪除舊的` });
+  }
+  res.json({ ok: true, account: publicGuestAccount(outcome.account) });
+});
+
+app.post("/api/guest/account/favorites/delete", async (req, res) => {
+  if (!guestRateLimit(req, res, "favorites", 30, 10 * 60 * 1000)) return;
+  const session = await resolveGuestSession(req);
+  if (!session) return res.status(401).json({ error: "尚未登入" });
+  const address = String(req.body?.address || "").trim();
+  const outcome = await withGuestAccounts(async state => {
+    const account = state.accounts[session.account.phone];
+    if (!account) return { missing: true };
+    account.favorites = (account.favorites || [])
+      .filter(f => f.address !== address);
+    return { dirty: true, account };
+  }).catch(() => null);
+  if (!outcome || outcome.missing) {
+    return res.status(502).json({ error: "刪除失敗，請稍後再試" });
+  }
+  res.json({ ok: true, account: publicGuestAccount(outcome.account) });
+});
+
 app.get("/api/guest/config", async (req, res) => {
   if (!guestRateLimit(req, res, "config", 60, 60 * 1000)) return;
   const config = await readGuestConfig();
@@ -5272,6 +5476,9 @@ app.post("/api/guest/orders", async (req, res) => {
   if (!guestRateLimit(req, res, "orders", 10, 10 * 60 * 1000)) return;
   const config = await requireGuestEnabled(res);
   if (!config) return;
+  // 已登入客人自動帶帳號電話；未登入維持免註冊下單。
+  const guestSession = await resolveGuestSession(req).catch(() => null);
+  if (guestSession) req.body = { ...req.body, phone: guestSession.account.phone };
   const normalized = normalizeGuestRideInput(req.body);
   if (normalized.error) {
     return res.status(400).json({
@@ -5374,6 +5581,23 @@ app.post("/api/guest/orders", async (req, res) => {
       error: "下單失敗，尚未確認建單，請稍後再試或聯絡客服",
       code: "GUEST_ORDER_FAILED"
     });
+  }
+
+  if (guestSession) {
+    const historyOrderId = (created || replay)?.order?.id;
+    if (historyOrderId) {
+      await withGuestAccounts(async state => {
+        const account = state.accounts[guestSession.account.phone];
+        if (!account) return {};
+        account.order_ids = Array.isArray(account.order_ids)
+          ? account.order_ids : [];
+        if (!account.order_ids.includes(historyOrderId)) {
+          account.order_ids.push(historyOrderId);
+          account.order_ids = account.order_ids.slice(-GUEST_HISTORY_MAX);
+        }
+        return { dirty: true };
+      }).catch(() => {});
+    }
   }
 
   if (replay) {
@@ -6406,6 +6630,7 @@ const INTERNAL_SETTINGS_KEYS = new Set([
   BOT_PAUSED_CUSTOMERS_SETTING, CUSTOMER_DISPLAY_NAMES_SETTING,
   DRIVER_WALLETS_SETTING, ORDER_EXTRAS_SETTING, DRIVER_MISS_STATE_SETTING,
   DISPATCH_OFFERS_SETTING, DRIVER_FLEETS_SETTING, GUEST_ORDERS_SETTING,
+  GUEST_ACCOUNTS_SETTING,
   // 月費紀錄走專用端點，不進一般設定回應。
   MONTHLY_FEE_RECORDS_SETTING
 ]);
@@ -8393,7 +8618,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.9.3",
+    version: "5.10.0",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -9196,7 +9421,7 @@ function sanitizeRideDetailsForDispatch(details) {
     .map(line => line.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu, " ").replace(/\s+/gu, " ").trim())
     .filter(Boolean)
     .filter(line => !/^來源車隊[：:]/u.test(line) && !/^客人網頁冪等[：:]/u.test(line) && !/^(?:備註[：:])?上車地點由客人提供(?:地址)?$/u.test(line))
-    // v5.9.3：派單群組不顯示客人資訊（來源/聯絡姓名/電話等整行刪除，
+    // v5.10.0：派單群組不顯示客人資訊（來源/聯絡姓名/電話等整行刪除，
     // 後台與訂單資料仍保留）；特殊需求/備註內含姓名電話另外遮罩。
     .filter(line => !/^(?:來源|聯絡姓名|聯絡電話|客人姓名|客人電話|姓名|電話|手機|聯絡方式|LINE\s*ID)[：:]/iu.test(line))
     .map(line => line
