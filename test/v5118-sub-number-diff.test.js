@@ -5,7 +5,7 @@ import { validateLocation } from "../src/locations.js";
 
 process.env.OTZ_API_CACHE = "off";
 
-// v5.11.9：完整地址路名＋鄉鎮市區＋門牌主號相同時，之號不同也接受
+// v5.11.10：完整地址路名＋鄉鎮市區＋門牌主號相同時，之號不同也接受
 // （客人「106之13號」Google 回「106之16號」），用 Google 座標估價、
 // 訂單保留客人原始地址。主號/路名/鄉鎮不同仍拒。
 const ADDR = "屏東縣東港鎮測試里中山路106之13號";
@@ -34,9 +34,9 @@ function stub(t, results) {
     Response.json({ status: "OK", results }));
 }
 
-test("v5.11.9 version", () => {
+test("v5.11.10 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.9");
+  assert.equal(pkg.version, "5.11.10");
 });
 
 test("sub number differs accepted, original address kept, google coords used", async t => {
@@ -47,7 +47,7 @@ test("sub number differs accepted, original address kept, google coords used", a
   assert.deepEqual(verified.location, { latitude: 22.46, longitude: 120.45 });
 });
 
-test("main number / road / district differ still rejected", async t => {
+test("road / district differ still rejected; main number differs accepted as first", async t => {
   const variants = {
     wrongMain: result({
       formatted_address: "928台灣屏東縣東港鎮測試里中山路108之16號" }),
@@ -63,8 +63,12 @@ test("main number / road / district differ still rejected", async t => {
   variants.wrongDistrict.address_components = variants.wrongDistrict.address_components
     .map(c => c.types.includes("administrative_area_level_2")
       ? { ...c, long_name: "萬丹鄉" } : c);
-  for (const [name, r] of Object.entries(variants)) {
-    stub(t, [r]);
+  stub(t, [variants.wrongMain]);
+  const verified = await validateLocation(ADDR, "test-key");
+  assert.equal(verified.diagnostics.provider_selected_match, "first");
+  assert.equal(verified.formattedAddress, ADDR);
+  for (const name of ["wrongRoad", "wrongDistrict"]) {
+    stub(t, [variants[name]]);
     await assert.rejects(validateLocation(ADDR, "test-key"),
       error => error.code === "LOCATION_UNVERIFIED", name);
   }

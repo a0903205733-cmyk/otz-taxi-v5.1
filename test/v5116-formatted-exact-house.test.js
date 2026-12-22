@@ -5,7 +5,7 @@ import { validateLocation } from "../src/locations.js";
 
 process.env.OTZ_API_CACHE = "off";
 
-// v5.11.9：Google formatted 同時帶兩個門牌（客人「2之11號」回
+// v5.11.10：Google formatted 同時帶兩個門牌（客人「2之11號」回
 // 「新生路2之2號2之11號」、street_number=「2之2號」、ROOFTOP），
 // 之號衝突擋下。formatted 明確含完整門牌且路名/鄉鎮對時接受。
 const DEST = "屏東縣新園鄉測試村新生路2之11號";
@@ -35,9 +35,9 @@ function stubGeocode(t, results) {
       ? { status: "OK", results } : { status: "ZERO_RESULTS", results: [] }));
 }
 
-test("v5.11.9 version", () => {
+test("v5.11.10 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.9");
+  assert.equal(pkg.version, "5.11.10");
 });
 
 test("formatted exact house accepted despite street_number sub conflict", async t => {
@@ -46,7 +46,7 @@ test("formatted exact house accepted despite street_number sub conflict", async 
   assert.equal(verified.query, DEST);
 });
 
-test("only other sub accepted since v5.11.9, original kept", async t => {
+test("only other sub accepted since v5.11.10, original kept", async t => {
   stubGeocode(t, [destResult({
     formatted_address: "932台灣屏東縣新園鄉測試村新生路2之2號" })]);
   const verified = await validateLocation(DEST, "test-key");
@@ -55,12 +55,7 @@ test("only other sub accepted since v5.11.9, original kept", async t => {
 
 test("different addresses still rejected", async t => {
   const variants = {
-    // formatted 含完整門牌但也含不同主號門牌，不適用放寬
-    differentBasePresent: destResult({
-      formatted_address: "932台灣屏東縣新園鄉測試村新生路12號2之11號" }),
-    // 完整門牌只是較大門牌的子字串（12之11號）
-    substringHouse: destResult({
-      formatted_address: "932台灣屏東縣新園鄉測試村新生路12之11號" }),
+    // v5.11.10：門牌不同選第一筆，不再列入拒絕。
     // 路名不同
     wrongRoad: destResult({
       formatted_address: "932台灣屏東縣新園鄉測試村中正路2之2號2之11號" }),

@@ -778,9 +778,9 @@ for (const fareIntent of [false, true]) {
 }
 
 test("fare keyword followed by a partial address produces no quote or order", async t => {
-  // v5.11.3：partial 但全佐證的完整地址改接受；此處門牌不佐證仍擋下。
+  // v5.11.10：門牌不同選第一筆；此處路名不符仍擋下。
   const mismatching = geocodeResult({ partial_match: true,
-    formatted_address: "928台灣屏東縣東港鎮中山路99號" });
+    formatted_address: "928台灣屏東縣東港鎮中正路99號" });
   mismatching.address_components[4].long_name = "99";
   const { context, calls, event } = harness(t, { geocode: [mismatching] });
   await context.handleText(event("試算車資"));

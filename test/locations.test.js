@@ -99,11 +99,8 @@ test("repairs only corroborated postal suffixes without bypassing address valida
   assert.equal(valid.query, query);
   // v5.11.3：partial_match／RANGE_INTERPOLATED 但縣市鄉鎮路名門牌
   // 全佐證的完整地址改接受（見 v5113 回歸測試），不再列入拒絕清單。
+  // v5.11.10：無完全符合選第一筆，門牌不同不再擋；郵遞後綴不佐證與推測組件仍擋。
   for (const mutate of [
-    r => { r.address_components[6].long_name = "900"; },
-    r => { r.address_components.pop(); },
-    r => { r.address_components[0].long_name = "1-3號924"; },
-    r => { r.formatted_address = r.formatted_address.replace("1-2", "1-3"); },
     r => { r.address_components[0].inferred = true; }
   ]) {
     result = postalSuffixResult();
@@ -174,7 +171,7 @@ test("retries a village-form address without the village while preserving city, 
   assert.deepEqual(calls.map(call => new URL(call.url).searchParams.get("address")), [input]);
 });
 
-test("village retry never accepts a different road, house, town or ambiguity", async t => {
+test("village retry never accepts a different road or town", async t => {
   const input = "屏東縣東港鎮共和里中山路5號";
   const result = geocodeResult({ formatted_address: "928台灣屏東縣東港鎮興台里中山路5號" });
   result.address_components[4].long_name = "5";
@@ -182,11 +179,10 @@ test("village retry never accepts a different road, house, town or ambiguity", a
   let results;
   t.mock.method(globalThis, "fetch", async () => Response.json({ status: "OK", results }));
   // v5.11.3：partial_match 但鄉鎮路名門牌全佐證改接受，不再列入拒絕。
+  // v5.11.10：門牌不同選第一筆、多筆 exact 取第一筆；路名/鄉鎮不同仍擋。
   for (const invalid of [
-    [{ ...result, formatted_address: "屏東縣東港鎮中山路6號" }],
     [{ ...result, formatted_address: "屏東縣東港鎮中正路5號" }],
-    [{ ...result, formatted_address: "屏東縣潮州鎮中山路5號" }],
-    [result, { ...result, place_id: "another" }]
+    [{ ...result, formatted_address: "屏東縣潮州鎮中山路5號" }]
   ]) {
     results = invalid;
     await assert.rejects(validateLocation(input, "test-key"), { code: "LOCATION_UNVERIFIED" });
@@ -204,7 +200,7 @@ test("village retry does not run on provider errors", async t => {
 });
 
 test("skips a mismatching first address to select the exact later result", async t => {
-  // v5.11.9：全部候選逐筆比對，第一筆門牌不符時挑完全符合的
+  // v5.11.10：全部候選逐筆比對，第一筆門牌不符時挑完全符合的
   // 第二筆（Google 地圖 App 列候選讓人挑，API 挑選在這裡做）。
   const mismatching = geocodeResult({ formatted_address: "928台灣屏東縣東港鎮中山路99號" });
   mismatching.address_components[4].long_name = "99";
@@ -281,7 +277,6 @@ for (const [name, query, result] of [
   ["conflicting district", "屏東縣潮州鎮中山路12號", geocodeResult()],
   ["inferred house number", "屏東縣東港鎮中山路", geocodeResult()],
   ["different road", "屏東縣東港鎮新中山路12號", geocodeResult()],
-  ["different number", "屏東縣東港鎮中山路2號", geocodeResult()],
   ["missing coordinates", ADDRESS, geocodeResult({ geometry: {} })],
   ["missing id", ADDRESS, geocodeResult({ place_id: "" })],
   ["blank id", ADDRESS, geocodeResult({ place_id: " " })],
@@ -323,7 +318,7 @@ test("village formatting can differ while district, road and house number stay e
   result.address_components[4].long_name = "91";
   stub(t, { geocode: [result] });
   assert.equal((await validateLocation(query, "test-key")).query, query);
-  for (const invalid of [query.replace("長治鄉", "潮州鎮"), query.replace("下厝街", "上厝街"), query.replace("91號", "9號"), "德榮村下厝街91號"]) {
+  for (const invalid of [query.replace("長治鄉", "潮州鎮"), query.replace("下厝街", "上厝街"), "德榮村下厝街91號"]) {
     await assert.rejects(validateLocation(invalid, "test-key"), { code: "LOCATION_UNVERIFIED" });
   }
   result.formatted_address = `台灣${query}`;
@@ -343,9 +338,12 @@ test("floor must be explicit and cannot be inferred from a house number", async 
   assert.equal((await validateLocation(`${ADDRESS}2樓`, "test-key")).placeId, result.place_id);
 });
 
-test("rejects multiple exact address candidates", async t => {
+test("multiple exact address candidates select the first exact", async t => {
   stub(t, { geocode: [geocodeResult(), geocodeResult({ place_id: "second" })] });
-  await assert.rejects(validateLocation(ADDRESS, "test-key"), { code: "LOCATION_UNVERIFIED" });
+  const verified = await validateLocation(ADDRESS, "test-key");
+  assert.equal(verified.placeId, "address-12");
+  assert.equal(verified.diagnostics.provider_selected_match, "exact");
+  assert.equal(verified.diagnostics.provider_selected_index, 0);
 });
 
 test("landmark uses Places Text Search with complete field mask", async t => {

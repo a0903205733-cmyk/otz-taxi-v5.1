@@ -5,7 +5,7 @@ import { validateLocation } from "../src/locations.js";
 
 process.env.OTZ_API_CACHE = "off";
 
-// v5.11.9：地址查詢不再只拿 Google 第一筆。同一次 Geocoding 回應的
+// v5.11.10：地址查詢不再只拿 Google 第一筆。同一次 Geocoding 回應的
 // 全部候選逐筆比對，門牌完全符合者優先（正確筆排第二也選它），
 // 無完全符合才用主號相同放寬。虛構同型地址，不用客人真實門牌。
 const ADDR = "屏東縣東港鎮測試里中山路106之13號";
@@ -38,9 +38,9 @@ function stub(t, results) {
   return calls;
 }
 
-test("v5.11.9 version", () => {
+test("v5.11.10 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.9");
+  assert.equal(pkg.version, "5.11.10");
 });
 
 test("exact house second candidate wins over different sub first, one API call", async t => {
@@ -75,27 +75,24 @@ test("wrong main first, exact second accepted", async t => {
   assert.equal(verified.diagnostics.provider_selected_index, 1);
 });
 
-test("no exact candidate falls back to main-number relax, original kept", async t => {
+test("no exact candidate selects first candidate, original kept", async t => {
   stub(t, [result("106之16", { partial_match: true }),
     result("106之20", { partial_match: true })]);
   const verified = await validateLocation(ADDR, "test-key");
   assert.equal(verified.placeId, "fictional-106之16");
   assert.equal(verified.formattedAddress, ADDR);
   assert.equal(verified.diagnostics.provider_selected_index, 0);
-  assert.equal(verified.diagnostics.provider_selected_match, "main_number");
+  assert.equal(verified.diagnostics.provider_selected_match, "first");
   assert.equal(verified.diagnostics.provider_candidate_count, 2);
 });
 
-test("two exact candidates with different place ids stay ambiguous", async t => {
+test("two exact candidates select the first exact", async t => {
   stub(t, [result("106之13", { partial_match: true }),
     result("106之13", { partial_match: true, place_id: "another" })]);
-  await assert.rejects(validateLocation(ADDR, "test-key"), error => {
-    assert.equal(error.code, "LOCATION_UNVERIFIED");
-    assert.equal(error.diagnostics.provider_candidate_count, 2);
-    assert.equal(error.diagnostics.provider_candidate_addresses.length, 2);
-    assert.equal(error.diagnostics.provider_selected_index, null);
-    return true;
-  });
+  const verified = await validateLocation(ADDR, "test-key");
+  assert.equal(verified.placeId, "fictional-106之13");
+  assert.equal(verified.diagnostics.provider_selected_index, 0);
+  assert.equal(verified.diagnostics.provider_selected_match, "exact");
 });
 
 test("guest relaxed mode also prefers exact candidate over main-number", async t => {
