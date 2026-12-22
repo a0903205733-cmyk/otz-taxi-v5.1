@@ -309,8 +309,74 @@ export function stripAddressPostalCode(value) {
   return text.trim();
 }
 
+// v5.11.16 歷史地址驗證（492 筆）：缺後綴寫法是可安全修復的大宗之一
+// （縣市簡稱＋鄉鎮簡稱、鄉鎮簡稱＋路名門牌共 22 筆失敗）。只認南高屏
+// 服務範圍內簡稱唯一對應的鄉鎮市區，且後面必須接完整路名＋門牌才補
+// 後綴；只有路名門牌、只有縣市簡稱（無鄉鎮）不補，避免同名路派錯鄉鎮。
+// 東山（台南東山區／宜蘭東山鄉）簡稱不唯一，單獨出現不補，須有台南前綴。
+export const SERVICE_DISTRICTS = [
+  ...["潮州鎮", "東港鎮", "恆春鎮", "萬丹鄉", "長治鄉", "麟洛鄉", "九如鄉",
+    "里港鄉", "鹽埔鄉", "高樹鄉", "萬巒鄉", "內埔鄉", "竹田鄉", "新埤鄉",
+    "枋寮鄉", "新園鄉", "崁頂鄉", "林邊鄉", "南州鄉", "佳冬鄉", "車城鄉",
+    "滿州鄉", "枋山鄉", "三地門鄉", "霧台鄉", "瑪家鄉", "泰武鄉", "來義鄉",
+    "春日鄉", "獅子鄉", "牡丹鄉"].map(district => ({ county: "屏東縣", district })),
+  ...["新興", "前金", "苓雅", "鹽埕", "鼓山", "旗津", "前鎮", "三民", "楠梓",
+    "小港", "左營", "仁武", "大社", "岡山", "路竹", "阿蓮", "田寮", "燕巢",
+    "橋頭", "梓官", "彌陀", "永安", "湖內", "鳳山", "大寮", "林園", "鳥松",
+    "大樹", "旗山", "美濃", "六龜", "內門", "杉林", "甲仙", "桃源", "那瑪夏",
+    "茂林", "茄萣"].map(name => ({ county: "高雄市", district: `${name}區` })),
+  ...["中西", "安平", "安南", "永康", "歸仁", "新化", "左鎮", "玉井", "楠西",
+    "南化", "仁德", "關廟", "龍崎", "官田", "麻豆", "佳里", "西港", "七股",
+    "將軍", "學甲", "北門", "新營", "後壁", "白河", "東山", "六甲", "下營",
+    "柳營", "鹽水", "善化", "大內", "山上", "新市", "安定"]
+    .map(name => ({ county: "台南市", district: `${name}區` }))
+].map(item => ({ ...item, short: item.district.replace(/[區鄉鎮市]$/u, "") }))
+  .sort((a, b) => b.short.length - a.short.length);
+
+const COUNTY_SHORT = { 屏東: "屏東縣", 高雄: "高雄市", 台南: "台南市", 臺南: "台南市" };
+// 路名＋門牌尾段：路名不得夾縣市區鄉字（避免把行政區誤吃進路名）；
+// 鎮/市只允許在路名首字（鎮海路、市府路）。可含村里前綴。
+function isRoadHouseTail(text) {
+  const match = String(text).match(
+    /^(?:[\p{Script=Han}]{1,6}[村里])?([\p{Script=Han}]{1,8}?)(?:路|街|大道)(?:[一二三四五六七八九十\d]+段)?(?:\d+巷)?(?:\d+弄)?\d+(?:[-之]\d+)?號(?:\d{1,3}樓(?:之\d+)?|\d{1,4}室)?$/u);
+  if (!match) return false;
+  const roadCore = match[1];
+  return !/[縣區鄉]/u.test(roadCore) && !/[鎮市]/u.test(roadCore.slice(1));
+}
+
+export function expandMissingAreaSuffix(value) {
+  const text = String(value || "").trim();
+  const countyFull = text.match(/^(屏東縣|高雄市|台南市|臺南市)(.+)$/u);
+  if (countyFull) {
+    const county = countyFull[1].replace("臺", "台");
+    const rest = countyFull[2];
+    const hit = SERVICE_DISTRICTS.find(item => item.county === county &&
+      rest.startsWith(item.short) && !rest.startsWith(item.district) &&
+      isRoadHouseTail(rest.slice(item.short.length)));
+    return hit ? `${county}${hit.district}${rest.slice(hit.short.length)}` : text;
+  }
+  const countyShort = text.match(/^(屏東|高雄|台南|臺南)(.+)$/u);
+  if (countyShort) {
+    const county = COUNTY_SHORT[countyShort[1]];
+    const rest = countyShort[2];
+    const fullHit = SERVICE_DISTRICTS.find(item => item.county === county &&
+      rest.startsWith(item.district) && isRoadHouseTail(rest.slice(item.district.length)));
+    if (fullHit) return `${county}${rest}`;
+    const shortHit = SERVICE_DISTRICTS.find(item => item.county === county &&
+      rest.startsWith(item.short) && isRoadHouseTail(rest.slice(item.short.length)));
+    return shortHit
+      ? `${county}${shortHit.district}${rest.slice(shortHit.short.length)}` : text;
+  }
+  // 鄉鎮簡稱單獨開頭只補後綴、不補縣市（與既有東港→東港鎮一致）；
+  // 路名本身以鄉鎮名開頭者（岡山路123號）尾段無路名，不會誤補。
+  const hit = SERVICE_DISTRICTS.find(item => item.short !== "東山" &&
+    text.startsWith(item.short) && !text.startsWith(item.district) &&
+    isRoadHouseTail(text.slice(item.short.length)));
+  return hit ? `${hit.district}${text.slice(hit.short.length)}` : text;
+}
+
 export function normalizeAddressInput(value) {
-  return stripAddressPostalCode(value)
+  return expandMissingAreaSuffix(stripAddressPostalCode(value)
     // v5.11.14 歷史地址測試：樓層/室/括號建築名尾綴、號之N、中文數字巷弄
     // 是客人常見寫法，驗證前正規化（座標以門牌為準）。
     .replace(/(\d{1,6}(?:[-之]\d{1,4})?號(?:\s*\d{1,3}\s*(?:樓|F|f)(?:之\d+)?|\s*\d{1,4}\s*室)?)\s*(?:[（(][^）)]{1,30}[）)])\s*$/u, "$1")
@@ -322,7 +388,7 @@ export function normalizeAddressInput(value) {
     .replace(
     /^((?:(?:台灣|臺灣)?屏東縣)?東港)(?!鎮)(?=\s*[\p{Script=Han}]+(?:路|街|大道)(?:[一二三四五六七八九十\d]+段)?(?:\d|$))/u,
     "$1鎮"
-  );
+  ));
 }
 
 function cleanPlace(value) {

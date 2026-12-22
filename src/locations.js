@@ -1,4 +1,4 @@
-import { extractSingleAddressPickup, isPlaceholderPlace, normalizeAddressInput } from "./parser.js";
+import { extractSingleAddressPickup, isPlaceholderPlace, normalizeAddressInput, SERVICE_DISTRICTS } from "./parser.js";
 import {
   LruTtlCache, normalizeCacheKey, apiCacheEnabled, LOCATION_CACHE_MAX,
   LOCATION_SUCCESS_TTL_MS, LOCATION_FAILURE_TTL_MS
@@ -36,7 +36,11 @@ function storeFailure(key, error) {
 }
 
 const PLACE_TYPES = new Set([
-  "airport", "bus_station", "bus_stop", "train_station", "subway_station",
+  // v5.11.16：補 Google 實際 primaryType（國際機場/市場/國小國中高中），
+  // 否則名稱吻合也因類型不在清單被擋；名稱唯一性與地區檢查不變。
+  "airport", "international_airport", "market", "primary_school",
+  "secondary_school", "educational_institution",
+  "bus_station", "bus_stop", "train_station", "subway_station",
   "transit_station", "ferry_terminal", "taxi_stand", "hospital", "doctor",
   "pharmacy", "school", "university", "library", "museum", "tourist_attraction",
   "park", "national_park", "amusement_park", "zoo", "aquarium", "stadium",
@@ -232,8 +236,12 @@ function normalize(value) {
 }
 
 export function extractLocationCandidate(value) {
+  // v5.11.16 歷史地址驗證：開頭句子詞（到 24 筆、在 1 筆失敗）夾在
+  // 地點前會讓別名/名稱比對全失準。只剝句首到/去/在/前往/載到/送到，
+  // 句中「X到Y」是路線、兩個地點用和連接，維持不拆不猜（交 parser
+  // 分路線或追問）。剝完剩家/站/這裡等非地點詞由下方清單擋下。
   const query = normalizeAddressInput(String(value || "").normalize("NFKC").trim()
-    .replace(/^(?:請問|麻煩|請)?\s*(?:幫我叫車到|幫我叫車|我想叫車|我要叫車|叫車|我現在在|我在|位置在|地址是|上車地點|下車地點|上車地址|下車地址|地址|從)\s*[：:,，]?\s*/u, "")
+    .replace(/^(?:請問|麻煩|請)?\s*(?:幫我叫車到|幫我叫車|我想叫車|我要叫車|叫車|我現在在|我在|位置在|地址是|上車地點|下車地點|上車地址|下車地址|地址|載到|送到|前往|從|到|去|在)\s*[：:,，]?\s*/u, "")
     .replace(/[，,。!！\s]*(?:謝謝|麻煩了|請幫我叫車)[。!！\s]*$/u, "")
     .trim());
   if (query.length < 2 || query.length > 100 || isPlaceholderPlace(query)) return null;
@@ -867,25 +875,104 @@ function nameSimilarity(left, right) {
   return 0;
 }
 
+// v5.11.16 歷史地址驗證：地名失敗 116 筆中 77 筆帶行政前綴
+// （鄉鎮簡稱 49、縣市全稱 13、鄉鎮全稱 6、縣市簡稱 4、組合 5），
+// 舊比對只剝客人查詢的行政全稱前綴，簡稱前綴（東港＋地標）與
+// Google 顯示名自帶縣市鄉鎮前綴都讓相似度掉到門檻下。改為：
+// 以候選地點自己的 addressComponents／formattedAddress 佐證的
+// 行政名（全稱與簡稱）同時剝查詢與顯示名，核心名仍須精確吻合；
+// 客人寫的鄉鎮與候選鄉鎮不同時，簡稱不會被剝、核心不符照樣拒絕。
+// 通用尾字等價（國小＝國民小學、國中＝國民中學、高中＝高級中學、
+// 火車站＝車站）只換尾字、不改核心名；學校 14 筆、車站 34 筆失敗
+// 多屬此類。唯一性、類型、服務範圍與 supplied 行政區檢查不放寬。
+function adminNameVariants(place) {
+  const names = new Set();
+  const add = value => {
+    const text = normalize(value);
+    if (!text) return;
+    names.add(text);
+    const short = text.replace(/[縣市區鄉鎮]$/u, "");
+    if (short.length >= 2) names.add(short);
+  };
+  for (const component of place.addressComponents || []) {
+    if (isDistrict(component) ||
+        component.types?.includes("administrative_area_level_1")) {
+      componentNames(component).forEach(add);
+    }
+  }
+  // components 缺行政區時，以 formattedAddress 開頭的縣市＋鄉鎮佐證。
+  const address = normalize(place.formattedAddress)
+    .replace(/^\d{3,6}/u, "").replace(/^台灣/u, "");
+  const city = address.match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0];
+  if (city) add(city);
+  const district = address.slice(city?.length || 0)
+    .match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0];
+  if (district) add(district);
+  return [...names].sort((a, b) => b.length - a.length);
+}
+
+function stripAdminPrefix(text, variants) {
+  let core = normalize(text);
+  for (let i = 0; i < 3; i += 1) {
+    const prefix = variants.find(value =>
+      core.startsWith(value) && core.length - value.length >= 2);
+    if (!prefix) break;
+    core = core.slice(prefix.length);
+  }
+  return core;
+}
+
+function normalizePlaceCore(text, { stripLiPrefix = false } = {}) {
+  let core = normalize(text)
+    .replace(/國民小學$/u, "國小")
+    .replace(/國民中學$/u, "國中")
+    .replace(/高級中學$/u, "高中")
+    .replace(/火車站$/u, "車站");
+  // 顯示名常帶國立/縣立/市立，客人多半省略；客人明寫立別時不剝，
+  // 避免私立/國立同名校互相誤認。
+  if (stripLiPrefix) {
+    core = core.replace(/^(?:國立|縣立|市立|私立)/u, "")
+      // 「屏東縣立東光國小」剝縣名後剩「立東光國小」；只在立後接
+      // 至少兩字校名＋學校尾字時剝立，不誤傷立人國小這類校名。
+      .replace(/^立(?=[\p{Script=Han}]{2,}(?:國小|國中|高中|大學|學校)$)/u, "");
+  }
+  return core;
+}
+
 function placeNameScore(query, place) {
   const name = place.displayName?.text;
   if (!hasText(name)) return 0;
-  const isRailStation = place.primaryType ? place.primaryType === "train_station" : place.types?.includes("train_station");
-  const stationName = value => isRailStation ? String(value).replace(/火車站$/u, "車站") : value;
-  const compareName = value => nameSimilarity(stationName(value), stationName(name));
-  let score = compareName(query);
-  let remainder = normalize(query);
-  const address = normalize(place.formattedAddress);
-  // Strip only administrative prefixes actually present in the returned address.
-  for (let i = 0; i < 3; i += 1) {
-    const prefix = (place.addressComponents || []).filter(component =>
-      isDistrict(component) || component.types?.includes("administrative_area_level_1"))
-      .flatMap(componentNames).find(value => remainder.startsWith(value) && address.includes(value));
-    if (!prefix) break;
-    remainder = remainder.slice(prefix.length);
-    score = Math.max(score, compareName(remainder) * 0.99);
+  const variants = adminNameVariants(place);
+  const queryCore = stripAdminPrefix(query, variants);
+  const nameCore = stripAdminPrefix(name, variants);
+  const querySpecifiesLi = /^(?:國立|縣立|市立|私立)/u.test(queryCore);
+  const compare = (left, right) => nameSimilarity(
+    normalizePlaceCore(left),
+    normalizePlaceCore(right, { stripLiPrefix: !querySpecifiesLi }));
+  return Math.max(compare(query, name), compare(queryCore, nameCore));
+}
+
+// 客人 supplied 行政區（全稱與南高屏簡稱）：簡稱須接至少 2 字核心名
+// 才算 supplied（鳳山寺的鳳山是廟名一部分、核心只剩寺，不算）。
+// 東山簡稱不唯一，單獨出現不判 supplied，須有台南前綴才認東山區。
+function suppliedPlaceArea(query) {
+  const text = normalize(query);
+  const cityFull = text.match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0] || "";
+  const afterCity = text.slice(cityFull.length);
+  const districtFull = afterCity.match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0] || "";
+  if (cityFull || districtFull) return { city: cityFull, district: districtFull };
+  const countyShort = text.match(/^(屏東|高雄|台南|臺南)(.+)$/u);
+  if (countyShort) {
+    const county = { 屏東: "屏東縣", 高雄: "高雄市", 台南: "台南市", 臺南: "台南市" }[countyShort[1]];
+    const rest = countyShort[2];
+    const hit = SERVICE_DISTRICTS.find(item => item.county === county &&
+      ((rest.startsWith(item.district) && rest.length - item.district.length >= 2) ||
+        (rest.startsWith(item.short) && rest.length - item.short.length >= 2)));
+    return { city: county, district: hit?.district || "" };
   }
-  return score;
+  const hit = SERVICE_DISTRICTS.find(item => item.short !== "東山" &&
+    text.startsWith(item.short) && text.length - item.short.length >= 2);
+  return { city: "", district: hit?.district || "" };
 }
 
 // 客人常用寫法多半是「鄉鎮去尾字＋地標名」（東港鎮海宮＝東港＋鎮海宮、
@@ -936,8 +1023,29 @@ function landmarkAliasMatch(alias, place) {
     undefined, null].includes(place.primaryType);
   const typesIndex = alias.types.findIndex(type => place.types?.includes(type));
   const displayName = normalize(place.displayName?.text);
-  const nameMatch = [...aliasInputNames(alias), ...(alias.resultNames || [])]
-    .some(name => normalize(name) === displayName);
+  // v5.11.16：顯示名帶縣市/立別/通用全稱（屏東縣立東光國民小學）
+  // 與別名核心（東光國小）等價時也算名稱吻合；地區/類型/街道門牌
+  // 仍須全符合，周邊商家（核心多出店名）不因剝前綴而混入。
+  const aliasVariants = [...new Set([
+    ...adminNameVariants(place),
+    normalize(alias.city), normalize(alias.city).replace(/[縣市]$/u, ""),
+    normalize(alias.district), normalize(alias.district).replace(/[區鄉鎮市]$/u, "")
+  ].filter(value => value.length >= 2))].sort((a, b) => b.length - a.length);
+  const displayCore = normalizePlaceCore(
+    stripAdminPrefix(displayName, aliasVariants), { stripLiPrefix: true });
+  // 只在顯示名確實帶行政/立別前綴或通用全稱尾字時才用核心等價，
+  // 裸核心名（福安宮、夜市）維持原精確比對，避免同區同名地標誤認。
+  const displayHasPrefixOrFullSuffix =
+    aliasVariants.some(value => displayName.startsWith(value)) ||
+    /^(?:國立|縣立|市立|私立)/u.test(displayName) ||
+    /(?:國民小學|國民中學|高級中學|火車站)$/u.test(displayName);
+  const coreNameMatch = displayHasPrefixOrFullSuffix && displayCore.length >= 2 &&
+    [...new Set([alias.name, ...alias.names, ...(alias.resultNames || [])].filter(Boolean))]
+      .some(name => normalizePlaceCore(
+        stripAdminPrefix(name, aliasVariants), { stripLiPrefix: true }) === displayCore);
+  const nameMatch = coreNameMatch ||
+    [...aliasInputNames(alias), ...(alias.resultNames || [])]
+      .some(name => normalize(name) === displayName);
   // 裸鄉鎮（areaOnly）：地區＋名稱已確認時，types 全為行政/泛型即接受，
   // 只排除商家、車站等具體錯誤類型，避免 Google 行政類型變體誤擋。
   const ADMIN_OR_GENERIC_TYPES = new Set(["locality", "political",
@@ -1101,14 +1209,19 @@ async function searchPlace(candidate, apiKey, relaxed = false) {
   }
   if (!alias) {
     const district = (place.addressComponents || []).find(isDistrict);
-    const query = normalize(candidate.query);
-    const suppliedCity = query.match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0];
-    const suppliedDistrict = query.slice(suppliedCity?.length || 0).match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0];
-    if ((suppliedDistrict && (!district || !componentNames(district).includes(suppliedDistrict)) &&
-        !(relaxed && normalize(place.formattedAddress).includes(suppliedDistrict))) ||
-      (suppliedCity && !normalize(place.formattedAddress).includes(suppliedCity) &&
-        !(relaxed && normalize(place.formattedAddress)
-          .includes(suppliedCity.replace(/[縣市]$/u, ""))))) {
+    const formatted = normalize(place.formattedAddress);
+    const { city: suppliedCity, district: suppliedDistrict } =
+      suppliedPlaceArea(candidate.query);
+    const districtOk = !suppliedDistrict || (district
+      ? componentNames(district).includes(suppliedDistrict)
+      : formatted.includes(suppliedDistrict)) ||
+      (relaxed && formatted.includes(suppliedDistrict));
+    const cityOk = !suppliedCity || formatted.includes(suppliedCity) ||
+      (place.addressComponents || [])
+        .filter(component => component.types?.includes("administrative_area_level_1"))
+        .flatMap(componentNames).includes(suppliedCity) ||
+      (relaxed && formatted.includes(suppliedCity.replace(/[縣市]$/u, "")));
+    if (!districtOk || !cityOk) {
       throw unverified("place supplied area conflicts");
     }
   }
