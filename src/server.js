@@ -1796,7 +1796,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.1 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.2 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1857,7 +1857,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.1",
+    version: "5.11.2",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1882,7 +1882,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.1",
+      backendVersion: "5.11.2",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2196,9 +2196,13 @@ async function handleLineEventInner(event) {
     console.log(`LINE standby (manual chat) held silent: ${sourceKey}`);
     return;
   }
-  if (event.source?.type === "user" && event.mode === "active" &&
-      typeof syncManualChatFlag === "function") {
-    await syncManualChatFlag(event, false).catch(() => {});
+  if (event.source?.type === "user" && event.mode === "active") {
+    // v5.11.2：active 代表機器人模式，連同轉真人靜音名單一起清除，
+    // 否則旗標清了仍被 muted_line_sources 擋下不回覆。
+    await stopHumanHandoff(sourceKey).catch(() => {});
+    if (typeof syncManualChatFlag === "function") {
+      await syncManualChatFlag(event, false).catch(() => {});
+    }
   }
 
   // 永久真人專屬名單：只紀錄、不回復、不轉發，由真人處理。
@@ -8763,7 +8767,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.1",
+    version: "5.11.2",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10444,14 +10448,27 @@ function isManualChatMessageEvent(event) {
   return ["text", "sticker"].includes(event.message?.type);
 }
 
+// v5.11.2 緊急修復：靜音名單改存 {key, until} 到期時間。
+// 舊版只存 key 字串、靠記憶體 timer 3 分鐘後解除；重新部署 timer
+// 消失後客人被永久靜音（2026-12-22 三車隊私訊全滅第二根因）。
+// 無 until 的舊格式一律視為已過期忽略，部署即恢復。
+function parseMutedLineSources(value, nowMs = Date.now()) {
+  const map = new Map();
+  const entries = Array.isArray(value) ? value
+    : (value && typeof value === "object"
+      ? Object.entries(value).map(([key, v]) => ({ key, until: v?.until || v }))
+      : []);
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const key = String(entry.key || "").trim();
+    const untilMs = Date.parse(entry.until || "");
+    if (key && Number.isFinite(untilMs) && untilMs > nowMs) map.set(key, untilMs);
+  }
+  return map;
+}
 async function getMutedLineSources() {
   const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
-  const value = settings[LINE_MUTED_SOURCES_SETTING];
-  if (Array.isArray(value)) return new Set(value.filter(Boolean));
-  if (value && typeof value === "object") {
-    return new Set(Object.entries(value).filter(([, muted]) => muted).map(([key]) => key));
-  }
-  return new Set();
+  return new Set(parseMutedLineSources(settings[LINE_MUTED_SOURCES_SETTING]).keys());
 }
 
 async function isLineSourceMuted(sourceKey) {
@@ -10498,13 +10515,16 @@ async function stopHumanHandoff(sourceKey) {
 async function setLineSourceMuted(sourceKey, muted) {
   if (!sourceKey) return;
   const task = async () => {
-    const mutedSources = await getMutedLineSources();
+    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
+    const mutedMap = parseMutedLineSources(settings[LINE_MUTED_SOURCES_SETTING]);
     if (muted) {
-      mutedSources.add(sourceKey);
+      mutedMap.set(sourceKey, Date.now() + HUMAN_HANDOFF_AUTO_RESUME_MS);
     } else {
-      mutedSources.delete(sourceKey);
+      mutedMap.delete(sourceKey);
     }
-    await updateSetting(LINE_MUTED_SOURCES_SETTING, [...mutedSources]);
+    await updateSetting(LINE_MUTED_SOURCES_SETTING,
+      [...mutedMap.entries()].map(([key, untilMs]) =>
+        ({ key, until: new Date(untilMs).toISOString() })));
   };
   // 讀-改-寫序列化：兩位客人同時轉真人/恢復不可互相覆寫靜音名單。
   return typeof withSettingsWriteLock === "function"

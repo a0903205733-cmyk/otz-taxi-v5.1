@@ -368,7 +368,11 @@ test("round9: concurrent mute updates do not overwrite each other", async () => 
     console: { error() {} },
     settingsWriteQueue: Promise.resolve(),
     LINE_MUTED_SOURCES_SETTING: "muted_line_sources",
-    getMutedLineSources: async () => { await delay(5); return new Set(stored); },
+    HUMAN_HANDOFF_AUTO_RESUME_MS: 180000,
+    loadSettings: async () => { await delay(5); return { muted_line_sources: stored }; },
+    parseMutedLineSources: (value, nowMs = Date.now()) => new Map((Array.isArray(value) ? value : [])
+      .filter(e => e && typeof e === "object" && Date.parse(e.until || "") > nowMs)
+      .map(e => [e.key, Date.parse(e.until)])),
     updateSetting: async (_key, value) => { await delay(5); stored = [...value]; }
   }), ["withSettingsWriteLock", "setLineSourceMuted"]);
   await Promise.all([
@@ -376,8 +380,9 @@ test("round9: concurrent mute updates do not overwrite each other", async () => 
     context.setLineSourceMuted("otz:user:b", true),
     context.setLineSourceMuted("ntr:user:c", true)
   ]);
-  assert.deepEqual([...stored].sort(),
+  assert.deepEqual(stored.map(e => e.key).sort(),
     ["ntr:user:c", "otz:user:a", "otz:user:b"]);
+  assert.ok(stored.every(e => Date.parse(e.until) > Date.now()));
 });
 
 // ---- 第9輪：Google Routes timeout / 失敗降級 ----
@@ -472,7 +477,7 @@ test("round9: DB timeout, narrow fleet retry, intake source guard", () => {
 });
 
 test("round10: version and test script include round910 suite", () => {
-  assert.equal(packageJson.version, "5.11.1");
+  assert.equal(packageJson.version, "5.11.2");
   assert.ok(packageJson.scripts.test.includes("test/v563-round910.test.js"));
   assert.ok(packageJson.scripts.test.includes("test/v563-round78.test.js"));
   // 條件更新守門：確認/取消/完成/收款皆不得回退無條件 update

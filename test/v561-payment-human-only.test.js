@@ -92,7 +92,7 @@ test("human-only list: fleet scoped, toggle add/remove, object entries", () => {
   assert.equal(context.isHumanOnlyListed(
     { human_only_customers: [{ fleet: "syd", line_user_id: "Uxyz" }] }, "syd", "Uxyz"), true);
   // 名單內只紀錄不回復：logIncoming 後、任何回覆前 return
-  assert.match(serverSource, /logIncomingMessage\(event\);[\s\S]{0,900}永久真人專屬名單[\s\S]{0,200}isHumanOnlyLineCustomer\(event\)/u);
+  assert.match(serverSource, /logIncomingMessage\(event\);[\s\S]{0,1600}永久真人專屬名單[\s\S]{0,200}isHumanOnlyLineCustomer\(event\)/u);
   // 後台一鍵切換
   assert.match(serverSource, /\/api\/admin\/customers\/:id\/human-only/u);
   assert.match(adminHtml, /toggleHumanOnly/u);
@@ -111,7 +111,7 @@ test("manual chat active window: recent flag holds, stale flag releases", () => 
   assert.equal(context.isManualChatActive(
     { is_manual_chat: true, manual_chat_updated_at: "2026-12-20T08:00:00Z" }, now), false);
   assert.equal(context.isManualChatActive({ is_manual_chat: true }, now), true);
-  // v5.11.1：false 一律非手動聊天（active 同步寫新時間戳不可誤判靜音）
+  // v5.11.2：false 一律非手動聊天（active 同步寫新時間戳不可誤判靜音）
   assert.equal(context.isManualChatActive(
     { is_manual_chat: false, manual_chat_updated_at: "2026-12-20T12:50:00Z" }, now), false);
   assert.equal(context.isManualChatActive(null, now), false);
