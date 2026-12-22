@@ -25,7 +25,7 @@ function loadFunctions(context, names) {
   return context;
 }
 
-test("version 5.6.6", () => assert.equal(pkg.version, "5.9.0"));
+test("version 5.6.6", () => assert.equal(pkg.version, "5.9.1"));
 
 test("short ack alone: bot stays quiet; ride words are not ack", () => {
   for (const text of ["好", "好的", "謝謝", "謝謝喔".slice(0, 2), "嗯", "OK", "ok", "收到", "好。", "感謝", "沒問題"]) {

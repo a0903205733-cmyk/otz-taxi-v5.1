@@ -1,6 +1,6 @@
 import crypto from "crypto";
 
-// 客人端 v1 手機網頁（v5.9.0）：免 migration。
+// 客人端 v1 手機網頁（v5.9.1）：免 migration。
 // 入口開關/客服連結存 settings.guest_web_v590；查單 token 與
 // 冪等紀錄存 settings.guest_orders_v590（internal，不回後台設定頁）。
 // token 本身為 256-bit 隨機值，查單只認 token，不認訂單流水號。
@@ -100,8 +100,10 @@ export function guestContactUrl(config, fleet) {
 }
 
 export function normalizeGuestRideInput(body = {}, now = new Date()) {
-  const fleet = String(body.fleet || "").trim().toLowerCase();
-  if (!FLEETS.has(fleet)) return { error: "請選擇車隊" };
+  // 客人頁不選車隊：未帶 fleet 預設 OTZ；專屬連結 ?fleet=syd/ntr 由頁面
+  // 帶入，後端仍驗證，亂填的車隊代碼直接拒絕。
+  const fleet = String(body.fleet || "otz").trim().toLowerCase();
+  if (!FLEETS.has(fleet)) return { error: "叫車連結不正確，請聯絡客服取得正確連結" };
 
   const pickup = cleanText(body.pickup, 160);
   const destination = cleanText(body.destination, 160);

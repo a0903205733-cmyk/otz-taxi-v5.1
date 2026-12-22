@@ -1807,7 +1807,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.9.0 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.9.1 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1868,7 +1868,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.9.0",
+    version: "5.9.1",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1893,7 +1893,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.9.0",
+      backendVersion: "5.9.1",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -1937,7 +1937,7 @@ async function handleReviewMessages(req, res) {
 
 app.use("/admin", express.static("public/admin"));
 app.use("/driver", express.static("public/driver"));
-// 客人端 v1 手機網頁（v5.9.0）：/guest 下單、查單、取消。
+// 客人端 v1 手機網頁（v5.9.1）：/guest 下單、查單、取消。
 app.use("/guest", express.static("public/guest"));
 
 // 多租戶 webhook：/webhook 與 /webhook/otz 為 OTZ（相容既有設定），
@@ -5007,7 +5007,7 @@ app.use((error, _req, res, next) => {
 });
 
 
-// ---- v5.9.0 客人端 v1 手機網頁 API ----
+// ---- v5.9.1 客人端 v1 手機網頁 API ----
 // 公開端點一律限流；入口開關由後台控制（預設關閉）。
 // 查單/取消只認隨機 access token（header，不進 URL），不可用流水號。
 // 下單進既有派單（LINE 派單群組＋司機 App 單人遞補），來源標記客人網頁。
@@ -5053,9 +5053,10 @@ async function requireGuestEnabled(res) {
 async function computeGuestQuote(input) {
   const settings = await ensureFleetSettings();
   const fareSettings = fleetFareSettings(settings, input.fleet);
+  // 客人頁放寬地點比對（地址/地標），LINE 客服維持嚴格驗證。
   const verified = await validateRideLocations(
     { pickup: input.pickup, destination: input.destination },
-    process.env.GOOGLE_MAPS_API_KEY);
+    process.env.GOOGLE_MAPS_API_KEY, { relaxed: true });
   const route = await getRouteBetweenLocations(
     verified.verifiedLocations.pickup.location,
     verified.verifiedLocations.destination.location,
@@ -5116,17 +5117,31 @@ async function computeGuestQuote(input) {
   };
 }
 
-function guestQuoteError(res, error) {
+// 客人頁錯誤訊息全中文：內部英文原因（place name mismatch 等）只進
+// diagnostics/log，絕不回給客人；並指出哪一邊地點無法確認。
+function guestQuoteError(res, error, input = {}) {
   if (["LOCATION_UNVERIFIED", "LOCATION_OUTSIDE_TAIWAN",
     "LOCATION_AMBIGUOUS", "LOCATION_CONFLICT", "LOCATION_CITY_REQUIRED"]
     .includes(error?.code)) {
+    const side = error.side || error.diagnostics?.side;
+    const sideLabel = side === "destination" ? "下車地點"
+      : side === "pickup" ? "上車地點" : "地點";
+    const sideValue = side === "destination" ? input.destination
+      : side === "pickup" ? input.pickup : "";
+    const ambiguous = /ambiguous/u.test(error.diagnostics?.reason || "");
     return res.status(400).json({
-      error: error.message || "地點無法確認，請補上縣市區或完整地址",
-      code: error.code
+      error: `${sideLabel}${sideValue ? `「${sideValue}」` : ""}` +
+        (ambiguous ? "找到多個相近地點，無法確定是哪一個。" : "無法確認。") +
+        "請補上縣市與鄉鎮市區，地址請填完整路名與門牌；" +
+        "店家或地標請填鄉鎮市區加完整名稱，再重新估價。",
+      code: error.code,
+      side: side || null
     });
   }
   if (["INVALID_RIDE_TIME", "RIDE_TIME_EXPIRED"].includes(error?.code)) {
-    return res.status(400).json({ error: error.message, code: error.code });
+    const message = /[\u4e00-\u9fff]/u.test(error.message || "")
+      ? error.message : "預約時間不正確，請重新選擇";
+    return res.status(400).json({ error: message, code: error.code });
   }
   console.error("Guest quote/order failed:", error?.message || error);
   return res.status(502).json({
@@ -5271,7 +5286,7 @@ app.post("/api/guest/quote", async (req, res) => {
     const computed = await computeGuestQuote(normalized.value);
     res.json({ ok: true, quote: computed.quote });
   } catch (error) {
-    guestQuoteError(res, error);
+    guestQuoteError(res, error, normalized.value);
   }
 });
 
@@ -5302,7 +5317,7 @@ app.post("/api/guest/orders", async (req, res) => {
   try {
     computed = await computeGuestQuote(input);
   } catch (error) {
-    return guestQuoteError(res, error);
+    return guestQuoteError(res, error, input);
   }
 
   let created = null;
@@ -6425,7 +6440,7 @@ function publicSettings(settings) {
     // 月費設定永遠回完整值（含預設：啟用、1 個月、寬限 0、提前 7 天）。
     [MONTHLY_FEE_CONFIG_SETTING]:
       parseMonthlyFeeConfig(settings?.[MONTHLY_FEE_CONFIG_SETTING]),
-    // 客人網頁入口開關/客服連結（v5.9.0）永遠回完整值供後台顯示。
+    // 客人網頁入口開關/客服連結（v5.9.1）永遠回完整值供後台顯示。
     [GUEST_CONFIG_SETTING]: parseGuestConfig(settings || {})
   };
 }
@@ -6446,7 +6461,7 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
       "night_surcharge", "line_welcome_message", "ignored_keywords", "receipt_prefix",
       // v5.7.2：每車隊回金乘數與固定加額（物件，部分更新合併）。
       FLEET_REBATE_SETTING,
-      // v5.9.0：客人網頁入口開關與客服連結。
+      // v5.9.1：客人網頁入口開關與客服連結。
       GUEST_CONFIG_SETTING
     ]);
     const entries = Object.entries(req.body || {}).filter(([key]) => allowed.has(key));
@@ -8400,7 +8415,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.9.0",
+    version: "5.9.1",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

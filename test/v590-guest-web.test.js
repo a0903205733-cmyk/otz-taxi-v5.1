@@ -29,7 +29,7 @@ const guestPage = fs.readFileSync(
 const adminPage = fs.readFileSync(
   new URL("../public/admin/index.html", import.meta.url), "utf8");
 
-test("version 5.9.0", () => assert.equal(pkg.version, "5.9.0"));
+test("version 5.9.1", () => assert.equal(pkg.version, "5.9.1"));
 
 test("guest entry defaults closed, admin switch opens", () => {
   assert.equal(parseGuestConfig({}, {}).enabled, false);
@@ -57,7 +57,7 @@ test("guest ride input validation", () => {
   assert.equal(ok.value.phone, "0912345678");
   assert.equal(normalizeGuestRideInput({
     fleet: "xxx", pickup: "東港", destination: "潮州", phone: "0912345678"
-  }, now).error, "請選擇車隊");
+  }, now).error, "叫車連結不正確，請聯絡客服取得正確連結");
   assert.equal(normalizeGuestRideInput({
     fleet: "otz", pickup: "東港", destination: "東港", phone: "0912345678"
   }, now).error, "上車與下車地點不可相同");

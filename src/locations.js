@@ -253,18 +253,22 @@ export function isKnownSinglePickupLocation(value) {
   return Boolean(candidate && landmarkAlias(candidate.query));
 }
 
-export async function validateLocation(value, apiKey) {
+// options.relaxed：客人網頁專用放寬比對（地址/地標名稱容忍度較高，
+// 估價與派單以客人原文為準）；LINE 客服維持嚴格驗證。快取分開，
+// 放寬成功不污染嚴格路徑、嚴格失敗不擋放寬重試。
+export async function validateLocation(value, apiKey, options = {}) {
   const candidate = extractLocationCandidate(value);
   if (!candidate) throw unverified("not a location fragment", false, { query_kind: "unknown" });
   if (!apiKey) throw unverified("API key missing", false, { query_kind: candidate.kind });
-  const cacheKey = `${candidate.kind}:${normalizeCacheKey(candidate.query)}`;
+  const relaxed = Boolean(options.relaxed);
+  const cacheKey = `${relaxed ? "relaxed:" : ""}${candidate.kind}:${normalizeCacheKey(candidate.query)}`;
   const hit = apiCacheEnabled() ? locationCache.get(cacheKey) : undefined;
   if (hit) {
     if (hit.failure) throw cachedFailure(hit);
     return { ...structuredClone(hit.result), cached: true };
   }
   try {
-    const result = await validateLocationUncached(candidate, apiKey);
+    const result = await validateLocationUncached(candidate, apiKey, relaxed);
     if (apiCacheEnabled()) locationCache.set(cacheKey, { result: structuredClone(result) }, LOCATION_SUCCESS_TTL_MS);
     return result;
   } catch (error) {
@@ -273,11 +277,11 @@ export async function validateLocation(value, apiKey) {
   }
 }
 
-async function validateLocationUncached(candidate, apiKey) {
+async function validateLocationUncached(candidate, apiKey, relaxed = false) {
   try {
     const lookup = candidate.kind === "address" ? geocodeAddress : searchPlace;
     try {
-      return await lookup(candidate, apiKey);
+      return await lookup(candidate, apiKey, relaxed);
     } catch (error) {
       // Village names can change; preserve any supplied city and require an
       // explicit district, road and house number for this retry.
@@ -286,12 +290,12 @@ async function validateLocationUncached(candidate, apiKey) {
         "$1"
       ) : candidate.query;
       if (error.allowAreaRetry && withoutVillage !== candidate.query) {
-        return await lookup({ ...candidate, query: withoutVillage }, apiKey);
+        return await lookup({ ...candidate, query: withoutVillage }, apiKey, relaxed);
       }
       const townshipWithoutCounty = /^[\p{Script=Han}]{1,4}[鄉鎮]/u.test(candidate.query) &&
         !/[縣市]/u.test(candidate.query.split(/[鄉鎮]/u)[0]);
       if (!error.allowAreaRetry || !townshipWithoutCounty) throw error;
-      const result = await lookup({ ...candidate, query: `屏東縣${candidate.query}` }, apiKey);
+      const result = await lookup({ ...candidate, query: `屏東縣${candidate.query}` }, apiKey, relaxed);
       return { ...result, query: candidate.query };
     }
   } catch (error) {
@@ -419,7 +423,50 @@ function repairPostalNumberSuffix(query, result) {
   };
 }
 
-async function geocodeAddress(candidate, apiKey) {
+// 客人頁放寬地址：路名＋（有門牌時）門牌吻合、 supplied 縣市/鄉鎮不衝突、
+// 在服務範圍內即接受最佳候選（partial_match/推測組件/非 ROOFTOP 不擋），
+// 估價用座標、派單顯示客人原文，司機仍看得到完整地址。
+function relaxedAddressCandidate(query, results) {
+  const source = normalize(query);
+  const houseNumber = source.match(/(\d+(?:-\d+)?)號/u)?.[1] || null;
+  const road = source.match(/([\p{Script=Han}]{1,12}(?:路|街|大道)(?:\d+段)?(?:\d+巷)?(?:\d+弄)?)/u)?.[1] || "";
+  const suppliedCity = source.match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0] || "";
+  const suppliedDistrict = source.slice(suppliedCity.length)
+    .match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0] || "";
+  const scored = results.map(result => {
+    const formatted = normalize(result.formatted_address);
+    const components = result.address_components || [];
+    const location = { latitude: result.geometry?.location?.lat,
+      longitude: result.geometry?.location?.lng };
+    if (!hasText(result.place_id) || !formatted ||
+        !inServiceArea(components, result.formatted_address, location)) return null;
+    if (suppliedCity && !formatted.includes(suppliedCity)) return null;
+    if (suppliedDistrict && !formatted.includes(suppliedDistrict) &&
+        !components.flatMap(componentNames).includes(suppliedDistrict)) return null;
+    let score = 0;
+    if (road && formatted.includes(road)) score += 3;
+    else if (road) return null;
+    const street = components.find(c => c.types?.includes("street_number"));
+    const streetNames = street ? componentNames(street)
+      .map(v => v.replace(/^no\.?/iu, "").replace(/號$/u, "").replace(/之/gu, "-")) : [];
+    if (houseNumber) {
+      if (streetNames.includes(houseNumber) ||
+          formatted.includes(`${houseNumber}號`)) score += 3;
+      else if (streetNames.length) return null;
+    }
+    if (suppliedDistrict) score += 1;
+    if (result.geometry?.location_type === "ROOFTOP") score += 1;
+    return { result, score, location };
+  }).filter(Boolean).sort((a, b) => b.score - a.score);
+  const best = scored[0];
+  if (!best || best.score < 3) return null;
+  return {
+    query, kind: "address", placeId: best.result.place_id,
+    formattedAddress: best.result.formatted_address, location: best.location
+  };
+}
+
+async function geocodeAddress(candidate, apiKey, relaxed = false) {
   const params = new URLSearchParams({
     address: candidate.query, components: "country:TW", language: "zh-TW", key: apiKey
   });
@@ -435,6 +482,11 @@ async function geocodeAddress(candidate, apiKey) {
       !matchesAddress(candidate.query, first) ||
       !inServiceArea(first.address_components || [], first.formatted_address,
         { latitude: first.geometry?.location?.lat, longitude: first.geometry?.location?.lng })) {
+    if (relaxed) {
+      const fallback = relaxedAddressCandidate(candidate.query,
+        payload.results.map(result => repairPostalNumberSuffix(candidate.query, result)));
+      if (fallback) return fallback;
+    }
     throw unverified("first address does not match road and house number", true);
   }
   const candidates = payload.results.map(result => repairPostalNumberSuffix(candidate.query, result))
@@ -445,7 +497,14 @@ async function geocodeAddress(candidate, apiKey) {
     components: result.address_components || []
   })).filter(result => inServiceArea(result.components, result.formattedAddress, result.location));
   const unique = [...new Map(candidates.map(result => [result.placeId, result])).values()];
-  if (unique.length !== 1) throw unverified("address missing, inferred, partial or ambiguous", true);
+  if (unique.length !== 1) {
+    if (relaxed) {
+      const fallback = relaxedAddressCandidate(candidate.query,
+        payload.results.map(result => repairPostalNumberSuffix(candidate.query, result)));
+      if (fallback) return fallback;
+    }
+    throw unverified("address missing, inferred, partial or ambiguous", true);
+  }
   const { components, ...verified } = unique[0];
   return verified;
 }
@@ -562,8 +621,54 @@ function landmarkAliasScore(alias, place) {
   return landmarkAliasMatch(alias, place).score;
 }
 
-async function searchPlace(candidate, apiKey) {
-  const alias = landmarkAlias(candidate.query);
+function bigramDice(a, b) {
+  if (a.length < 2 || b.length < 2) return a === b ? 1 : 0;
+  const grams = text => new Map([...text].slice(0, -1)
+    .map((ch, i) => text.slice(i, i + 2))
+    .reduce((map, gram) => map.set(gram, (map.get(gram) || 0) + 1), new Map()));
+  const left = grams(a); const right = grams(b);
+  let common = 0;
+  for (const [gram, count] of left) common += Math.min(count, right.get(gram) || 0);
+  return (2 * common) / (a.length - 1 + b.length - 1);
+}
+
+// 客人頁放寬地標比對：去縣市/鄉鎮前綴與站/碼頭等通用尾字後，
+// 包含關係或字元相似度夠高即給分；唯一性仍由排名間距把關。
+function relaxedPlaceNameScore(query, place) {
+  const name = normalize(place.displayName?.text);
+  if (!name) return 0;
+  let core = normalize(query);
+  core = core.replace(/^[\p{Script=Han}]{2,3}[縣市]/u, "")
+    .replace(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u, "");
+  const stripSuffix = text => text.replace(/(?:火車站|車站|站|碼頭|機場|醫院|學校)$/u, "");
+  const candidates = [...new Set([normalize(query), core,
+    stripSuffix(core), stripSuffix(normalize(query))].filter(Boolean))];
+  const names = [...new Set([name, stripSuffix(name)].filter(Boolean))];
+  let best = 0;
+  for (const a of candidates) for (const b of names) {
+    if (a === b) best = Math.max(best, 1);
+    else if (a.includes(b) || b.includes(a)) {
+      best = Math.max(best, Math.min(a.length, b.length) / Math.max(a.length, b.length));
+    } else best = Math.max(best, bigramDice(a, b));
+  }
+  return best;
+}
+
+// 放寬模式下「屏東東港鎮海宮」這類縣市簡稱＋地標也認得別名。
+function relaxedLandmarkAlias(query) {
+  const exact = landmarkAlias(query);
+  if (exact) return exact;
+  const text = normalize(query);
+  return LANDMARK_ALIASES.find(alias => alias.name &&
+    [...new Set([alias.name, ...alias.names])].some(name => {
+      const base = normalize(name);
+      return text.length > base.length && text.endsWith(base) &&
+        text.length - base.length <= 6;
+    })) || null;
+}
+
+async function searchPlace(candidate, apiKey, relaxed = false) {
+  const alias = relaxed ? relaxedLandmarkAlias(candidate.query) : landmarkAlias(candidate.query);
   // 別名查詢帶縣市＋鄉鎮消歧義（屏東縣東港鎮鎮海宮），不要用裸地標名查，
   // 否則全台同名地標（各縣市的鎮海宮）會一起回來干擾篩選。
   const textQuery = alias ? `${alias.city}${alias.district}${alias.name}` : candidate.query;
@@ -599,7 +704,10 @@ async function searchPlace(candidate, apiKey) {
       const match = landmarkAliasMatch(alias, place);
       return { place, ...match };
     }
-    return { place, score: placeNameScore(candidate.query, place),
+    return { place, score: relaxed
+        ? Math.max(placeNameScore(candidate.query, place),
+            relaxedPlaceNameScore(candidate.query, place))
+        : placeNameScore(candidate.query, place),
       areaMatch: false, typeMatch: false, nameMatch: false, streetMatch: false };
   });
   const diagnostics = {
@@ -612,11 +720,12 @@ async function searchPlace(candidate, apiKey) {
   };
   // 多候選時以地區＋名稱＋類型全符合者為準；其他縣市同名地標 score 為 0，
   // 不會因平手把正確候選一起拒絕。只有符合地區的候選不唯一時才拒絕。
+  const nameThreshold = relaxed && !alias ? 0.6 : NAME_THRESHOLD;
   const ranked = [...new Map(evaluated
-    .filter(item => item.score >= NAME_THRESHOLD - NAME_TIE_MARGIN)
+    .filter(item => item.score >= nameThreshold - NAME_TIE_MARGIN)
     .sort((a, b) => b.score - a.score)
     .map(item => [item.place.id || Symbol(), item])).values()];
-  diagnostics.qualified_count = ranked.filter(item => item.score >= NAME_THRESHOLD).length;
+  diagnostics.qualified_count = ranked.filter(item => item.score >= nameThreshold).length;
   diagnostics.best_score = ranked[0] ? Number(ranked[0].score.toFixed(3)) : 0;
 
   // 三頁後仍有下一頁：別名查詢已帶縣市鄉鎮消歧義且合格候選恰一筆時接受；
@@ -625,14 +734,19 @@ async function searchPlace(candidate, apiKey) {
     throw unverified("incomplete place candidates", true, diagnostics);
   }
   const best = ranked[0];
-  if (!best || best.score < NAME_THRESHOLD) throw unverified("place name mismatch", true, diagnostics);
+  if (!best || best.score < nameThreshold) throw unverified("place name mismatch", true, diagnostics);
   if (ranked.some(item => item !== best &&
-      best.score - item.score <= (alias ? 0.01 : NAME_TIE_MARGIN))) {
+      best.score - item.score <= (alias ? 0.01 : relaxed ? 0.02 : NAME_TIE_MARGIN))) {
     throw unverified("ambiguous place name", true, diagnostics);
   }
   const place = best.place;
-  const allowedType = alias ? best.score > 0 : (place.primaryType ? PLACE_TYPES.has(place.primaryType) :
-    place.types?.some(type => PLACE_TYPES.has(type)));
+  const relaxedTypes = new Set([...PLACE_TYPES, "point_of_interest",
+    "establishment", "premise", "political", "locality", "geocode", "route"]);
+  const allowedType = alias ? best.score > 0 : relaxed
+    ? (!place.primaryType || relaxedTypes.has(place.primaryType) ||
+        place.types?.some(type => relaxedTypes.has(type)))
+    : (place.primaryType ? PLACE_TYPES.has(place.primaryType) :
+        place.types?.some(type => PLACE_TYPES.has(type)));
   if (!hasText(place.id) || !hasText(place.formattedAddress) || !allowedType ||
       !inServiceArea(place.addressComponents || [], place.formattedAddress, place.location)) {
     throw unverified("place metadata, type or service area rejected", false, diagnostics);
@@ -642,8 +756,11 @@ async function searchPlace(candidate, apiKey) {
     const query = normalize(candidate.query);
     const suppliedCity = query.match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0];
     const suppliedDistrict = query.slice(suppliedCity?.length || 0).match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0];
-    if ((suppliedDistrict && (!district || !componentNames(district).includes(suppliedDistrict))) ||
-      (suppliedCity && !normalize(place.formattedAddress).includes(suppliedCity))) {
+    if ((suppliedDistrict && (!district || !componentNames(district).includes(suppliedDistrict)) &&
+        !(relaxed && normalize(place.formattedAddress).includes(suppliedDistrict))) ||
+      (suppliedCity && !normalize(place.formattedAddress).includes(suppliedCity) &&
+        !(relaxed && normalize(place.formattedAddress)
+          .includes(suppliedCity.replace(/[縣市]$/u, ""))))) {
       throw unverified("place supplied area conflicts");
     }
   }
@@ -662,9 +779,9 @@ function areaPrefixFromVerified(verified) {
 
 // 小地標 fallback：裸店名（如魚鮮生）驗證失敗時，以另一邊已確認的
 // 縣市＋鄉鎮再查一次（東港鎮魚鮮生），結果在服務範圍內接受。
-export async function validateLocationWithAreaFallback(value, areaText, apiKey) {
+export async function validateLocationWithAreaFallback(value, areaText, apiKey, options = {}) {
   try {
-    return await validateLocation(value, apiKey);
+    return await validateLocation(value, apiKey, options);
   } catch (error) {
     const name = String(value || "").trim();
     const area = typeof areaText === "string" ? areaText : areaPrefixFromVerified(areaText);
@@ -673,7 +790,7 @@ export async function validateLocationWithAreaFallback(value, areaText, apiKey) 
         /^[\p{Script=Han}]{1,4}[區鄉鎮市]/u.test(name) ||
         /\d+(?:[-之]\d+)?號/u.test(name)) throw error;
     try {
-      const result = await validateLocation(`${area}${name}`, apiKey);
+      const result = await validateLocation(`${area}${name}`, apiKey, options);
       return { ...result, query: name };
     } catch {
       throw error;
@@ -681,7 +798,7 @@ export async function validateLocationWithAreaFallback(value, areaText, apiKey) 
   }
 }
 
-export async function validateRideLocations(parsed, apiKey) {
+export async function validateRideLocations(parsed, apiKey, options = {}) {
   if (!parsed?.pickup) throw unverified("pickup missing");
   const preVerified = parsed.verifiedLocations;
   let pickup = null;
@@ -690,7 +807,7 @@ export async function validateRideLocations(parsed, apiKey) {
   try {
     pickup = preVerified?.pickup?.location
       ? preVerified.pickup
-      : await validateLocation(parsed.pickup, apiKey);
+      : await validateLocation(parsed.pickup, apiKey, options);
   } catch (error) {
     pickupError = error;
   }
@@ -699,10 +816,11 @@ export async function validateRideLocations(parsed, apiKey) {
       destination = preVerified?.destination?.location
         ? preVerified.destination
         : pickup
-          ? await validateLocationWithAreaFallback(parsed.destination, pickup, apiKey)
-          : await validateLocation(parsed.destination, apiKey);
+          ? await validateLocationWithAreaFallback(parsed.destination, pickup, apiKey, options)
+          : await validateLocation(parsed.destination, apiKey, options);
     } catch (error) {
       if (!pickupError) {
+        error.side = "destination";
         if (error.diagnostics) error.diagnostics.side = "destination";
         throw error;
       }
@@ -712,11 +830,12 @@ export async function validateRideLocations(parsed, apiKey) {
     // 上車小地標失敗但下車已確認：以下車鄉鎮再查上車一次。
     if (destination) {
       try {
-        pickup = await validateLocationWithAreaFallback(parsed.pickup, destination, apiKey);
+        pickup = await validateLocationWithAreaFallback(parsed.pickup, destination, apiKey, options);
         pickupError = null;
       } catch { /* 維持原錯誤與診斷 */ }
     }
     if (pickupError) {
+      pickupError.side = "pickup";
       if (pickupError.diagnostics) pickupError.diagnostics.side = "pickup";
       throw pickupError;
     }

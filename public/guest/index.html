@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>車隊叫車｜客人網頁</title>
+<title id="pageTitle">OTZ車隊叫車｜客人網頁</title>
 <style>
   :root{--bg:#f4f6f8;--card:#fff;--text:#17202a;--muted:#667085;--line:#d9dee6;--brand:#0f766e;--brand2:#115e59;--danger:#b42318;--warn:#fff7e6}
   *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif}
@@ -30,8 +30,8 @@
 <body>
 <main>
   <header>
-    <h1>🚕 車隊叫車</h1>
-    <div class="sub">選車隊、填上下車地點，先看預估車資再確認下單。實際應收以司機跳錶與後端結算為準。</div>
+    <h1 id="brandTitle">🚕 OTZ車隊叫車</h1>
+    <div class="sub">填上下車地點，先看預估車資再確認下單。實際應收以司機跳錶與後端結算為準。</div>
   </header>
 
   <section class="card" id="closedCard" hidden>
@@ -41,13 +41,6 @@
   </section>
 
   <section class="card" id="orderCard">
-    <label for="fleet">車隊</label>
-    <select id="fleet">
-      <option value="otz">OTZ車隊</option>
-      <option value="syd">SYD車隊</option>
-      <option value="ntr">NTR車隊</option>
-    </select>
-
     <label for="pickup">上車地點</label>
     <input id="pickup" autocomplete="street-address" placeholder="例：屏東縣東港鎮鎮海路">
     <label for="destination">下車地點</label>
@@ -147,6 +140,16 @@ let idempotencyKey = "";
 let accessToken = localStorage.getItem("guestAccessToken") || "";
 let pollTimer = null;
 let config = null;
+// 車隊不給客人選：預設 OTZ；各車隊專屬連結以 ?fleet=syd / ?fleet=ntr 指定，
+// 頁面只顯示該車隊品牌。無效參數一律回 OTZ，後端 API 仍驗證 fleet。
+const FLEET_BRANDS = { otz: "OTZ車隊", syd: "SYD車隊", ntr: "NTR車隊" };
+const fleetParam = new URLSearchParams(location.search).get("fleet")?.toLowerCase();
+const fleet = Object.hasOwn(FLEET_BRANDS, fleetParam) ? fleetParam : "otz";
+$("brandTitle").textContent = `🚕 ${FLEET_BRANDS[fleet]}叫車`;
+$("pageTitle").textContent = `${FLEET_BRANDS[fleet]}叫車｜客人網頁`;
+function pageUrlWithoutHash() {
+  return location.pathname + (fleet === "otz" ? "" : `?fleet=${fleet}`);
+}
 
 function showError(message) {
   const box = $("errorBox");
@@ -167,7 +170,7 @@ $("modeReservation").onclick = () => setMode("reservation");
 
 function collectInput() {
   return {
-    fleet: $("fleet").value,
+    fleet,
     pickup: $("pickup").value.trim(),
     destination: $("destination").value.trim(),
     mode,
@@ -188,14 +191,13 @@ function invalidateQuote() {
   idempotencyKey = "";
   $("quoteCard").hidden = true;
 }
-for (const id of ["fleet","pickup","destination","scheduledAt","passengers",
+for (const id of ["pickup","destination","scheduledAt","passengers",
   "luggage","vehicleType","name","phone","needs","note"]) {
   $(id).addEventListener("input", invalidateQuote);
   $(id).addEventListener("change", () => { invalidateQuote(); updateContact(); });
 }
 
 function updateContact() {
-  const fleet = $("fleet").value;
   const item = config?.fleets?.find(f => f.id === fleet);
   const url = item?.contact_url || "";
   for (const id of ["contactButton", "closedContact"]) {
@@ -270,7 +272,7 @@ $("confirmButton").onclick = async () => {
     });
     accessToken = data.access_token;
     localStorage.setItem("guestAccessToken", accessToken);
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(null, "", pageUrlWithoutHash());
     renderStatus(data.order);
     if (data.dispatch_notice_failed) {
       alert("訂單已建立，但派單通知可能延遲，客服會人工確認；請保留查單頁。");
@@ -390,7 +392,7 @@ $("newOrderButton").onclick = () => {
   if (hashToken) {
     accessToken = hashToken;
     localStorage.setItem("guestAccessToken", accessToken);
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(null, "", pageUrlWithoutHash());
   }
   try {
     config = await api("/api/guest/config");
