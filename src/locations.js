@@ -482,7 +482,7 @@ function corroboratedCompleteAddress(parts, result) {
   if ((parts.city && formattedCity && formattedCity !== parts.city) ||
       (formattedDistrict && formattedDistrict !== parts.district) ||
       !formattedHouses.some(houseCompatible)) return false;
-  // v5.11.6：Google formatted 可能同時帶兩個門牌，如客人「2之11號」
+  // v5.11.7：Google formatted 可能同時帶兩個門牌，如客人「2之11號」
   // 回「新生路2之2號2之11號」、street_number component 只給「2之2號」。
   // formatted 明確含客人完整門牌、且所有 formatted 門牌主號相同
   // （上方縣市/鄉鎮檢查已過、路名下方再驗）時，component 之號不同

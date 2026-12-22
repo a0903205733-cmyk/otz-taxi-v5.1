@@ -1799,7 +1799,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.6 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.7 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1860,7 +1860,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.6",
+    version: "5.11.7",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1885,7 +1885,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.6",
+      backendVersion: "5.11.7",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2370,7 +2370,7 @@ async function handleLocationMessage(event) {
     pendingMapsPickups.set(key, { verified, label, createdAt: Date.now(), source: "line-location" });
   }
   return reply(event.replyToken,
-    `收到上車地點：${label}\n請問要到哪裡？請提供下車地點，我幫您試算車資並叫車。`,
+    `收到上車地點：${label}。請問要叫車嗎？如提供下車地點，我可以幫您試算車資。`,
     { event, meta: { diagnostics: { reason: "line_location_pickup_received" } } });
 }
 
@@ -3761,7 +3761,7 @@ async function handleMapsLinkText(event, incomingText, link) {
   }
   return reply(
     event.replyToken,
-    `收到上車地點：${label}\n請問要到哪裡？請提供下車地點，我幫您試算車資並叫車。`,
+    `收到上車地點：${label}。請問要叫車嗎？如提供下車地點，我可以幫您試算車資。`,
     { event, meta: { diagnostics: { reason: "maps_link_pickup_received",
       has_coordinates: Boolean(resolved.location) } } }
   );
@@ -3824,7 +3824,7 @@ async function handleSingleAddressPickup(event, address, options = {}) {
     seed: { passengers: options.passengers || null, rideTime: options.rideTime || "", immediate: Boolean(options.immediate), rideDetails: options.rideDetails || "" }
   });
   return reply(event.replyToken,
-    `收到上車地點：${label}\n請問要到哪裡？請提供下車地點，我幫您試算車資並叫車。`,
+    `收到上車地點：${label}。請問要叫車嗎？如提供下車地點，我可以幫您試算車資。`,
     { event, meta: { diagnostics: {
       reason: options.source === "single-pickup"
         ? "single_pickup_received" : "single_address_pickup_received" } } });
@@ -4178,6 +4178,10 @@ async function handleMapsPickupDestination(event, incomingText) {
   }
   if (pending.step === "time" || pending.step === "passengers") {
     return handlePickupFormStep(event, pending, incomingText);
+  }
+  if (/^(?:要|好|好的|是|對|叫車|我要叫車|想叫車|需要)[。!！~～\s]*$/u.test(String(incomingText || "").trim())) {
+    return reply(event.replyToken,
+      `好的，上車地點是「${pending.label}」。\n請提供下車地點，我可以幫您試算車資並叫車。`);
   }
   // 價格詢問不是下車地點：請先提供下車地點才能試算，狀態保留。
   const priceOnlyText = String(incomingText || "")
@@ -8904,7 +8908,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.6",
+    version: "5.11.7",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

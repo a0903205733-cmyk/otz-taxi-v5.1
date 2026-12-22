@@ -254,7 +254,7 @@ test("maps link pickup then destination reaches ride confirmation", async t => {
   const linkText = "https://maps.app.goo.gl/abc\n這裡上車";
   await context.handleMapsLinkText(event(linkText), linkText, extractMapsLink(linkText));
   assert.ok(replies[0].text.includes("收到上車地點：東港鎮海宮"));
-  assert.ok(replies[0].text.includes("請問要到哪裡"));
+  assert.ok(replies[0].text.includes("請問要叫車嗎"));
 
   await context.handleMapsPickupDestination(event("左營高鐵站"), "左營高鐵站");
   assert.equal(confirmations.length, 1);
