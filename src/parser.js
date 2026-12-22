@@ -311,6 +311,12 @@ export function stripAddressPostalCode(value) {
 
 export function normalizeAddressInput(value) {
   return stripAddressPostalCode(value)
+    // v5.11.13 歷史地址測試：樓層/室/括號建築名尾綴、號之N、中文數字巷弄
+    // 是客人常見寫法，驗證前正規化（座標以門牌為準）。
+    .replace(/(\d{1,6}(?:[-之]\d{1,4})?號(?:\s*\d{1,3}\s*(?:樓|F|f)(?:之\d+)?|\s*\d{1,4}\s*室)?)\s*(?:[（(][^）)]{1,30}[）)])\s*$/u, "$1")
+    .replace(/(\d{1,6})號之(\d{1,4})/gu, "$1-$2號")
+    .replace(/([一二兩三四五六七八九])(?=[巷弄])/gu, (m, c) =>
+      ({ 一: "1", 二: "2", 兩: "2", 三: "3", 四: "4", 五: "5", 六: "6", 七: "7", 八: "8", 九: "9" })[c])
     .replace(/([村里])(?<!\d)\d{1,4}(?!\d)鄰/u, "$1")
     .replace(/(?<!\d)(\d{1,6})(?!\d)之(?<!\d)(\d{1,6})(?!\d)(?=\s*(?:上車|$))/u, "$1-$2號")
     .replace(
@@ -483,7 +489,7 @@ export function extractSingleAddressPickup(value) {
     .trim();
   if (/(?:下車|目的地|終點|到|至|前往|→|➡)/u.test(text)) return null;
   text = normalizeAddressInput(text);
-  const complete = /^(?:台灣|臺灣)?(?:[\p{Script=Han}]{2,3}[縣市])?[\p{Script=Han}]{1,4}[區鄉鎮市](?:[\p{Script=Han}]{1,6}[村里])?(?:[\p{Script=Han}]{1,8}(?:路|街|大道))(?:[一二三四五六七八九十\d]+段)?(?:\d+巷)?(?:\d+弄)?\d+(?:[-之]\d+)?號?$/u;
+  const complete = /^(?:台灣|臺灣)?(?:[\p{Script=Han}]{2,3}[縣市])?[\p{Script=Han}]{1,4}[區鄉鎮市](?:[\p{Script=Han}]{1,6}[村里])?(?:[\p{Script=Han}]{1,8}(?:路|街|大道))(?:[一二三四五六七八九十\d]+段)?(?:\d+巷)?(?:\d+弄)?\d+(?:[-之]\d+)?號?(?:\d{1,3}(?:樓|F|f)(?:之\d+)?|\d{1,4}室)?$/u;
   return complete.test(text) ? text : null;
 }
 

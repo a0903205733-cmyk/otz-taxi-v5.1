@@ -419,7 +419,7 @@ function completeAddressParts(query) {
   if (!extractSingleAddressPickup(query)) return null;
   const source = normalize(query);
   const match = source.match(
-    /^(?:台灣)?(?:([\p{Script=Han}]{2,3}[縣市]))?([\p{Script=Han}]{1,4}[區鄉鎮市])(?:[\p{Script=Han}]{1,6}[村里])?([\p{Script=Han}]{1,8}(?:路|街|大道)(?:\d+段)?(?:\d+巷)?(?:\d+弄)?)(\d+(?:-\d+)?)號$/u);
+    /^(?:台灣)?(?:([\p{Script=Han}]{2,3}[縣市]))?([\p{Script=Han}]{1,4}[區鄉鎮市])(?:[\p{Script=Han}]{1,6}[村里])?([\p{Script=Han}]{1,8}(?:路|街|大道)(?:\d+段)?(?:\d+巷)?(?:\d+弄)?)(\d+(?:-\d+)?)號(?:\d{1,3}(?:樓|f)(?:之\d+)?|\d{1,4}室)?$/u);
   if (!match) return null;
   return { source, city: match[1] || "", district: match[2],
     road: match[3], house: match[4] };
