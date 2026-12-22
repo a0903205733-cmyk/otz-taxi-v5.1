@@ -75,8 +75,8 @@ export async function getMainBotId() {
 }
 
 // 取出標記機器人的接單群組文字（去除 mention）；不符合回 null。
-// v5.11.24：@All（mention type "all"）也是收單觸發；mention metadata
-// 缺失時接受文字 @All 前綴／@OTZ車隊 等車隊標記；bot id 查詢失敗
+// v5.11.25：@All 不收單保持靜默；mention metadata
+// 缺失時接受文字 @OTZ車隊 等車隊標記；bot id 查詢失敗
 // 時不因 destination 無法比對而整批靜默（群組白名單仍把關）。
 export function extractIntakeText(event, mainBotId) {
   if (!isIntakeGroup(event) || event.message?.type !== "text") return null;
@@ -84,11 +84,10 @@ export function extractIntakeText(event, mainBotId) {
   const mentions = event.message.mention?.mentionees || [];
   let text = String(event.message.text || "");
   const tagged = mentions.some(item =>
-    (item.type === "user" && mainBotId && item.userId === mainBotId) ||
-    item.type === "all");
+    item.type === "user" && mainBotId && item.userId === mainBotId);
   if (!tagged) {
-    // 文字標記 fallback：@All 前綴或 @OTZ車隊/@SYD車隊/@NTR車隊。
-    if (!/(?:^|\s)@(?:All|OTZ車隊|SYD車隊|NTR車隊)(?:\s|$)/iu.test(text)) return null;
+    // 文字標記 fallback：@OTZ車隊/@SYD車隊/@NTR車隊（@All 不觸發）。
+    if (!/(?:^|\s)@(?:OTZ車隊|SYD車隊|NTR車隊)(?:\s|$)/iu.test(text)) return null;
     text = text.replace(/@(?:All|OTZ車隊|SYD車隊|NTR車隊)/giu, " ");
     return text.trim() ? text : null;
   }

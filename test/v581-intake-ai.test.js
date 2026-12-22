@@ -64,7 +64,7 @@ test("v5.8.3 AI 逾時/無 key 降級回 null", async () => {
 
 test("v5.8.3 規則信心：齊全高信心、缺下車低信心、無上車 none", () => {
   assert.equal(assessIntakeConfidence({ pickup: PICKUP, destination: DEST }), "high");
-  assert.equal(assessIntakeConfidence({ pickup: PICKUP, destination: "" }), "high"); // v5.11.24 下車可選
+  assert.equal(assessIntakeConfidence({ pickup: PICKUP, destination: "" }), "high"); // v5.11.25 下車可選
   assert.equal(assessIntakeConfidence({ pickup: "街口123", destination: DEST }), "low");
   assert.equal(assessIntakeConfidence(null), "none");
 });

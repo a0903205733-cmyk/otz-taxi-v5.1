@@ -1,6 +1,6 @@
 {
   "name": "otz-taxi-v5",
-  "version": "5.11.24",
+  "version": "5.11.25",
   "private": true,
   "type": "module",
   "scripts": {
