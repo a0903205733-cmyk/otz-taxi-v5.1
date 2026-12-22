@@ -339,6 +339,29 @@ function labeledLineValue(line, labelPattern, shortLabel) {
     line.match(new RegExp(`^${shortLabel}${LABEL_SEPARATOR}(.+)$`, "u"))?.[1];
 }
 
+// 無標籤多行表單的細節行（日期/時間/人數/行李/車型/問價），不是地點。
+function isFormDetailLine(line) {
+  const text = String(line || "").trim();
+  if (!text) return true;
+  if (/^(?:🔴\s*➡️\s*)?(?:時間|出發時間|搭車時間|人數|行李|特殊需求|特殊要求|備註)(?:（[^）]*）|\([^)]*\))?\s*[：:]/u.test(text)) return true;
+  // 純相對日期行（明天／下週一）
+  if (/^(?:今天|明天|後天|大後天|明早|今晚|(?:上週|下週|這週|本週|週|星期|禮拜)[一二三四五六日天])$/u.test(text)) return true;
+  // 日期（可帶時間）或純時間行
+  if (/^(?:\d{4}[/-])?\d{1,2}[/-]\d{1,2}(?:\s*(?:凌晨|早上|上午|中午|下午|傍晚|晚上)?\s*(?:\d{1,2}(?::\d{2}|點(?:半|\d{1,2}分?)?))?)?$/u.test(text)) return true;
+  if (/^(?:\d{4}年)?\d{1,2}月\d{1,2}日?(?:\s*(?:凌晨|早上|上午|中午|下午|傍晚|晚上)?\s*(?:\d{1,2}(?::\d{2}|點(?:半|\d{1,2}分?)?))?)?$/u.test(text)) return true;
+  if (/^(?:今天|明天|後天|大後天|明早|今晚)?\s*(?:凌晨|早上|上午|中午|下午|傍晚|晚上)?\s*(?:\d{1,2}(?::\d{2}|點(?:半|\d{1,2}分?)?)|[一二兩三四五六七八九十]{1,3}點(?:半|[一二兩三四五六七八九十]{1,3}分?)?)$/u.test(text)) return true;
+  // 人數行（2大2小／6人／總共六位）
+  if (/^(?:總共|共|一共)?\s*(?:[一二兩三四五六七八九十\d]+大[一二兩三四五六七八九十\d]+小|[一二兩三四五六七八九十\d]+\s*(?:個人|人|位))$/u.test(text)) return true;
+  // 行李行（4件行李箱／28吋行李箱／行李4件）
+  if (/^(?:[一二兩三四五六七八九十\d]+\s*(?:件|個)\s*)?(?:\d+\s*(?:吋|寸)\s*)?(?:行李箱|行李|登機箱)(?:\s*[（(]\d+\s*(?:吋|寸)[）)])?$/u.test(text)) return true;
+  if (/^行李\s*[一二兩三四五六七八九十\d]+\s*件$/u.test(text)) return true;
+  // 車型行
+  if (/^(?:要|需要|指定)?\s*(?:七人座|7人座|七座|7座|休旅車|休旅|SUV|[一二兩三四五六七八九十\d]+\s*人座)$/iu.test(text)) return true;
+  // 純問價行
+  if (/^(?:費用|車資|價格|價錢|多少錢|多少)[?？]?$/u.test(text)) return true;
+  return false;
+}
+
 function extractLabeledRideForm(value) {
   const text = String(value || "");
   const lines = text.split(/\r?\n/u).map(line => line.replace(/\\\s*$/u, "").trim());
@@ -377,8 +400,15 @@ function extractLabeledRideForm(value) {
   destination = cleanFormPlace(destination, stopDestination);
 
   const nonEmptyLines = lines.filter(Boolean);
-  if (!pickup && !destination && nonEmptyLines.length === 2 && nonEmptyLines.every(isLikelyLocation)) {
-    return { pickup: cleanPlace(nonEmptyLines[0]), destination: cleanPlace(nonEmptyLines[1]) };
+  // 無標籤多行表單（v5.8.4）：日期/時間/人數/行李/車型各一行、上下車
+  // 地點各一行（例：12/23／小港機場國際線出境／東港碼頭／2大2小／
+  // 4件行李箱／8點半）。扣掉表單細節行後恰剩兩個地點行時，依序視為
+  // 上車→下車；其餘行必須全是細節行，敘事多行訊息不誤判成路線。
+  if (!pickup && !destination && nonEmptyLines.length >= 2) {
+    const locationLines = nonEmptyLines.filter(line => !isFormDetailLine(line));
+    if (locationLines.length === 2 && locationLines.every(isLikelyLocation)) {
+      return { pickup: cleanPlace(locationLines[0]), destination: cleanPlace(locationLines[1]) };
+    }
   }
 
   // 一邊有標籤、另一邊是未標籤的地址/地點行（例：「928屏東縣…36號\n下車 魚鮮生」）：
@@ -577,7 +607,7 @@ export function hasExplicitRideSignal(value, parsed, options = {}) {
 // 回傳 {kind: ack|progress|notice|dispatch} 或 null（可能是地點）。
 export function classifyNonLocationPhrase(value) {
   const text = String(value || "").normalize("NFKC").trim()
-    .replace(/[。!！~～、,，\s]+$/u, "");
+    .replace(/[。!！?？~～、,，\s]+$/u, "");
   // 人數/行李/車型資訊（v5.8.2）：客人回「總共四大兩小」「總共六件行李箱」
   // 多半在回答真人客服提問。長度放寬至 24，kind=ride-info；
   // 是否靜默由 server 依表單狀態判定（機器人表單詢問中照常處理）。
@@ -589,7 +619,7 @@ export function classifyNonLocationPhrase(value) {
   if (/^(?:上車通知|下車通知|通知我|通知一下|記得通知|到了通知|通知)$/u.test(text)) {
     return { kind: "notice" };
   }
-  if (/^(?:有嗎|有車嗎|好了嗎|派車了嗎|找到車了嗎|找到車嗎|司機呢|車呢|還要多久|等多久|多久|進度|現在呢|然後呢|人呢|還要多久到|多久到|幾分鐘到|什麼時候到|到哪了|出發了嗎|司機到了嗎|車到了嗎|到底\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?|\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?)$/u.test(text)) {
+  if (/^(?:有嗎|有車嗎|好了嗎|派車了嗎|找到車了嗎|找到車嗎|司機呢|車呢|還要多久|等多久|多久|進度|現在呢|然後呢|人呢|還要多久到|多久到|幾分鐘到|幾分到|幾分鐘後到|還要幾分|還要幾分鐘|什麼時候到|到哪了|出發了嗎|司機到了嗎|車到了嗎|已經到了嗎|到了嗎|到了沒|司機到了沒|車到了沒|快到了嗎|到底\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?|\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?)$/u.test(text)) {
     return { kind: "progress" };
   }
   if (/^(?:稍等|等一下|等我一下|派車|幫我派車|找車|尋車中|還在找車|幫我找車)$/u.test(text)) {
