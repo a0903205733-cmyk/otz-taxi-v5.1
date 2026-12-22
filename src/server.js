@@ -1799,7 +1799,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.10 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.11 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1860,7 +1860,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.10",
+    version: "5.11.11",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1885,7 +1885,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.10",
+      backendVersion: "5.11.11",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2476,6 +2476,14 @@ function rideRequestFormText() {
     "🔴➡️ 特殊需求：";
 }
 
+// v5.11.11：已收上車地點、機器人問「請問要叫車嗎」後，客人的肯定
+// 回覆（要／要叫車／好…，含引用回覆）是接續流程，不是新叫車表單，
+// 也不是回真人的短確認詞；上車點保留，只補下車地點。
+function isPickupAffirmationText(value) {
+  return /^(?:要|要叫車|我要叫車|我想叫車|想叫車|叫車|好|好的|好喔|好哦|是|對|需要|可以)[。!！~～\s]*$/u
+    .test(String(value || "").trim());
+}
+
 async function handleText(event) {
   const rawIncomingText = String(event.message?.text || "").trim();
   // 空訊息/純空白/純標點/純 emoji：不回覆、不建單、不動 pending 狀態
@@ -2518,13 +2526,18 @@ async function handleText(event) {
       // 人數/行李資訊且不在機器人表單中：多半回答真人提問，靜默。
       return;
     }
-    if (phrase && phrase.kind !== "ride-info" &&
+    const awaitingDestination = typeof getPendingMapsPickup === "function"
+      ? getPendingMapsPickup(event) : null;
+    const pickupAffirmation = Boolean(awaitingDestination &&
+      !awaitingDestination.step && typeof isPickupAffirmationText === "function" &&
+      isPickupAffirmationText(incomingText));
+    if (phrase && phrase.kind !== "ride-info" && !pickupAffirmation &&
         (inFormState || phrase.kind !== "dispatch")) {
       // 進度/時間詢問（有嗎/到底15還是25/還要多久）一律靜默，
       // 不回尋車中、不解析地點；不累計、不自動暫停。
       return;
     }
-    if (quotedReply && !phrase && incomingText.length <= 16 &&
+    if (quotedReply && !phrase && !pickupAffirmation && incomingText.length <= 16 &&
         !/^[12]$/u.test(incomingText) && !extractMapsLink(incomingText)) {
       // 客人引用回覆真人訊息（例：引用「司機過去15分」回「出」）：
       // 視為與真人對話中，靜默不插話（不累計、不自動暫停）。
@@ -2540,6 +2553,10 @@ async function handleText(event) {
   // 例外：待確認 1/2、報價卡、尋車提示等明確叫車上下文照常處理。
   if (event.source?.type === "user" &&
       typeof isShortAckText === "function" && isShortAckText(incomingText) &&
+      !(typeof getPendingMapsPickup === "function" && getPendingMapsPickup(event) &&
+        !getPendingMapsPickup(event).step &&
+        typeof isPickupAffirmationText === "function" &&
+        isPickupAffirmationText(incomingText)) &&
       !getPendingRideConfirmation(event) && !getPendingQuoteOrder(event) &&
       !getPendingDispatchSearchPrompt(event)) {
     return;
@@ -2676,6 +2693,13 @@ async function handleText(event) {
     ? isRideRequestOnlyText(incomingText)
     : incomingText === "我想叫車" || incomingText === "我要叫車";
   if (rideRequestOnly) {
+    // v5.11.11：已收上車地點時「要叫車」是肯定回覆，保留上車點
+    // 只問下車地點，不清 pending、不丟完整表單重問上下車。
+    const pendingPickupForAffirmation = typeof getPendingMapsPickup === "function"
+      ? getPendingMapsPickup(event) : null;
+    if (pendingPickupForAffirmation && !pendingPickupForAffirmation.step) {
+      return handleMapsPickupDestination(event, incomingText);
+    }
     clearPendingRideConfirmation(event);
     clearPendingMapsPickup(event);
     rememberPendingRideFormReply(event, /^我要叫車/u.test(incomingText));
@@ -4179,9 +4203,40 @@ async function handleMapsPickupDestination(event, incomingText) {
   if (pending.step === "time" || pending.step === "passengers") {
     return handlePickupFormStep(event, pending, incomingText);
   }
-  if (/^(?:要|好|好的|是|對|叫車|我要叫車|想叫車|需要)[。!！~～\s]*$/u.test(String(incomingText || "").trim())) {
+  if (typeof isPickupAffirmationText === "function"
+      ? isPickupAffirmationText(incomingText)
+      : /^(?:要|要叫車|我要叫車|好|好的|叫車)[。!！~～\s]*$/u.test(String(incomingText || "").trim())) {
+    // v5.11.11 使用者規則：不一定要下車點才能叫車。只給上車點
+    // 也直接進叫車確認（回 1 派單），下車點可選、提供可試算車資，
+    // 不卡著等下車點。
+    const customer = await upsertCustomerByLineId(typeof fleetCustomerLineId === "function"
+          ? fleetCustomerLineId((typeof currentFleet === "function" ? currentFleet : () => "otz")(event), event.source?.userId)
+          : event.source?.userId || null);
+    if (customer?.customer_type === "blacklist") {
+      clearPendingMapsPickup(event);
+      return reply(event.replyToken, "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。");
+    }
+    const parsed = {
+      pickup: pending.label,
+      destination: "",
+      passengers: pending.seed?.passengers || null,
+      rideTime: pending.seed?.rideTime || "",
+      rideDetails: [pending.seed?.rideDetails,
+        pending.source === "address" || pending.source === "single-pickup" ? ""
+        : "上車地點由 Google Maps 連結提供"].filter(Boolean).join("\n"),
+      verifiedLocations: { pickup: pending.verified }
+    };
+    clearPendingMapsPickup(event);
+    const timedParsed = attachRideTime(event, parsed, incomingText);
+    const vehicleParsed = attachVehicleRequirement(event, timedParsed, incomingText);
+    rememberPendingRideConfirmation(event, vehicleParsed);
     return reply(event.replyToken,
-      `好的，上車地點是「${pending.label}」。\n請提供下車地點，我可以幫您試算車資並叫車。`);
+      "偵測到叫車地址：\n" +
+        `${formatCustomerRideSummary(vehicleParsed)}\n` +
+        "下車地點可選，提供下車地點我可以幫您試算車資。\n" +
+        "是否要叫車？\n" +
+        "要叫車請輸入\"1\"\n" +
+        "不要叫車請輸入\"2\"");
   }
   // 價格詢問不是下車地點：請先提供下車地點才能試算，狀態保留。
   const priceOnlyText = String(incomingText || "")
@@ -8908,7 +8963,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.10",
+    version: "5.11.11",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
