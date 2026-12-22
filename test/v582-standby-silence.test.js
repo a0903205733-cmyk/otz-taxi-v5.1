@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { classifyNonLocationPhrase } from "../src/parser.js";
 const serverSource = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-test("version 5.8.4", () => assert.equal(pkg.version, "5.11.14"));
+test("version 5.8.4", () => assert.equal(pkg.version, "5.11.15"));
 test("screenshot: passenger/luggage info classified ride-info", () => {
   for (const t of ["明天可以更改，總共四大兩小","總共六件行李箱","四大兩小","6人","總共6人","六件行李"]) {
     assert.equal(classifyNonLocationPhrase(t)?.kind, "ride-info", t);
