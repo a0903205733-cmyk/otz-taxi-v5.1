@@ -37,9 +37,9 @@ function stubGeocode(t, results) {
       ? { status: "OK", results } : { status: "ZERO_RESULTS", results: [] }));
 }
 
-test("v5.11.7 version", () => {
+test("v5.11.8 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.7");
+  assert.equal(pkg.version, "5.11.8");
 });
 
 test("provider form variants of same address accepted", async t => {

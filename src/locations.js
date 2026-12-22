@@ -455,16 +455,16 @@ function corroboratedCompleteAddress(parts, result) {
   const districtNames = components.filter(isDistrict).flatMap(componentNames);
   if (!areaAgrees(parts.city, cityNames) ||
       !areaAgrees(parts.district, districtNames)) return false;
-  // v5.11.5 門牌格式差異放寬：鄉下門牌 Google 常只回主號（客人
-  // 「2之11號」回「2號」/street_number=2），或拆成 street_number＋
-  // subpremise。路名＋鄉鎮已佐證時，主號相同、之號不衝突即接受；
-  // 主號不同、或雙方都有之號但不同，仍是不同地址，拒絕。
+  // v5.11.8 門牌之號放寬：完整地址路名＋鄉鎮市區＋門牌主號相同時，
+  // 之號不同也接受（如客人「106之13號」Google 回「106之16號」，
+  // 用 Google 座標估價、訂單保留客人原始地址）。主號不同仍拒絕；
+  // 客人沒給之號時 Google 多出之號仍拒（樓層/戶別不可推測）。
   const houseCompatible = candidate => {
     const match = String(candidate).match(/^(\d+)(?:-(\d+))?$/u);
     if (!match) return false;
     const [base, sub] = parts.house.split("-");
     if (match[1] !== base) return false;
-    return !sub || !match[2] || match[2] === sub;
+    return !match[2] || Boolean(sub);
   };
   // formatted 地址本身也必須含 supplied 縣市/鄉鎮與相容門牌，避免
   // components 與 formatted 互相矛盾（如 formatted 已是別鄉鎮/別門牌）
@@ -481,8 +481,9 @@ function corroboratedCompleteAddress(parts, result) {
     .match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0];
   if ((parts.city && formattedCity && formattedCity !== parts.city) ||
       (formattedDistrict && formattedDistrict !== parts.district) ||
-      !formattedHouses.some(houseCompatible)) return false;
-  // v5.11.7：Google formatted 可能同時帶兩個門牌，如客人「2之11號」
+      !formattedHouses.some(houseCompatible) ||
+      formattedHouses.some(house => house.split("-")[0] !== parts.house.split("-")[0])) return false;
+  // v5.11.8：Google formatted 可能同時帶兩個門牌，如客人「2之11號」
   // 回「新生路2之2號2之11號」、street_number component 只給「2之2號」。
   // formatted 明確含客人完整門牌、且所有 formatted 門牌主號相同
   // （上方縣市/鄉鎮檢查已過、路名下方再驗）時，component 之號不同
@@ -496,7 +497,9 @@ function corroboratedCompleteAddress(parts, result) {
     .flatMap(componentNames)
     .map(name => name.replace(/^之/u, "").replace(/(?:樓|室|號)$/u, ""));
   const houseSub = parts.house.split("-")[1] || "";
-  if (!formattedExactHouse &&
+  // v5.11.8：客人有之號時 subpremise 之號不同不再擋（主號已佐證）；
+  // 客人沒給之號時仍擋，避免推測樓層/戶別。
+  if (!formattedExactHouse && !houseSub &&
       subpremiseNames.some(name => name !== houseSub)) return false;
   const roadBase = parts.road.match(/^[\p{Script=Han}]+(?:路|街|大道)/u)?.[0] || parts.road;
   if (!formatted.includes(roadBase)) return false;
@@ -522,9 +525,16 @@ function completeAddressFallback(query, results) {
   if (!corroborated.length || corroborated[0] !== results[0] ||
       new Set(corroborated.map(result => result.place_id)).size !== 1) return null;
   const first = results[0];
+  // v5.11.8：之號不同接受時訂單/顯示保留客人原始地址，不用 Google
+  // 的別之號 formatted 覆蓋；座標仍用 Google 結果估價。
+  const customerSub = parts.house.split("-")[1] || "";
+  const providerSubs = [...normalize(first.formatted_address).matchAll(/(\d+)-(\d+)號/gu)]
+    .filter(m => m[1] === parts.house.split("-")[0]).map(m => m[2]);
+  const subDiffers = Boolean(customerSub) && providerSubs.length &&
+    !providerSubs.includes(customerSub);
   return {
     query, kind: "address", placeId: first.place_id,
-    formattedAddress: first.formatted_address,
+    formattedAddress: subDiffers ? query : first.formatted_address,
     location: { latitude: first.geometry?.location?.lat,
       longitude: first.geometry?.location?.lng }
   };
@@ -578,8 +588,14 @@ function relaxedAddressCandidate(query, results) {
     const streetNames = street ? componentNames(street)
       .map(v => v.replace(/^no\.?/iu, "").replace(/號$/u, "").replace(/之/gu, "-")) : [];
     if (houseNumber) {
+      const [base, sub] = houseNumber.split("-");
+      const mainMatches = [...streetNames,
+        ...[...formatted.matchAll(/(\d+(?:-\d+)?)號/gu)].map(m => m[1])]
+        .some(name => { const m = name.match(/^(\d+)(?:-(\d+))?$/u);
+          return m && m[1] === base && (!m[2] || sub); });
       if (streetNames.includes(houseNumber) ||
           formatted.includes(`${houseNumber}號`)) score += 3;
+      else if (mainMatches && sub) score += 3;
       else if (streetNames.length) return null;
     }
     if (suppliedDistrict) score += 1;
@@ -588,9 +604,12 @@ function relaxedAddressCandidate(query, results) {
   }).filter(Boolean).sort((a, b) => b.score - a.score);
   const best = scored[0];
   if (!best || best.score < 3) return null;
+  const subDiffers = houseNumber?.includes("-") &&
+    !normalize(best.result.formatted_address).includes(`${houseNumber}號`);
   return {
     query, kind: "address", placeId: best.result.place_id,
-    formattedAddress: best.result.formatted_address, location: best.location
+    formattedAddress: subDiffers ? query : best.result.formatted_address,
+    location: best.location
   };
 }
 

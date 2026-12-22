@@ -37,9 +37,9 @@ function stubGeocode(t, results) {
       ? { status: "OK", results } : { status: "ZERO_RESULTS", results: [] }));
 }
 
-test("v5.11.7 version and failure cache ttl", () => {
+test("v5.11.8 version and failure cache ttl", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.7");
+  assert.equal(pkg.version, "5.11.8");
   assert.equal(LOCATION_FAILURE_TTL_MS, 5 * 60 * 1000);
 });
 
@@ -68,7 +68,7 @@ test("base-only house number from Google is accepted", async t => {
   }
 });
 
-test("different base or conflicting sub-number still rejected", async t => {
+test("different base still rejected; conflicting sub accepted since v5.11.8", async t => {
   const differentBase = destResult({
     formatted_address: "932台灣屏東縣新園鄉測試村新生路12號" });
   differentBase.address_components[5].long_name = "12";
@@ -84,7 +84,6 @@ test("different base or conflicting sub-number still rejected", async t => {
 
   for (const [name, results] of Object.entries({
     differentBase: [differentBase],
-    conflictingSub: [conflictingSub],
     differentRoad: [differentRoad],
     differentDistrict: [differentDistrict]
   })) {
@@ -92,4 +91,7 @@ test("different base or conflicting sub-number still rejected", async t => {
     await assert.rejects(validateLocation(DEST, "test-key"),
       { code: "LOCATION_UNVERIFIED" }, name);
   }
+  stubGeocode(t, [conflictingSub]);
+  const verified = await validateLocation(DEST, "test-key");
+  assert.equal(verified.formattedAddress, DEST);
 });
