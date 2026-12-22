@@ -167,6 +167,8 @@ let account = null;
 const FLEET_BRANDS = { otz: "OTZ車隊", syd: "SYD車隊", ntr: "NTR車隊" };
 const fleetParam = new URLSearchParams(location.search).get("fleet")?.toLowerCase();
 const fleet = Object.hasOwn(FLEET_BRANDS, fleetParam) ? fleetParam : "otz";
+// v5.11.17：LINE 叫車連結簽名 token，下單帶回後訂單摘要 push 回 LINE。
+const lineBookingToken = new URLSearchParams(location.search).get("lt") || "";
 $("brandTitle").textContent = `🚕 ${FLEET_BRANDS[fleet]}叫車`;
 $("pageTitle").textContent = `${FLEET_BRANDS[fleet]}叫車｜客人網頁`;
 function pageUrlWithoutHash() {
@@ -422,7 +424,8 @@ $("confirmButton").onclick = async () => {
   try {
     const data = await api("/api/guest/orders", {
       method: "POST",
-      body: JSON.stringify({ ...quoteInput, idempotency_key: idempotencyKey })
+      body: JSON.stringify({ ...quoteInput, idempotency_key: idempotencyKey,
+        ...(lineBookingToken ? { line_booking_token: lineBookingToken } : {}) })
     });
     accessToken = data.access_token;
     localStorage.setItem("guestAccessToken", accessToken);

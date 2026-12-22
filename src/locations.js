@@ -36,7 +36,7 @@ function storeFailure(key, error) {
 }
 
 const PLACE_TYPES = new Set([
-  // v5.11.16：補 Google 實際 primaryType（國際機場/市場/國小國中高中），
+  // v5.11.17：補 Google 實際 primaryType（國際機場/市場/國小國中高中），
   // 否則名稱吻合也因類型不在清單被擋；名稱唯一性與地區檢查不變。
   "airport", "international_airport", "market", "primary_school",
   "secondary_school", "educational_institution",
@@ -236,7 +236,7 @@ function normalize(value) {
 }
 
 export function extractLocationCandidate(value) {
-  // v5.11.16 歷史地址驗證：開頭句子詞（到 24 筆、在 1 筆失敗）夾在
+  // v5.11.17 歷史地址驗證：開頭句子詞（到 24 筆、在 1 筆失敗）夾在
   // 地點前會讓別名/名稱比對全失準。只剝句首到/去/在/前往/載到/送到，
   // 句中「X到Y」是路線、兩個地點用和連接，維持不拆不猜（交 parser
   // 分路線或追問）。剝完剩家/站/這裡等非地點詞由下方清單擋下。
@@ -875,7 +875,7 @@ function nameSimilarity(left, right) {
   return 0;
 }
 
-// v5.11.16 歷史地址驗證：地名失敗 116 筆中 77 筆帶行政前綴
+// v5.11.17 歷史地址驗證：地名失敗 116 筆中 77 筆帶行政前綴
 // （鄉鎮簡稱 49、縣市全稱 13、鄉鎮全稱 6、縣市簡稱 4、組合 5），
 // 舊比對只剝客人查詢的行政全稱前綴，簡稱前綴（東港＋地標）與
 // Google 顯示名自帶縣市鄉鎮前綴都讓相似度掉到門檻下。改為：
@@ -1023,7 +1023,7 @@ function landmarkAliasMatch(alias, place) {
     undefined, null].includes(place.primaryType);
   const typesIndex = alias.types.findIndex(type => place.types?.includes(type));
   const displayName = normalize(place.displayName?.text);
-  // v5.11.16：顯示名帶縣市/立別/通用全稱（屏東縣立東光國民小學）
+  // v5.11.17：顯示名帶縣市/立別/通用全稱（屏東縣立東光國民小學）
   // 與別名核心（東光國小）等價時也算名稱吻合；地區/類型/街道門牌
   // 仍須全符合，周邊商家（核心多出店名）不因剝前綴而混入。
   const aliasVariants = [...new Set([

@@ -91,6 +91,9 @@ import {
   GUEST_LINE_OAUTH_STATE_TTL_MS, lineLoginConfig, buildLineAuthorizeUrl,
   validateLineIdTokenClaims, resolveLineGuestAccount
 } from "./guest.js";
+import {
+  createBookingLinkToken, verifyBookingLinkToken, bookingPageUrl
+} from "./line-booking-link.js";
 
 dotenv.config();
 
@@ -1800,7 +1803,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.16 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.17 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1861,7 +1864,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.16",
+    version: "5.11.17",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1886,7 +1889,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.16",
+      backendVersion: "5.11.17",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2743,6 +2746,23 @@ async function handleText(event) {
     clearPendingRideConfirmation(event);
     clearPendingMapsPickup(event);
     rememberPendingRideFormReply(event, /^我要叫車/u.test(incomingText));
+    // v5.11.17：回覆叫車頁連結（簽名 token 綁客人），客人頁下單後
+    // 訂單摘要 push 回 LINE 聊天室。無 token（金鑰未設定）退回表單。
+    const bookingFleet = (typeof currentFleet === "function"
+      ? currentFleet : () => "otz")(event);
+    const bookingToken = event.source?.type === "user" &&
+        typeof createBookingLinkToken === "function"
+      ? createBookingLinkToken({
+          fleet: bookingFleet, lineUserId: event.source.userId })
+      : null;
+    const bookingUrl = bookingToken &&
+        typeof bookingPageUrl === "function"
+      ? bookingPageUrl({ fleet: bookingFleet, token: bookingToken }) : "";
+    if (bookingUrl) {
+      const url = bookingUrl;
+      return reply(event.replyToken,
+        `🚕 點連結叫車，填好地點就能試算車資並下單：\n${url}\n\n下單完成後訂單會出現在這個聊天室。也可以直接在這裡傳上車與下車地點給我。`);
+    }
     return reply(event.replyToken,
       typeof rideRequestFormText === "function"
         ? rideRequestFormText()
@@ -5880,6 +5900,12 @@ app.post("/api/guest/orders", async (req, res) => {
     });
   }
   const input = normalized.value;
+  // v5.11.17：LINE 叫車連結 token 驗簽，綁定客人與車隊；
+  // 無 token / 過期 / 車隊不符維持原流程不 push。
+  const lineBooking = verifyBookingLinkToken(
+    req.body?.line_booking_token || req.get("x-line-booking-token"));
+  const lineBookingValid = Boolean(lineBooking &&
+    lineBooking.fleet === input.fleet);
   const requestHash = guestRequestHash(input);
   const idempotencyHash = guestTokenHash(idempotencyKey);
 
@@ -5912,7 +5938,8 @@ app.post("/api/guest/orders", async (req, res) => {
         computed.requirement, computed.surcharge);
       const order = await createOrder({
         fleet: input.fleet,
-        customer_line_id: null,
+        customer_line_id: lineBookingValid
+          ? fleetCustomerLineId(input.fleet, lineBooking.lineUserId) : null,
         customer_phone: input.phone,
         pickup: computed.input.pickup,
         destination: computed.input.destination,
@@ -6031,6 +6058,25 @@ app.post("/api/guest/orders", async (req, res) => {
   await ensureDispatchOffer(order).catch(error => {
     console.error("Guest dispatch offer failed:", error?.message || error);
   });
+
+  // v5.11.17：帶 LINE token 下單，訂單摘要 push 回客人聊天室（一則，
+    // 吃 push 額度）。失敗不擋下單回應。
+  if (lineBookingValid) {
+    const summary = [
+      "✅ 叫車成功，訂單已建立",
+      `訂單編號：${orderNo(order)}`,
+      `時間：${order.ride_time || "即時叫車"}`,
+      `上車地點：${order.pickup}`,
+      `下車地點：${order.destination}`,
+      `預估車資：NT$${Number(order.estimated_fare || computed.estimatedFare || 0).toLocaleString("zh-TW")}`,
+      "狀態：派車中，司機接單後會再通知您。"
+    ].join("\n");
+    await pushLineMessage(lineBooking.lineUserId,
+      [{ type: "text", text: summary }],
+      { fleet: input.fleet }).catch(error => {
+        logLinePushError("Guest order LINE summary push failed", error);
+      });
+  }
 
   res.status(201).json({
     ok: true,
@@ -9003,7 +9049,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.16",
+    version: "5.11.17",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
