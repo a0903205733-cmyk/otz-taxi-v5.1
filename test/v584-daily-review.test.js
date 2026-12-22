@@ -10,7 +10,7 @@ const pkg = JSON.parse(
   await import("node:fs").then(fs =>
     fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")));
 
-test("version 5.8.4", () => assert.equal(pkg.version, "5.11.0"));
+test("version 5.8.4", () => assert.equal(pkg.version, "5.11.1"));
 
 // 2026-12-21 每日檢討案例：無標籤多行預約表單，舊版把上下車黏成
 // 單一地點「12/22 小港機場國際線出境 東港碼頭」驗證失敗。

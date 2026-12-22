@@ -33,7 +33,7 @@ const guestOrder = { id: 376, fleet: "otz", pickup: "東港鎮海宮", destinati
     "備註：(測試單，我叫陳小明 手機 +886912345678","車型需求：1人",
     "客人網頁冪等：abc123"].join("\n") };
 
-test("v5.11.0 派單群組只留一般格式，刪除客人資訊、備註姓名電話遮罩（兩種群組）", () => {
+test("v5.11.1 派單群組只留一般格式，刪除客人資訊、備註姓名電話遮罩（兩種群組）", () => {
   const context = makeContext();
   for (const text of [context.formatDispatchOrderText(guestOrder),
       context.formatDispatchGroupOrderText(guestOrder, GROUP, "")]) {
@@ -54,7 +54,7 @@ test("v5.11.0 派單群組只留一般格式，刪除客人資訊、備註姓名
   assert.match(context.formatDispatchGroupOrderText(guestOrder, GROUP, ""), /\+20回/);
 });
 
-test("v5.11.0 不再發第二則擴大派單訊息", async () => {
+test("v5.11.1 不再發第二則擴大派單訊息", async () => {
   const context = makeContext();
   assert.equal(await context.expandDispatchToGroups(guestOrder, {}, "exhausted"), false);
   assert.equal(await context.expandDispatchToGroups(guestOrder, {}, "miss_streak"), false);
@@ -62,18 +62,18 @@ test("v5.11.0 不再發第二則擴大派單訊息", async () => {
   assert.ok(!serverSource.includes("擴大派單（連續 5 位司機未接）"));
 });
 
-test("v5.11.0 接單群組百回格式同樣遮罩客人資訊", () => {
+test("v5.11.1 接單群組百回格式同樣遮罩客人資訊", () => {
   const text = formatIntakeDispatch({ id: 9, pickup: "東港鎮海宮", destination: "潮州火車站",
     ride_details: "百回+30\n聯絡姓名：陳小明\n備註：電話0912345678" });
   assert.ok(!text.includes("陳小明") && !text.includes("0912345678"), text);
   assert.match(text, /百回\+30/);
 });
 
-test("v5.11.0 版號", () => {
-  assert.match(serverSource, /version: "5\.11\.0"/);
+test("v5.11.1 版號", () => {
+  assert.match(serverSource, /version: "5\.11\.1"/);
 });
 
-test("v5.11.0 客人頁刪除聯絡姓名欄位，後端不要求不顯示", () => {
+test("v5.11.1 客人頁刪除聯絡姓名欄位，後端不要求不顯示", () => {
   const guestHtml = readFileSync(new URL("../public/guest/index.html", import.meta.url), "utf8");
   assert.ok(!guestHtml.includes("聯絡姓名") && !guestHtml.includes('id="name"'));
   const { value, error } = normalizeGuestRideInput({ pickup: "東港鎮海宮",

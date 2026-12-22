@@ -253,14 +253,14 @@ test("S035 派單：5連沒接示警後繼續派第6位、示警只發一次", (
   assert.equal(v570.shouldAlertDispatchMissStreak(sixth), false);
   assert.match(server, /maybeAlertDispatchMissStreak/);
 });
-test("S036 派單：5連沒接示警進即時處置＋監控事件只示警後台不發群組（v5.11.0）", () => {
+test("S036 派單：5連沒接示警進即時處置＋監控事件只示警後台不發群組（v5.11.1）", () => {
   assert.match(server, /dispatch_miss_streak/);
   assert.match(server, /recordMonitorAction\(\{ type: "dispatch_miss_streak"/);
   assert.match(server, /emitAdminEvent\("monitor_alert"/);
   assert.match(server, /expandDispatchToGroups/);
   assert.doesNotMatch(server, /擴大派單（連續 5 位司機未接）/);
 });
-test("S037 派單：全部派完exhausted回尋車中、不另發群組訊息（v5.11.0）", () => {
+test("S037 派單：全部派完exhausted回尋車中、不另發群組訊息（v5.11.1）", () => {
   const done = makeDispatchOffer(markOfferTried(makeDispatchOffer(null, 7, T0), 7, "rejected"), null, T0 + 3000);
   assert.equal(done.status, "exhausted");
   assert.match(server, /onDispatchExhausted/);

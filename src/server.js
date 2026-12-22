@@ -1652,15 +1652,17 @@ async function isBotPausedLineCustomer(event) {
     return false;
   }
 }
-// 真人手動聊天進行中：customers.is_manual_chat 且更新時間在 2 小時內
-// （LINE 手動聊天一次 60 分鐘，留緩衝；無時間戳視為進行中），
-// 或 manual_chat_updated_at 在 60 分鐘內。過期旗標不永久靜音。
+// 真人手動聊天進行中：customers.is_manual_chat=true 且更新時間在 2 小時內
+// （LINE 手動聊天一次 60 分鐘，留緩衝；無時間戳視為進行中）。
+// v5.11.1 緊急修復：is_manual_chat=false 一律非手動聊天，不可再以
+// manual_chat_updated_at 近期更新判定——v5.8.2 起每則 mode:"active"
+// 正常訊息都會 syncManualChatFlag(false) 寫入新時間戳，舊判定把
+// 所有正常客人誤判手動聊天中並每則刷新，三車隊私訊永久靜音。
 function isManualChatActive(customer, nowMs = Date.now()) {
-  if (!customer) return false;
+  if (!customer || !customer.is_manual_chat) return false;
   const updatedMs = Date.parse(customer.manual_chat_updated_at || "");
   const recent = Number.isFinite(updatedMs) && nowMs - updatedMs <= MANUAL_CHAT_ACTIVE_MS;
-  if (customer.is_manual_chat) return !Number.isFinite(updatedMs) || recent;
-  return Number.isFinite(updatedMs) && nowMs - updatedMs <= 60 * 60 * 1000;
+  return !Number.isFinite(updatedMs) || recent;
 }
 async function isManualChatLineCustomer(event) {
   if (event?.source?.type !== "user" || !event.source.userId) return false;
@@ -1794,7 +1796,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.0 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.1 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1855,7 +1857,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.0",
+    version: "5.11.1",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1880,7 +1882,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.0",
+      backendVersion: "5.11.1",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2196,7 +2198,7 @@ async function handleLineEventInner(event) {
   }
   if (event.source?.type === "user" && event.mode === "active" &&
       typeof syncManualChatFlag === "function") {
-    syncManualChatFlag(event, false).catch(() => {});
+    await syncManualChatFlag(event, false).catch(() => {});
   }
 
   // 永久真人專屬名單：只紀錄、不回復、不轉發，由真人處理。
@@ -5380,7 +5382,7 @@ app.get("/api/guest/auth/me", async (req, res) => {
 });
 
 
-// LINE Login（v5.11.0）：env 未設定時停用（按鈕隱藏、維持手機+密碼）。
+// LINE Login（v5.11.1）：env 未設定時停用（按鈕隱藏、維持手機+密碼）。
 // state 只存 SHA-256、10 分鐘、一次性消費防 CSRF；id_token 經 LINE
 // verify endpoint 後端驗證（iss/aud/exp/nonce/sub 再本地檢查）。
 function lineLoginRedirectUri(req, lineConfig) {
@@ -8761,7 +8763,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.0",
+    version: "5.11.1",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

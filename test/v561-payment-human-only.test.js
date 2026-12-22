@@ -111,8 +111,9 @@ test("manual chat active window: recent flag holds, stale flag releases", () => 
   assert.equal(context.isManualChatActive(
     { is_manual_chat: true, manual_chat_updated_at: "2026-12-20T08:00:00Z" }, now), false);
   assert.equal(context.isManualChatActive({ is_manual_chat: true }, now), true);
+  // v5.11.1：false 一律非手動聊天（active 同步寫新時間戳不可誤判靜音）
   assert.equal(context.isManualChatActive(
-    { is_manual_chat: false, manual_chat_updated_at: "2026-12-20T12:50:00Z" }, now), true);
+    { is_manual_chat: false, manual_chat_updated_at: "2026-12-20T12:50:00Z" }, now), false);
   assert.equal(context.isManualChatActive(null, now), false);
   // 手動聊天進行中走主題式靜音（明確叫車才處理）
   assert.match(serverSource, /isManualChatLineCustomer\(event\)/u);
