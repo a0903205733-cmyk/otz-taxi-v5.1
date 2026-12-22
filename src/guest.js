@@ -12,11 +12,13 @@ export const GUEST_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const FLEETS = new Set(["otz", "ntr", "syd"]);
 const VEHICLE_TYPES = new Set(["standard", "suv", "seven_seater"]);
-// v5.11.20 點選式叫車頁：服務類型與備註勾選白名單（自有實作）。
+// v5.11.21 點選式叫車頁：服務類型與備註勾選白名單（自有實作）。
 export const GUEST_SERVICE_TYPES = {
   ride: "叫車", reservation: "預約叫車", airport: "機場接送",
-  charter: "包車", carpool: "拼車共乘"
+  charter: "包車", errand: "跑腿"
 };
+// 跑腿服務費（使用者 2026-12-23 確認）：車資外加 100 元。
+export const GUEST_ERRAND_FEE = 100;
 export const GUEST_RIDE_OPTIONS = {
   no_smoke: "無煙車", quiet: "不聊天", no_music: "不要放音樂",
   female_driver: "女司機", baby_car: "寶寶專車",
@@ -214,6 +216,7 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
       fleet,
       service_type: serviceType,
       service_label: GUEST_SERVICE_TYPES[serviceType],
+      service_fee: serviceType === "errand" ? GUEST_ERRAND_FEE : 0,
       pickup,
       destination,
       pickup_location: pickupLocation,
@@ -368,6 +371,7 @@ export function buildGuestRideDetails(input, idempotencyHash) {
   const lines = [
     `來源：${GUEST_SOURCE_LABEL}`,
     input.service_label ? `服務類型：${input.service_label}` : null,
+    input.service_type === "errand" ? "跑腿費用：+100 元" : null,
     input.adults != null
       ? `乘車人數：大人 ${input.adults}、小孩 ${input.children || 0}` : null,
     input.option_labels?.length

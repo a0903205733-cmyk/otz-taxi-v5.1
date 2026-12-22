@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeAddressInput } from "../src/parser.js";
 import { extractLocationCandidate } from "../src/locations.js";
-test("v5.11.20 floor/building suffix stripped", () => {
+test("v5.11.21 floor/building suffix stripped", () => {
   assert.equal(normalizeAddressInput("屏東縣東港鎮光復路三段10號2樓"), "屏東縣東港鎮光復路三段10號2樓");
   assert.equal(normalizeAddressInput("屏東縣東港鎮光復路三段10號(某大樓)"), "屏東縣東港鎮光復路三段10號");
   assert.equal(normalizeAddressInput("崁頂鄉振興路5號之1"), "崁頂鄉振興路5-1號");

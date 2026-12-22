@@ -71,7 +71,7 @@ export function bookingPageUrl({ fleet, token, env = process.env } = {}) {
   return `${base}/guest/${query ? `?${query}` : ""}`;
 }
 
-// v5.11.20：叫車頁 Flex 按鈕，網址藏在按鈕 action，不露長網址。
+// v5.11.21：叫車頁 Flex 按鈕，網址藏在按鈕 action，不露長網址。
 export function bookingButtonFlex({ fleet, url } = {}) {
   return {
     type: "flex",

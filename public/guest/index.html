@@ -52,7 +52,7 @@
     <div class="sub">點選服務與地點，點「我想叫車」看預估金額，確認後下單。實際應收以司機跳錶與後端結算為準。</div>
   </header>
 
-  <section class="card" id="accountCard">
+  <section class="card" id="accountCard" hidden>
     <div id="accountLoggedOut">
       <div class="phase" style="font-size:20px">會員登入／註冊</div>
       <div class="meta small">登入後自動帶電話、可看歷史訂單與常用地址；不登入也可直接叫車。</div>
@@ -93,7 +93,7 @@
       <button type="button" class="chip" data-service="reservation">預約叫車</button>
       <button type="button" class="chip" data-service="airport">機場接送</button>
       <button type="button" class="chip" data-service="charter">包車</button>
-      <button type="button" class="chip" data-service="carpool">拼車共乘</button>
+      <button type="button" class="chip" data-service="errand">跑腿</button>
     </div>
     <div class="notice small" id="charterNotice" hidden style="margin-top:12px">
       包車／來回行程由真人客服確認時間與報價，不在此直接下單。
@@ -287,7 +287,7 @@ document.querySelectorAll("#serviceChips .chip").forEach(chip => {
     $("charterNotice").hidden = serviceType !== "charter";
     $("quoteButton").disabled = serviceType === "charter";
     if (serviceType === "reservation") setMode("reservation");
-    if (serviceType === "ride" || serviceType === "airport" || serviceType === "carpool") setMode("now");
+    if (serviceType === "ride" || serviceType === "airport" || serviceType === "errand") setMode("now");
     invalidateQuote();
   };
 });
@@ -435,7 +435,7 @@ function renderAccount() {
       const btn = document.createElement("button");
       btn.type = "button"; btn.textContent = label;
       btn.onclick = () => { $(target).value = fav.address; invalidateQuote();
-        $("orderCard").scrollIntoView({ behavior: "smooth" }); };
+        setNav("navHome"); showView("home"); };
       row.append(btn);
     }
     const del = document.createElement("button");
@@ -518,7 +518,7 @@ $("historyButton").onclick = async () => {
         $("pickup").value = order.pickup;
         $("destination").value = order.destination;
         invalidateQuote();
-        $("orderCard").scrollIntoView({ behavior: "smooth" });
+        setNav("navHome"); showView("home");
       };
       row.append(text, rebook);
       box.append(row);
@@ -709,14 +709,20 @@ function setNav(id) {
     $(navId).classList.toggle("on", navId === id);
   }
 }
-$("navHome").onclick = () => { setNav("navHome");
-  $("orderCard").scrollIntoView({ behavior: "smooth" }); };
+// 會員區塊只在會員中心分頁顯示，首頁只留叫車表單（v5.11.21）。
+function showView(view) {
+  $("accountCard").hidden = view !== "member";
+  if (view === "member") $("orderCard").hidden = true;
+  else if ($("statusCard").hidden) $("orderCard").hidden = false;
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+$("navHome").onclick = () => { setNav("navHome"); showView("home"); };
 $("navTrips").onclick = () => { setNav("navTrips");
-  const target = !$("statusCard").hidden ? $("statusCard") : $("accountCard");
-  target.scrollIntoView({ behavior: "smooth" });
-  if (account && $("statusCard").hidden) $("historyButton").click(); };
-$("navMember").onclick = () => { setNav("navMember");
-  $("accountCard").scrollIntoView({ behavior: "smooth" }); };
+  if (!$("statusCard").hidden) { showView("trips");
+    $("statusCard").scrollIntoView({ behavior: "smooth" }); }
+  else { setNav("navMember"); showView("member");
+    if (account) $("historyButton").click(); } };
+$("navMember").onclick = () => { setNav("navMember"); showView("member"); };
 
 (async () => {
   // 查單連結可用 #token=... 帶入，讀完立刻清掉網址避免外流。
