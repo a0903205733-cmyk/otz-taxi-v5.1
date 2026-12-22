@@ -12,6 +12,27 @@ export const GUEST_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const FLEETS = new Set(["otz", "ntr", "syd"]);
 const VEHICLE_TYPES = new Set(["standard", "suv", "seven_seater"]);
+// v5.11.19 點選式叫車頁：服務類型與備註勾選白名單（自有實作）。
+export const GUEST_SERVICE_TYPES = {
+  ride: "叫車", reservation: "預約叫車", airport: "機場接送",
+  charter: "包車", carpool: "拼車共乘"
+};
+export const GUEST_RIDE_OPTIONS = {
+  no_smoke: "無煙車", quiet: "不聊天", no_music: "不要放音樂",
+  female_driver: "女司機", baby_car: "寶寶專車",
+  child_seat: "兒童安全座椅", senior: "長輩搭乘", pregnant: "孕婦",
+  wheelchair: "輪椅", mobility_help: "行動不便需協助",
+  pet: "帶寵物", large_luggage: "大件行李"
+};
+function composeGuestLocation(body, side) {
+  const detail = cleanText(body[side], 160);
+  const county = cleanText(body[`${side}_county`], 20);
+  const district = cleanText(body[`${side}_district`], 20);
+  const parts = [county, district, detail].filter(Boolean);
+  // 客人已在 detail 寫完整地址時不重複疊加縣市/行政區。
+  if (detail && county && detail.includes(county)) return detail;
+  return parts.join("");
+}
 
 function cleanText(value, maxLength) {
   return String(value ?? "")
@@ -105,13 +126,30 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
   const fleet = String(body.fleet || "otz").trim().toLowerCase();
   if (!FLEETS.has(fleet)) return { error: "叫車連結不正確，請聯絡客服取得正確連結" };
 
-  const pickup = cleanText(body.pickup, 160);
-  const destination = cleanText(body.destination, 160);
+  const pickup = composeGuestLocation(body, "pickup");
+  const destination = composeGuestLocation(body, "destination");
   if (pickup.length < 2) return { error: "請輸入上車地點" };
   if (destination.length < 2) return { error: "請輸入下車地點" };
   if (pickup === destination) return { error: "上車與下車地點不可相同" };
 
-  const passengers = Number(body.passengers ?? 1);
+  const serviceType = String(body.service_type || "ride").trim();
+  if (!Object.hasOwn(GUEST_SERVICE_TYPES, serviceType)) {
+    return { error: "服務類型不正確" };
+  }
+  if (serviceType === "charter") {
+    return {
+      error: "包車／來回行程請聯絡客服由真人確認時間與報價，不在此直接下單",
+      code: "GUEST_HUMAN_REQUIRED"
+    };
+  }
+  const adults = body.adults == null ? null : Number(body.adults);
+  const children = body.children == null ? 0 : Number(body.children);
+  if ((adults != null && (!Number.isInteger(adults) || adults < 1 || adults > 20)) ||
+      !Number.isInteger(children) || children < 0 || children > 20) {
+    return { error: "乘車人數不正確" };
+  }
+  const passengers = adults == null
+    ? Number(body.passengers ?? 1) : adults + children;
   if (!Number.isInteger(passengers) || passengers < 1 || passengers > 20) {
     return { error: "人數不正確" };
   }
@@ -136,10 +174,27 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
     return { error: "請輸入正確聯絡電話（司機聯絡用）" };
   }
 
-  const needs = cleanText(body.needs, 300);
+  const optionKeys = Array.isArray(body.options)
+    ? [...new Set(body.options.map(v => String(v || "").trim())
+        .filter(v => Object.hasOwn(GUEST_RIDE_OPTIONS, v)))]
+    : [];
+  const optionLabels = optionKeys.map(v => GUEST_RIDE_OPTIONS[v]);
+  const needsText = cleanText(body.needs, 300);
+  const needs = [...optionLabels, needsText].filter(Boolean).join("、").slice(0, 300);
   const note = cleanText(body.note, 300);
+  let pickupLocation = null;
+  if (body.pickup_location && typeof body.pickup_location === "object") {
+    const lat = Number(body.pickup_location.latitude);
+    const lng = Number(body.pickup_location.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) ||
+        lat < 21.75 || lat > 25.35 || lng < 120 || lng > 122) {
+      return { error: "目前位置不在服務範圍，請改填上車地址" };
+    }
+    pickupLocation = { latitude: lat, longitude: lng };
+  }
 
-  const mode = String(body.mode || "now").trim();
+  const mode = serviceType === "reservation"
+    ? "reservation" : String(body.mode || "now").trim();
   if (!["now", "reservation"].includes(mode)) return { error: "時間類型不正確" };
   let scheduledAt = null;
   if (mode === "reservation") {
@@ -157,9 +212,16 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
   return {
     value: {
       fleet,
+      service_type: serviceType,
+      service_label: GUEST_SERVICE_TYPES[serviceType],
       pickup,
       destination,
+      pickup_location: pickupLocation,
+      adults: adults ?? passengers,
+      children,
       passengers,
+      options: optionKeys,
+      option_labels: optionLabels,
       vehicle_type: vehicleType,
       luggage,
       phone,
@@ -305,6 +367,12 @@ export function guestCancellationFee(order, fareSettings = {}, now = Date.now())
 export function buildGuestRideDetails(input, idempotencyHash) {
   const lines = [
     `來源：${GUEST_SOURCE_LABEL}`,
+    input.service_label ? `服務類型：${input.service_label}` : null,
+    input.adults != null
+      ? `乘車人數：大人 ${input.adults}、小孩 ${input.children || 0}` : null,
+    input.option_labels?.length
+      ? `勾選需求：${input.option_labels.join("、")}` : null,
+    input.pickup_location ? "上車方式：使用目前位置" : null,
     input.luggage > 0 ? `行李：${input.luggage} 件` : null,
     input.needs ? `特殊需求：${input.needs}` : null,
     input.note ? `備註：${input.note}` : null,

@@ -35,7 +35,7 @@ function stub(t, results) {
 
 test("v5.11.10 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.18");
+  assert.equal(pkg.version, "5.11.19");
 });
 
 test("exact candidate wins even when second", async t => {

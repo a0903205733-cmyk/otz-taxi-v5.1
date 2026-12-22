@@ -4,5 +4,5 @@ for(const g of ["group-overview","group-orders","group-customers","group-drivers
 for(const id of ["loginPanel","summaryPanel","eventsPanel","ordersPanel","customersPanel","driversPanel","walletPanel","monthlyFeePanel","fleetStatsPanel","vehiclesPanel","addDriverPanel","monitorPanel","settingsPanel","auditPanel","chatPanel","trackPanel","completedPanel"])assert(html.includes(`id="${id}"`),id);
 assert(html.includes("filterPanels")&&html.includes("panelSearch"));
 assert(html.indexOf("summaryPanel")<html.indexOf("ordersPanel"));
-assert(html.includes("V5.11.18"));
+assert(html.includes("V5.11.19"));
 console.log("v593 admin groups ok");
