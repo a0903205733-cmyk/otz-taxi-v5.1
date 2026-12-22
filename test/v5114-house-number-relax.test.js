@@ -6,7 +6,7 @@ import { LOCATION_FAILURE_TTL_MS } from "../src/api-cache.js";
 
 process.env.OTZ_API_CACHE = "off";
 
-// v5.11.4：完整地址門牌格式差異放寬（虛構同型地址）。
+// v5.11.5：完整地址門牌格式差異放寬（虛構同型地址）。
 // Google 常只回主號（客人「2之11號」回「2號」），路名＋鄉鎮佐證、
 // 主號相同即接受；主號不同或之號衝突仍拒絕。失敗快取縮短為 5 分鐘。
 const DEST = "屏東縣新園鄉測試村新生路2之11號";
@@ -37,9 +37,9 @@ function stubGeocode(t, results) {
       ? { status: "OK", results } : { status: "ZERO_RESULTS", results: [] }));
 }
 
-test("v5.11.4 version and failure cache ttl", () => {
+test("v5.11.5 version and failure cache ttl", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.4");
+  assert.equal(pkg.version, "5.11.5");
   assert.equal(LOCATION_FAILURE_TTL_MS, 5 * 60 * 1000);
 });
 

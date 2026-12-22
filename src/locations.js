@@ -426,11 +426,17 @@ function completeAddressParts(query) {
 
 function corroboratedCompleteAddress(parts, result) {
   if (!hasText(result.place_id) || !hasText(result.formatted_address)) return false;
-  if (!["ROOFTOP", "RANGE_INTERPOLATED", "GEOMETRIC_CENTER"]
+  // v5.11.5：鄉下門牌 Google 常只給 APPROXIMATE，座標精度差不代表
+  // 地址不存在；路名/鄉鎮/門牌主號仍須下方完整佐證才接受。
+  if (!["ROOFTOP", "RANGE_INTERPOLATED", "GEOMETRIC_CENTER", "APPROXIMATE"]
     .includes(result.geometry?.location_type)) return false;
   const types = result.types || [];
-  if (!types.some(type => ["street_address", "premise", "subpremise",
-    "route", "establishment", "point_of_interest"].includes(type))) return false;
+  // v5.11.5：types 形式不一（可能只有 premise/route 甚至空），只擋
+  // 純行政區結果；地址真偽由路名/鄉鎮/門牌佐證決定。
+  if (types.length && types.every(type => ["locality", "political",
+    "administrative_area_level_1", "administrative_area_level_2",
+    "administrative_area_level_3", "sublocality", "neighborhood",
+    "country", "postal_code"].includes(type))) return false;
   const components = result.address_components || [];
   const critical = components.filter(component =>
     component.types?.some(type => ["route", "street_number", "subpremise"].includes(type)));
@@ -449,7 +455,7 @@ function corroboratedCompleteAddress(parts, result) {
   const districtNames = components.filter(isDistrict).flatMap(componentNames);
   if (!areaAgrees(parts.city, cityNames) ||
       !areaAgrees(parts.district, districtNames)) return false;
-  // v5.11.4 門牌格式差異放寬：鄉下門牌 Google 常只回主號（客人
+  // v5.11.5 門牌格式差異放寬：鄉下門牌 Google 常只回主號（客人
   // 「2之11號」回「2號」/street_number=2），或拆成 street_number＋
   // subpremise。路名＋鄉鎮已佐證時，主號相同、之號不衝突即接受；
   // 主號不同、或雙方都有之號但不同，仍是不同地址，拒絕。
@@ -465,23 +471,32 @@ function corroboratedCompleteAddress(parts, result) {
   // 時只靠 components 佐證誤接受。村里可省略，樓層不可推測。
   const formattedHouses = [...formatted.matchAll(/(\d+(?:-\d+)?)號/gu)]
     .map(match => match[1]);
-  if ((parts.city && !formatted.includes(parts.city)) ||
-      !formatted.includes(parts.district) ||
-      !formattedHouses.some(houseCompatible) ||
-      /(?:樓|室)/u.test(formatted)) return false;
+  // v5.11.5：formatted 可能省略縣市/鄉鎮（components 已佐證即可），
+  // 也可能帶樓層；但 formatted 若明寫別的縣市/鄉鎮仍拒絕。
+  const formattedCity = formatted.replace(/^\d{3,6}/u, "")
+    .replace(/^台灣/u, "").match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0];
+  const formattedDistrict = formatted
+    .replace(/^\d{3,6}/u, "").replace(/^台灣/u, "")
+    .replace(/^[\p{Script=Han}]{2,3}[縣市]/u, "")
+    .match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0];
+  if ((parts.city && formattedCity && formattedCity !== parts.city) ||
+      (formattedDistrict && formattedDistrict !== parts.district) ||
+      !formattedHouses.some(houseCompatible)) return false;
   const subpremiseNames = components
     .filter(component => component.types?.includes("subpremise"))
     .flatMap(componentNames)
-    .map(name => name.replace(/(?:樓|室|號)$/u, ""));
+    .map(name => name.replace(/^之/u, "").replace(/(?:樓|室|號)$/u, ""));
   const houseSub = parts.house.split("-")[1] || "";
   if (subpremiseNames.some(name => name !== houseSub)) return false;
-  const route = components.find(component => component.types?.includes("route"));
-  if (!route || !componentNames(route).some(name =>
-    parts.source.includes(name) && formatted.includes(name))) return false;
   const roadBase = parts.road.match(/^[\p{Script=Han}]+(?:路|街|大道)/u)?.[0] || parts.road;
   if (!formatted.includes(roadBase)) return false;
+  const route = components.find(component => component.types?.includes("route"));
+  if (route && !componentNames(route).some(name =>
+    parts.source.includes(name) && formatted.includes(name))) return false;
   const street = components.find(component => component.types?.includes("street_number"));
-  if (!street) return false;
+  // v5.11.5：Google 可能不給 street_number component，但 formatted
+  // 已含相容門牌（上方已驗）時仍接受。
+  if (!street) return true;
   const streetNumbers = componentNames(street)
     .map(name => name.replace(/^no\.?/iu, "").replace(/號$/u, "").replace(/之/gu, "-"));
   return streetNumbers.some(houseCompatible);
@@ -568,6 +583,27 @@ function relaxedAddressCandidate(query, results) {
   };
 }
 
+// v5.11.5：地址失敗 diagnostics 附 Google 原始回傳摘要（僅地址本身，
+// 無客人資料/金鑰），讓檢討看得到 formatted_address 與 components，
+// 不再只能猜哪個欄位不符。
+function providerAddressSummary(results) {
+  const first = results?.[0] || {};
+  const keep = ["country", "postal_code", "administrative_area_level_1",
+    "administrative_area_level_2", "administrative_area_level_3",
+    "locality", "sublocality", "route", "street_number", "subpremise"];
+  return {
+    provider_result_count: Array.isArray(results) ? results.length : 0,
+    provider_formatted_address: first.formatted_address || null,
+    provider_types: first.types || [],
+    provider_partial_match: Boolean(first.partial_match),
+    provider_location_type: first.geometry?.location_type || null,
+    provider_components: (first.address_components || [])
+      .filter(c => c.types?.some(t => keep.includes(t)))
+      .map(c => `${(c.types || []).find(t => keep.includes(t))}:${c.long_name ?? c.longText ?? ""}`)
+      .slice(0, 12)
+  };
+}
+
 async function geocodeAddress(candidate, apiKey, relaxed = false) {
   const params = new URLSearchParams({
     address: candidate.query, components: "country:TW", language: "zh-TW", key: apiKey
@@ -577,7 +613,7 @@ async function geocodeAddress(candidate, apiKey, relaxed = false) {
   });
   if (!response.ok) throw unverified(`geocoding HTTP ${response.status}`);
   const payload = await response.json();
-  if (payload.status === "ZERO_RESULTS") throw unverified("address not found", true);
+  if (payload.status === "ZERO_RESULTS") throw unverified("address not found", true, providerAddressSummary(payload.results));
   if (payload.status !== "OK" || !Array.isArray(payload.results)) throw unverified("provider geocoding rejected");
   const first = repairPostalNumberSuffix(candidate.query, payload.results[0] || {});
   if ((normalize(candidate.query).match(/\d+(?:-\d+)?號/gu) || []).length !== 1 ||
@@ -595,7 +631,7 @@ async function geocodeAddress(candidate, apiKey, relaxed = false) {
         payload.results.map(result => repairPostalNumberSuffix(candidate.query, result)));
       if (fallback) return fallback;
     }
-    throw unverified("first address does not match road and house number", true);
+    throw unverified("first address does not match road and house number", true, providerAddressSummary(payload.results));
   }
   const candidates = payload.results.map(result => repairPostalNumberSuffix(candidate.query, result))
     .filter(result => matchesAddress(candidate.query, result)).map(result => ({
@@ -611,7 +647,7 @@ async function geocodeAddress(candidate, apiKey, relaxed = false) {
         payload.results.map(result => repairPostalNumberSuffix(candidate.query, result)));
       if (fallback) return fallback;
     }
-    throw unverified("address missing, inferred, partial or ambiguous", true);
+    throw unverified("address missing, inferred, partial or ambiguous", true, providerAddressSummary(payload.results));
   }
   const { components, ...verified } = unique[0];
   return verified;
