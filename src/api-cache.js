@@ -5,7 +5,7 @@
 export const LOCATION_CACHE_MAX = 2000;
 export const ROUTE_CACHE_MAX = 2000;
 export const LOCATION_SUCCESS_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 地標座標不變
-export const LOCATION_FAILURE_TTL_MS = 60 * 60 * 1000; // 客人修正後能重試
+export const LOCATION_FAILURE_TTL_MS = 5 * 60 * 1000; // v5.11.4：失敗只擋 5 分鐘，客人修正/重傳能很快重試
 export const ROUTE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 // 營運開關：Railway 設 OTZ_API_CACHE=off 可即時停用快取（例如懷疑快取到

@@ -5,7 +5,7 @@ import {
 } from "./api-cache.js";
 
 // 地點驗證快取（省 Places Text Search / Geocoding 額度）：成功 30 天、
-// 失敗 1 小時。只在記憶體，key 含客人查詢字串，不寫 log/DB。
+// 失敗 5 分鐘。只在記憶體，key 含客人查詢字串，不寫 log/DB。
 const locationCache = new LruTtlCache({ max: LOCATION_CACHE_MAX });
 export const __locationCacheForTests = locationCache;
 
@@ -449,17 +449,30 @@ function corroboratedCompleteAddress(parts, result) {
   const districtNames = components.filter(isDistrict).flatMap(componentNames);
   if (!areaAgrees(parts.city, cityNames) ||
       !areaAgrees(parts.district, districtNames)) return false;
-  // formatted 地址本身也必須含 supplied 縣市/鄉鎮與門牌，避免
+  // v5.11.4 門牌格式差異放寬：鄉下門牌 Google 常只回主號（客人
+  // 「2之11號」回「2號」/street_number=2），或拆成 street_number＋
+  // subpremise。路名＋鄉鎮已佐證時，主號相同、之號不衝突即接受；
+  // 主號不同、或雙方都有之號但不同，仍是不同地址，拒絕。
+  const houseCompatible = candidate => {
+    const match = String(candidate).match(/^(\d+)(?:-(\d+))?$/u);
+    if (!match) return false;
+    const [base, sub] = parts.house.split("-");
+    if (match[1] !== base) return false;
+    return !sub || !match[2] || match[2] === sub;
+  };
+  // formatted 地址本身也必須含 supplied 縣市/鄉鎮與相容門牌，避免
   // components 與 formatted 互相矛盾（如 formatted 已是別鄉鎮/別門牌）
   // 時只靠 components 佐證誤接受。村里可省略，樓層不可推測。
+  const formattedHouses = [...formatted.matchAll(/(\d+(?:-\d+)?)號/gu)]
+    .map(match => match[1]);
   if ((parts.city && !formatted.includes(parts.city)) ||
       !formatted.includes(parts.district) ||
-      !formatted.includes(`${parts.house}號`) ||
+      !formattedHouses.some(houseCompatible) ||
       /(?:樓|室)/u.test(formatted)) return false;
   const subpremiseNames = components
     .filter(component => component.types?.includes("subpremise"))
     .flatMap(componentNames)
-    .map(name => name.replace(/(?:樓|室)$/u, ""));
+    .map(name => name.replace(/(?:樓|室|號)$/u, ""));
   const houseSub = parts.house.split("-")[1] || "";
   if (subpremiseNames.some(name => name !== houseSub)) return false;
   const route = components.find(component => component.types?.includes("route"));
@@ -471,14 +484,7 @@ function corroboratedCompleteAddress(parts, result) {
   if (!street) return false;
   const streetNumbers = componentNames(street)
     .map(name => name.replace(/^no\.?/iu, "").replace(/號$/u, "").replace(/之/gu, "-"));
-  if (streetNumbers.includes(parts.house)) return true;
-  // 「8之3號」被拆成 street_number=8＋subpremise=3 時，兩者合起來
-  // 必須恰等於客人門牌；單獨 base 號不算佐證。
-  const [base, sub] = parts.house.split("-");
-  if (!sub || !streetNumbers.includes(base)) return false;
-  return components.filter(component => component.types?.includes("subpremise"))
-    .flatMap(componentNames)
-    .some(name => name.replace(/(?:樓|室)$/u, "") === sub);
+  return streetNumbers.some(houseCompatible);
 }
 
 function completeAddressFallback(query, results) {
