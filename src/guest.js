@@ -130,7 +130,7 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
     return { error: "行李件數不正確" };
   }
 
-  // v5.9.2：客人頁不收姓名，後端不要求、不儲存、不顯示。
+  // v5.9.3：客人頁不收姓名，後端不要求、不儲存、不顯示。
   const phone = String(body.phone || "").replace(/[\s()-]/gu, "").trim();
   if (!/^09\d{8}$/u.test(phone) && !/^0\d{8,9}$/u.test(phone)) {
     return { error: "請輸入正確聯絡電話（司機聯絡用）" };

@@ -14,9 +14,9 @@ test("v5.6.6 後台版面順序：摘要→訂單→客人/真人→司機→低
     'id="adminToken"',        // 登入
     'class="summary"',        // 重要數字摘要
     'id="ordersPanel"',       // 訂單最上
+    'id="completedPanel"',    // 已完成訂單（收合）
     'id="customersPanel"',    // 客人訊息／真人待處理
     'id="driversPanel"',      // 司機狀態
-    'id="completedPanel"',    // 已完成訂單（收合）
     'id="vehiclesPanel"',     // 車輛管理（收合）
     'id="addDriverPanel"',    // 新增司機（收合）
     'id="settingsPanel"',     // 系統設定（收合）

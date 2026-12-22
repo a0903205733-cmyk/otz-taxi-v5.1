@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.9.2</title>
+<title>OTZ 車隊管理後台 V5.9.3</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -52,16 +52,26 @@ details.panel:not([open])>summary{padding-bottom:16px}
 textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11px 14px;background:var(--panel2);color:var(--text);flex:1}
 @media(max-width:900px){.driver-list,.vehicle-list,.customer-list{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:560px){.summary{grid-template-columns:repeat(2,1fr)}.driver-list,.vehicle-list,.customer-list{grid-template-columns:1fr}.toolbar input,.toolbar button{flex:1}.form input,.form select,.form button{width:100%}.actions button{flex:1}}
+
+.group-title{margin:22px 2px 10px;font-size:15px;letter-spacing:.12em;color:var(--gold);font-weight:800;scroll-margin-top:120px}
+.quicknav{position:sticky;top:52px;z-index:9;background:rgba(20,21,25,.96);border:1px solid var(--line);border-radius:14px;padding:10px;margin-bottom:14px}
+.quicknav .chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}
+.quicknav .chips::-webkit-scrollbar{display:none}
+.quicknav a{flex:0 0 auto;color:var(--text);text-decoration:none;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:8px 14px;font-weight:700}
+.quicknav a:active,.quicknav a:hover{border-color:var(--gold);color:var(--gold)}
+.quicknav input{width:100%;margin-top:8px}
+@media(max-width:560px){header{font-size:17px;padding:10px 12px}.quicknav{top:46px}.panel{scroll-margin-top:150px}.group-title{scroll-margin-top:150px}details.panel>summary{padding:14px;font-size:17px}.grid{grid-template-columns:repeat(2,1fr)}.stat b{font-size:26px}}
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.9.2</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.9.3</span><span id="msg"></span></header>
 <main>
+<nav class="quicknav" aria-label="快速跳轉"><div class="chips"><a href="#group-overview">📊 總覽</a><a href="#group-orders">🚕 訂單派單</a><a href="#group-customers">💬 客人客服</a><a href="#group-drivers">🧑‍✈️ 司機／錢包／月費</a><a href="#group-system">⚙️ 系統設定／監控</a></div><input id="panelSearch" type="search" placeholder="搜尋功能：訂單、儲值、月費、客人、設定…" oninput="filterPanels(this.value)"></nav>
+<h2 class="group-title" id="group-overview">📊 總覽</h2>
 <details class="panel" id="loginPanel"><summary>管理登入</summary><div class="details-body"><div class="toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
   <button onclick="login()">登入／更新</button>
 </div></div></details>
-
 <details class="panel summary-wrap" id="summaryPanel" open><summary>重要數字</summary><div class="details-body"><nav class="summary" aria-label="重要數字摘要">
   <a class="stat" id="statPendingCard" href="#ordersPanel"><b id="statPending">–</b><span>待處理／尋車中</span></a>
   <a class="stat" href="#ordersPanel"><b id="statActive">–</b><span>進行中訂單</span></a>
@@ -77,7 +87,38 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
     <option value="ntr">NTR車隊</option>
   </select>
 </div></div></details>
+<details class="panel" id="eventsPanel" open><summary>即時處置（司機聊天／催客／低餘額／抵達完成） <span class="badge alert" id="eventCount">0</span></summary><div class="details-body">
+  <div id="adminEvents" class="event-list"><div class="meta">尚無事件</div></div>
+</div></details>
+<h2 class="group-title" id="group-orders">🚕 訂單派單</h2>
+<details class="panel" id="ordersPanel" open><summary>訂單（待處理／尋車中優先） <span class="badge alert" id="activeOrderCount">0</span></summary><div class="details-body">
+  <div class="actions" style="margin-bottom:12px"><button class="red" onclick="deletePendingOrders()">刪除全部未處理訂單</button></div>
+  <div id="activeOrders" class="orders"></div>
+</div></details>
+<details class="panel" id="chatPanel" hidden open><summary id="chatTitle">訂單聊天</summary><div class="details-body">
+  <div id="chatMessages" class="chat-box"></div>
+  <div class="form">
+    <textarea id="chatText" rows="2" placeholder="回覆司機…"></textarea>
+    <input id="chatImage" type="file" accept="image/jpeg,image/png,image/webp">
+    <button onclick="sendChat()">送出</button>
+    <button class="gray" onclick="closeChat()">關閉</button>
+  </div>
+</div></details>
+<details class="panel" id="trackPanel" hidden open><summary id="trackTitle">路線圖</summary><div class="details-body">
+  <div id="trackMeta" class="meta"></div>
+  <canvas id="trackCanvas" width="900" height="480" style="width:100%;background:#141519;border:1px solid var(--line);border-radius:12px"></canvas>
+  <div class="actions"><button class="gray" onclick="trackPanel.hidden=true">關閉路線圖</button></div>
+</div></details>
+<details class="panel" id="completedPanel"><summary>已完成訂單 <span class="badge" id="completedOrderCount">0</span></summary><div class="details-body">
+<div id="completedOrders" class="orders"></div>
 
+</div></details>
+<h2 class="group-title" id="group-customers">💬 客人客服</h2>
+<details class="panel" id="customersPanel" open><summary>客人訊息／真人待處理 <span class="badge alert" id="humanCount">0</span></summary><div class="details-body">
+<div class="meta" style="margin-bottom:10px">客戶管理：真人專屬／機器人暫停的客人排最前</div>
+<div class="form" style="margin-bottom:12px"><input id="customerSearch" placeholder="搜尋顯示名稱／最近訊息關鍵字" oninput="renderCustomers()" style="flex:1"><span id="customerCount" class="meta"></span></div>
+<div id="customers" class="customer-list"></div></div></details>
+<h2 class="group-title" id="group-drivers">🧑‍✈️ 司機／錢包／月費</h2>
 <details class="panel" id="walletPanel" open><summary>💰 儲值／回金（司機錢包加值） <span class="badge alert" id="walletLowCount">0</span></summary><div class="details-body">
   <div class="meta" style="margin-bottom:10px">司機餘額不足不可接單、不派單；低於 100 元會提醒。選司機輸入金額按「儲值加值」，或用快速金額。回金依訂單車隊扣：OTZ 百位數×10、SYD 百位數×10＋40、NTR 百位數×10＋50。</div>
   <div class="card" style="margin-bottom:12px">
@@ -97,7 +138,11 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   </div>
   <div id="walletDrivers" class="driver-list"></div>
 </div></details>
-
+<details class="panel" id="driversPanel" open><summary>司機狀態</summary><div class="details-body">
+  <label class="meta"><input id="showInactiveDrivers" type="checkbox" onchange="renderDrivers()"> 顯示已停用／封存司機</label>
+  <div class="actions"><button class="red" onclick="deleteAllDrivers()">刪除全部司機帳號</button></div>
+  <div id="drivers" class="driver-list"></div>
+</div></details>
 <details class="panel" id="monthlyFeePanel" open><summary>🗓️ 月費管理（開通／未開通鎖定） <span class="badge alert" id="monthlyFeeBadge">0</span></summary><div class="details-body">
   <div class="meta" style="margin-bottom:10px">依帳號控制司機月費開通狀態（無金額）：<b>開通自當下起算一個月到期</b>，未到期續繳自原到期時間順延一個月；<b>未開通或到期未續繳自動鎖定</b>（禁止登入、已登入者被踢出、不派單）。尚未設定過的司機不鎖定，請逐一開通後即開始計算。</div>
   <div id="monthlyFeeSummary" class="meta" style="margin-bottom:10px">載入中…</div>
@@ -139,59 +184,10 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   <h3 style="margin:12px 0 8px">全部司機月費狀態</h3>
   <div id="monthlyFeeAll" class="driver-list"></div>
 </div></details>
-
 <details class="panel" id="fleetStatsPanel" open><summary>各車隊回金統計</summary><div class="details-body">
   <div id="fleetStats" class="grid"></div>
   <div id="fleetStatsNote" class="meta" style="margin-top:8px"></div>
 </div></details>
-
-<details class="panel" id="monitorPanel" open><summary>🤖 監控機器人（查錯／自動派單檢查） <span class="badge alert" id="monitorBadge">-</span></summary><div class="details-body">
-  <div id="monitorStatus" class="meta">載入中…</div>
-  <div class="actions" style="margin:10px 0"><button onclick="runMonitorNow()">立即掃描</button></div>
-  <div id="monitorActions" class="event-list"><div class="meta">尚無自動處置紀錄</div></div>
-</div></details>
-
-<details class="panel" id="eventsPanel" open><summary>即時處置（司機聊天／催客／低餘額／抵達完成） <span class="badge alert" id="eventCount">0</span></summary><div class="details-body">
-  <div id="adminEvents" class="event-list"><div class="meta">尚無事件</div></div>
-</div></details>
-
-<details class="panel" id="chatPanel" hidden open><summary id="chatTitle">訂單聊天</summary><div class="details-body">
-  <div id="chatMessages" class="chat-box"></div>
-  <div class="form">
-    <textarea id="chatText" rows="2" placeholder="回覆司機…"></textarea>
-    <input id="chatImage" type="file" accept="image/jpeg,image/png,image/webp">
-    <button onclick="sendChat()">送出</button>
-    <button class="gray" onclick="closeChat()">關閉</button>
-  </div>
-</div></details>
-
-<details class="panel" id="trackPanel" hidden open><summary id="trackTitle">路線圖</summary><div class="details-body">
-  <div id="trackMeta" class="meta"></div>
-  <canvas id="trackCanvas" width="900" height="480" style="width:100%;background:#141519;border:1px solid var(--line);border-radius:12px"></canvas>
-  <div class="actions"><button class="gray" onclick="trackPanel.hidden=true">關閉路線圖</button></div>
-</div></details>
-
-<details class="panel" id="ordersPanel" open><summary>訂單（待處理／尋車中優先） <span class="badge alert" id="activeOrderCount">0</span></summary><div class="details-body">
-  <div class="actions" style="margin-bottom:12px"><button class="red" onclick="deletePendingOrders()">刪除全部未處理訂單</button></div>
-  <div id="activeOrders" class="orders"></div>
-</div></details>
-
-<details class="panel" id="customersPanel" open><summary>客人訊息／真人待處理 <span class="badge alert" id="humanCount">0</span></summary><div class="details-body">
-<div class="meta" style="margin-bottom:10px">客戶管理：真人專屬／機器人暫停的客人排最前</div>
-<div class="form" style="margin-bottom:12px"><input id="customerSearch" placeholder="搜尋顯示名稱／最近訊息關鍵字" oninput="renderCustomers()" style="flex:1"><span id="customerCount" class="meta"></span></div>
-<div id="customers" class="customer-list"></div></div></details>
-
-<details class="panel" id="driversPanel" open><summary>司機狀態</summary><div class="details-body">
-  <label class="meta"><input id="showInactiveDrivers" type="checkbox" onchange="renderDrivers()"> 顯示已停用／封存司機</label>
-  <div class="actions"><button class="red" onclick="deleteAllDrivers()">刪除全部司機帳號</button></div>
-  <div id="drivers" class="driver-list"></div>
-</div></details>
-
-<details class="panel" id="completedPanel"><summary>已完成訂單 <span class="badge" id="completedOrderCount">0</span></summary><div class="details-body">
-<div id="completedOrders" class="orders"></div>
-
-</div></details>
-
 <details class="panel" id="vehiclesPanel"><summary>車輛管理</summary><div class="details-body">
 <div class="form">
     <input id="vPlate" placeholder="車牌">
@@ -204,7 +200,6 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   <div id="vehicles" class="vehicle-list" style="margin-top:12px"></div>
 
 </div></details>
-
 <details class="panel" id="addDriverPanel"><summary>新增司機帳號</summary><div class="details-body">
 <div class="form">
     <input id="dName" placeholder="姓名">
@@ -218,7 +213,12 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   </div>
 
 </div></details>
-
+<h2 class="group-title" id="group-system">⚙️ 系統設定／監控</h2>
+<details class="panel" id="monitorPanel" open><summary>🤖 監控機器人（查錯／自動派單檢查） <span class="badge alert" id="monitorBadge">-</span></summary><div class="details-body">
+  <div id="monitorStatus" class="meta">載入中…</div>
+  <div class="actions" style="margin:10px 0"><button onclick="runMonitorNow()">立即掃描</button></div>
+  <div id="monitorActions" class="event-list"><div class="meta">尚無自動處置紀錄</div></div>
+</div></details>
 <details class="panel" id="settingsPanel"><summary>系統設定</summary><div class="details-body">
 <div class="form">
     <input id="sFleetName" placeholder="車隊名稱">
@@ -243,7 +243,6 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   </div>
 
 </div></details>
-
 <details class="panel" id="auditPanel"><summary>操作紀錄（稽核）</summary><div class="details-body">
 <div id="auditLogs" class="meta"></div>
 </div></details>
@@ -821,6 +820,8 @@ function drawTrack(points){
 function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[c]))}
 setInterval(()=>{document.querySelectorAll("[data-deadline]").forEach(el=>{const left=Math.max(0,Math.ceil((Date.parse(el.dataset.deadline)-Date.now())/1000));el.textContent=left})},1000);
 if(token)refresh();
+
+function filterPanels(q){q=String(q||"").trim().toLowerCase();document.querySelectorAll("details.panel[id]").forEach(p=>{if(!q){p.style.display="";return}const t=(p.querySelector("summary")?.textContent||"")+" "+p.id;p.style.display=t.toLowerCase().includes(q)?"":"none";if(p.style.display!=="none")p.open=true});document.querySelectorAll(".group-title").forEach(h=>{let n=h.nextElementSibling,show=false;while(n&&!n.classList.contains("group-title")){if(n.style.display!=="none")show=true;n=n.nextElementSibling}h.style.display=show?"":"none"})}
 </script>
 </body>
 </html>

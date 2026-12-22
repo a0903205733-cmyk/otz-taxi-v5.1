@@ -566,7 +566,7 @@ test("S85 逾時掃描遞補＋連續未接計次", () => {
   assert.match(serverSource, /recordDriverMiss\(state, expiredDriverId, order\.id, "timeout"\)/);
   assert.match(serverSource, /notifyOfferRemoved\(order\.id, expiredDriverId, "timeout"\)/);
 });
-test("S86 派完只示警後台、不另發擴大派單群組訊息（v5.9.2）", () => {
+test("S86 派完只示警後台、不另發擴大派單群組訊息（v5.9.3）", () => {
   assert.match(serverSource, /emitAdminEvent\("dispatch_exhausted"/);
   assert.doesNotMatch(serverSource, /擴大派單（App 司機皆未接）/);
   assert.doesNotMatch(serverSource, /擴大派單（連續 5 位司機未接）/);

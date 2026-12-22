@@ -1211,7 +1211,7 @@ function scheduleDispatchTimeout(order, offer) {
   dispatchTimers.set(String(order.id), timer);
 }
 
-// v5.9.2 使用者定案：不再發第二則擴大派單訊息到群組，
+// v5.9.3 使用者定案：不再發第二則擴大派單訊息到群組，
 // 只維持一般派單格式一則；無人接只示警後台並繼續 App 遞補。
 async function expandDispatchToGroups(order, offer, reason = "exhausted") {
   return false;
@@ -1373,7 +1373,7 @@ async function ensureDispatchOfferInner(order, { force = false } = {}) {
 }
 
 // 全部派完無人接：回尋車中（訂單維持 pending）、後台事件；
-// 不另發擴大派單訊息到群組（v5.9.2）。
+// 不另發擴大派單訊息到群組（v5.9.3）。
 // v5.7.5：App 司機池與 LINE 派單群組同為三車隊共用池；群組
 // 接單回報（handleDispatchBotTagged）不綁司機帳號、不扣儲值回金
 // （completeDispatchOrder 無 assigned_driver_id），App 接單則依
@@ -1785,7 +1785,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.9.2 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.9.3 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1846,7 +1846,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.9.2",
+    version: "5.9.3",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1871,7 +1871,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.9.2",
+      backendVersion: "5.9.3",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -8393,7 +8393,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.9.2",
+    version: "5.9.3",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -9196,7 +9196,7 @@ function sanitizeRideDetailsForDispatch(details) {
     .map(line => line.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu, " ").replace(/\s+/gu, " ").trim())
     .filter(Boolean)
     .filter(line => !/^來源車隊[：:]/u.test(line) && !/^客人網頁冪等[：:]/u.test(line) && !/^(?:備註[：:])?上車地點由客人提供(?:地址)?$/u.test(line))
-    // v5.9.2：派單群組不顯示客人資訊（來源/聯絡姓名/電話等整行刪除，
+    // v5.9.3：派單群組不顯示客人資訊（來源/聯絡姓名/電話等整行刪除，
     // 後台與訂單資料仍保留）；特殊需求/備註內含姓名電話另外遮罩。
     .filter(line => !/^(?:來源|聯絡姓名|聯絡電話|客人姓名|客人電話|姓名|電話|手機|聯絡方式|LINE\s*ID)[：:]/iu.test(line))
     .map(line => line
