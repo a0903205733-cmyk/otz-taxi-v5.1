@@ -75,15 +75,28 @@ export async function getMainBotId() {
 }
 
 // 取出標記機器人的接單群組文字（去除 mention）；不符合回 null。
+// v5.11.24：@All（mention type "all"）也是收單觸發；mention metadata
+// 缺失時接受文字 @All 前綴／@OTZ車隊 等車隊標記；bot id 查詢失敗
+// 時不因 destination 無法比對而整批靜默（群組白名單仍把關）。
 export function extractIntakeText(event, mainBotId) {
-  if (!isIntakeGroup(event) || !mainBotId || event.destination !== mainBotId || event.message?.type !== "text") return null;
+  if (!isIntakeGroup(event) || event.message?.type !== "text") return null;
+  if (mainBotId && event.destination && event.destination !== mainBotId) return null;
   const mentions = event.message.mention?.mentionees || [];
-  if (!mentions.some(item => item.type === "user" && item.userId === mainBotId)) return null;
   let text = String(event.message.text || "");
+  const tagged = mentions.some(item =>
+    (item.type === "user" && mainBotId && item.userId === mainBotId) ||
+    item.type === "all");
+  if (!tagged) {
+    // 文字標記 fallback：@All 前綴或 @OTZ車隊/@SYD車隊/@NTR車隊。
+    if (!/(?:^|\s)@(?:All|OTZ車隊|SYD車隊|NTR車隊)(?:\s|$)/iu.test(text)) return null;
+    text = text.replace(/@(?:All|OTZ車隊|SYD車隊|NTR車隊)/giu, " ");
+    return text.trim() ? text : null;
+  }
   const ranges = mentions.filter(item => Number.isInteger(item.index) && Number.isInteger(item.length) &&
     item.index >= 0 && item.length > 0 && item.index + item.length <= text.length).sort((a, b) => b.index - a.index);
   if (ranges.length !== mentions.length) return null;
   for (const item of ranges) text = text.slice(0, item.index) + " " + text.slice(item.index + item.length);
+  text = text.replace(/@(?:All|OTZ車隊|SYD車隊|NTR車隊)/giu, " ");
   return text.trim() ? text : null;
 }
 
@@ -108,12 +121,21 @@ export function parseIntakeMention(event, mainBotId) {
 // 規則判定信心（v5.8.1）：上下車齊全且像地址才算高信心；
 // 缺下車、地址太短或不像地址（無路名/鄉鎮/地標字）→ 低信心，
 // 由 server 觸發 AI 補位判定。
-const ADDRESS_LIKE = /(?:路|街|巷|弄|號|鄉|鎮|市|區|村|里|站|場|港|宮|廟|醫院|學校|大學|飯店|酒店|碼頭|機場|高鐵|火車|捷運|公園|市場|夜市|大樓|社區|國小|國中|高中)/u;
+const ADDRESS_LIKE = /(?:路|街|巷|弄|號|鄉|鎮|市|區|村|里|站|場|港|宮|廟|醫院|學校|大學|飯店|酒店|碼頭|機場|高鐵|火車|捷運|公園|市場|夜市|大樓|社區|國小|國中|高中|小吃|餐廳|店|攤|館|中心|超商|便利商店)/u;
+// 地名+店名型上車點（如「屏東 花漾年華小吃部」）：縣市/鄉鎮開頭
+// 加地標/店名字尾，只有上車點也直接派單（下車可選），不送 AI
+// 地圖驗證卡關靜默。
+export function isPlaceLikePickup(pickup) {
+  const text = String(pickup || "").trim();
+  return text.length >= 4 &&
+    /^(?:屏東|高雄|台南|臺南|東港|潮州|林邊|佳冬|枋寮|新園|萬丹|內埔|恆春|小港|左營|鳳山|岡山|旗山|美濃|里港|鹽埔|九如|長治|麟洛|竹田|萬巒|崁頂|南州|新埤|枋山|獅子|車城|滿州|琉球|[\u4e00-\u9fff]{2,3}(?:縣|市|鄉|鎮|區))/u.test(text) &&
+    ADDRESS_LIKE.test(text);
+}
 export function assessIntakeConfidence(parsed) {
   if (!parsed?.pickup) return "none";
   const pickup = String(parsed.pickup).trim();
   const destination = String(parsed.destination || "").trim();
-  if (!destination) return "low";
+  if (!destination) return isPlaceLikePickup(pickup) ? "high" : "low";
   if (pickup.length < 3 || destination.length < 3) return "low";
   if (!ADDRESS_LIKE.test(pickup) || !ADDRESS_LIKE.test(destination)) return "low";
   if (/^\+\s*\d|街口|LINE\s*Pay/iu.test(pickup)) return "low";

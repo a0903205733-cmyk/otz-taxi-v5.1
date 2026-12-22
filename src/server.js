@@ -15,7 +15,7 @@ import {
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
 import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback, isKnownSinglePickupLocation } from "./locations.js";
-import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch, extractIntakeText, assessIntakeConfidence, isIntakeFollowUpText } from "./group-intake.js";
+import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch, extractIntakeText, assessIntakeConfidence, isIntakeFollowUpText, isPlaceLikePickup } from "./group-intake.js";
 import { askAiIntakeParse } from "./intake-ai.js";
 import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
 import { meterRatesForFleet, parseOrderSurcharge, computeMeterFare, accumulateTrackMeters } from "./meter.js";
@@ -1803,7 +1803,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.23 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.24 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1864,7 +1864,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.23",
+    version: "5.11.24",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1889,7 +1889,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.23",
+      backendVersion: "5.11.24",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2151,6 +2151,10 @@ async function resolveIntakeOrder(event, mainBotId) {
     await validateLocation(ai.pickup, process.env.GOOGLE_MAPS_API_KEY);
     if (ai.destination) await validateLocation(ai.destination, process.env.GOOGLE_MAPS_API_KEY);
   } catch {
+    // v5.11.24：地名+店名型上車點地圖驗證不過不靜默丟單，
+    // 規則已抓到上車點就照規則派單（下車可選）。
+    if (ruleParsed?.pickup && typeof isPlaceLikePickup === "function" &&
+        isPlaceLikePickup(ruleParsed.pickup)) return ruleParsed;
     await notifyAdmin("地址地圖驗證未通過", ai);
     return null;
   }
@@ -2303,6 +2307,13 @@ async function handleLineEventInner(event) {
       const parsed = await resolveIntakeOrder(event, mainBotId);
       if (!parsed) {
         rememberLineWebhookEvent({ ok: false, type: "intake_skipped", reason: "missing_or_invalid_bot_mention_or_content", source: event.source });
+        // v5.11.24：有標記（@車隊/@All）但判定失敗不靜默，
+        // 群組回一句已通知後台人工處理；追問短語仍靜默。
+        const intakeText = extractIntakeText(event, mainBotId);
+        if (intakeText && !isIntakeFollowUpText(
+          intakeText.trim().replace(/^(?:上車(?:地點|點)?|下車(?:地點|點)?|目的地)\s*[：:]\s*/u, ""))) {
+          return reply(event.replyToken, "收到，這單我判定不出上下車地點，已通知後台人工處理，請稍等。");
+        }
         return;
       }
       if (parsed.intakeCommand === "cancel") return cancelIntakeRide(event, parsed);
@@ -6045,7 +6056,7 @@ app.post("/api/guest/orders", async (req, res) => {
   }
 
   const order = created.order;
-  // v5.11.23：叫車頁派群組開關（預設開啟，後台可關）。暫停時建單/摘要/後台照常，
+  // v5.11.24：叫車頁派群組開關（預設開啟，後台可關）。暫停時建單/摘要/後台照常，
   // 只不派進派單群組；旗標存 extras 供取消時判斷是否需通知群組。
   const guestDispatchToGroup = config.dispatch_to_group === true;
   await withV570State(async state => {
@@ -6211,7 +6222,7 @@ app.post("/api/guest/orders/cancel", async (req, res) => {
     extra: { source: "guest_web", cancellation_fee: cancellationFee }
   });
   // 通知派單群組勿前往；失敗不回滾取消，後台事件已提示人工確認。
-  // v5.11.23：未派進群組的叫車頁訂單取消時不通知群組。
+  // v5.11.24：未派進群組的叫車頁訂單取消時不通知群組。
   let notifyFailed = false;
   try {
     if (extras?.guest?.group_dispatched !== false) {
@@ -9084,7 +9095,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.23",
+    version: "5.11.24",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

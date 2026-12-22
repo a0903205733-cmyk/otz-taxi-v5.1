@@ -49,7 +49,7 @@ function stubGeocode(t, resultsOrFn) {
 
 test("v5.11.3 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.23");
+  assert.equal(pkg.version, "5.11.24");
 });
 
 test("form with village and zhi-number destination parses intact", () => {
