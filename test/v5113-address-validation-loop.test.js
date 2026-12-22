@@ -49,7 +49,7 @@ function stubGeocode(t, resultsOrFn) {
 
 test("v5.11.3 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.8");
+  assert.equal(pkg.version, "5.11.9");
 });
 
 test("form with village and zhi-number destination parses intact", () => {
@@ -117,8 +117,9 @@ test("complete-address fallback still rejects uncorroborated results", async t =
     inferredStreet: [inferredStreet],
     zeroResults: [],
     ambiguous: [destResult({ partial_match: true }),
-      destResult({ partial_match: true, place_id: "another" })],
-    firstMismatchingSecondExact: [differentHouse, destResult({ place_id: "second" })]
+      destResult({ partial_match: true, place_id: "another" })]
+    // v5.11.9：第一筆不符、第二筆完全符合改為挑第二筆接受，
+    // 見 test/v5119-address-candidates.test.js。
   })) {
     stubGeocode(t, results);
     await assert.rejects(validateLocation(DEST, "test-key"),

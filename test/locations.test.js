@@ -203,14 +203,15 @@ test("village retry does not run on provider errors", async t => {
   assert.equal(calls.length, 1);
 });
 
-test("does not skip a mismatching first address to auto-select a later result", async t => {
-  // v5.11.3：第一筆 partial 但全佐證改接受第一筆；此處第一筆門牌不符，
-  // 仍不可跳選第二筆。
+test("skips a mismatching first address to select the exact later result", async t => {
+  // v5.11.9：全部候選逐筆比對，第一筆門牌不符時挑完全符合的
+  // 第二筆（Google 地圖 App 列候選讓人挑，API 挑選在這裡做）。
   const mismatching = geocodeResult({ formatted_address: "928台灣屏東縣東港鎮中山路99號" });
   mismatching.address_components[4].long_name = "99";
   stub(t, { geocode: [mismatching, geocodeResult({ place_id: "second" })] });
-  await assert.rejects(validateLocation(ADDRESS, "test-key"), error =>
-    error.code === "LOCATION_UNVERIFIED" && error.confirmationMessage.includes("請確認地點"));
+  const verified = await validateLocation(ADDRESS, "test-key");
+  assert.equal(verified.placeId, "second");
+  assert.equal(verified.diagnostics.provider_selected_index, 1);
 });
 
 test("one matching first address may be accepted despite unrelated later results", async t => {

@@ -411,8 +411,9 @@ function matchesAddress(query, result) {
 // street_number=8＋subpremise=3，嚴格比對（matchesAddress）全擋，
 // 客人重傳幾次都過不了。此 fallback 只放寬上述「形式」差異：
 // supplied 縣市/鄉鎮、路名、門牌必須由 components 精確佐證、
-// 在服務範圍內、第一筆即佐證且無第二筆不同佐證候選（不跳選、
-// 不接受歧義）；路名/門牌/鄉鎮任一不符、APPROXIMATE、無門牌
+// 在服務範圍內；v5.11.9 起逐筆看完同一次回應的全部候選，
+// 優先挑門牌完全符合者（正確筆排第二也選它），無完全符合才用
+// 主號相同放寬；路名/門牌主號/鄉鎮任一不符、無門牌
 // component、推測組件一律仍拒絕，交 server 計數轉真人。
 function completeAddressParts(query) {
   if (!extractSingleAddressPickup(query)) return null;
@@ -516,15 +517,46 @@ function corroboratedCompleteAddress(parts, result) {
   return streetNumbers.some(houseCompatible);
 }
 
+// 門牌完全符合判定（在 corroboratedCompleteAddress 已佐證路名/鄉鎮/
+// 主號的前提下）：formatted 明確含完整門牌、street_number component
+// 精確、或 street_number 主號＋subpremise 之號拆分精確，任一成立。
+function exactHouseMatch(parts, result) {
+  const formatted = normalize(result.formatted_address);
+  if (new RegExp(`(?:^|[^\\d-])${parts.house}號`, "u").test(formatted)) return true;
+  const components = result.address_components || [];
+  const streetNumbers = components
+    .filter(component => component.types?.includes("street_number"))
+    .flatMap(componentNames)
+    .map(name => name.replace(/^no\.?/iu, "").replace(/號$/u, "").replace(/之/gu, "-"));
+  if (streetNumbers.includes(parts.house)) return true;
+  const [base, sub] = parts.house.split("-");
+  if (!sub || !streetNumbers.includes(base)) return false;
+  const subpremiseNames = components
+    .filter(component => component.types?.includes("subpremise"))
+    .flatMap(componentNames)
+    .map(name => name.replace(/^之/u, "").replace(/(?:樓|室|號)$/u, ""));
+  return subpremiseNames.includes(sub);
+}
+
 function completeAddressFallback(query, results) {
   const parts = completeAddressParts(query);
   if (!parts || !results.length) return null;
-  const corroborated = results.filter(result =>
-    corroboratedCompleteAddress(parts, result));
-  // 第一筆必須佐證（不跳過不符的第一筆改選後面），且佐證候選唯一。
-  if (!corroborated.length || corroborated[0] !== results[0] ||
-      new Set(corroborated.map(result => result.place_id)).size !== 1) return null;
-  const first = results[0];
+  // v5.11.9：同一次 Geocoding 回應的全部候選逐筆佐證，不再只看
+  // 第一筆。Google 地圖 App 搜尋會列候選讓人挑，API 只回清單，
+  // 挑選責任在這裡：門牌完全符合者優先（排第幾筆都選），
+  // 無完全符合才退回主號相同、之號不同的放寬（v5.11.8 規則）。
+  const corroborated = results
+    .map((result, index) => ({ result, index }))
+    .filter(item => corroboratedCompleteAddress(parts, item.result));
+  if (!corroborated.length) return null;
+  const exact = corroborated.filter(item => exactHouseMatch(parts, item.result));
+  const pool = exact.length ? exact : corroborated;
+  // 完全符合卻有兩筆不同 place_id：座標可能不同，維持歧義拒絕；
+  // 主號放寬多筆時同主號同路，取 Google 排名最前者估價。
+  if (exact.length &&
+      new Set(pool.map(item => item.result.place_id)).size !== 1) return null;
+  const chosen = pool[0];
+  const first = chosen.result;
   // v5.11.8：之號不同接受時訂單/顯示保留客人原始地址，不用 Google
   // 的別之號 formatted 覆蓋；座標仍用 Google 結果估價。
   const customerSub = parts.house.split("-")[1] || "";
@@ -536,7 +568,14 @@ function completeAddressFallback(query, results) {
     query, kind: "address", placeId: first.place_id,
     formattedAddress: subDiffers ? query : first.formatted_address,
     location: { latitude: first.geometry?.location?.lat,
-      longitude: first.geometry?.location?.lng }
+      longitude: first.geometry?.location?.lng },
+    diagnostics: {
+      provider_result_count: results.length,
+      provider_candidate_count: corroborated.length,
+      provider_exact_candidate_count: exact.length,
+      provider_selected_index: chosen.index,
+      provider_selected_match: exact.length ? "exact" : "main_number"
+    }
   };
 }
 
@@ -571,7 +610,7 @@ function relaxedAddressCandidate(query, results) {
   const suppliedCity = source.match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0] || "";
   const suppliedDistrict = source.slice(suppliedCity.length)
     .match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0] || "";
-  const scored = results.map(result => {
+  const scored = results.map((result, index) => {
     const formatted = normalize(result.formatted_address);
     const components = result.address_components || [];
     const location = { latitude: result.geometry?.location?.lat,
@@ -593,15 +632,17 @@ function relaxedAddressCandidate(query, results) {
         ...[...formatted.matchAll(/(\d+(?:-\d+)?)號/gu)].map(m => m[1])]
         .some(name => { const m = name.match(/^(\d+)(?:-(\d+))?$/u);
           return m && m[1] === base && (!m[2] || sub); });
+      // v5.11.9：門牌完全符合計分高於主號相同，候選清單裡正確筆
+      // 排後面也贏過排前面的別之號。
       if (streetNames.includes(houseNumber) ||
-          formatted.includes(`${houseNumber}號`)) score += 3;
+          formatted.includes(`${houseNumber}號`)) score += 6;
       else if (mainMatches && sub) score += 3;
       else if (streetNames.length) return null;
     }
     if (suppliedDistrict) score += 1;
     if (result.geometry?.location_type === "ROOFTOP") score += 1;
-    return { result, score, location };
-  }).filter(Boolean).sort((a, b) => b.score - a.score);
+    return { result, score, location, index };
+  }).filter(Boolean).sort((a, b) => b.score - a.score || a.index - b.index);
   const best = scored[0];
   if (!best || best.score < 3) return null;
   const subDiffers = houseNumber?.includes("-") &&
@@ -609,7 +650,13 @@ function relaxedAddressCandidate(query, results) {
   return {
     query, kind: "address", placeId: best.result.place_id,
     formattedAddress: subDiffers ? query : best.result.formatted_address,
-    location: best.location
+    location: best.location,
+    diagnostics: {
+      provider_result_count: results.length,
+      provider_candidate_count: scored.length,
+      provider_selected_index: best.index,
+      provider_selected_match: subDiffers ? "main_number" : "exact"
+    }
   };
 }
 
@@ -623,6 +670,10 @@ function providerAddressSummary(results) {
     "locality", "sublocality", "route", "street_number", "subpremise"];
   return {
     provider_result_count: Array.isArray(results) ? results.length : 0,
+    provider_candidate_count: Array.isArray(results) ? results.length : 0,
+    provider_candidate_addresses: (Array.isArray(results) ? results : [])
+      .slice(0, 5).map(result => result.formatted_address || null),
+    provider_selected_index: null,
     provider_formatted_address: first.formatted_address || null,
     provider_types: first.types || [],
     provider_partial_match: Boolean(first.partial_match),
@@ -638,6 +689,7 @@ async function geocodeAddress(candidate, apiKey, relaxed = false) {
   const params = new URLSearchParams({
     address: candidate.query, components: "country:TW", language: "zh-TW", key: apiKey
   });
+  // 一次呼叫拿全部候選逐筆比對，不為挑候選增加 API 呼叫次數。
   const response = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?${params}`, {
     signal: AbortSignal.timeout(TIMEOUT_MS)
   });
@@ -645,42 +697,57 @@ async function geocodeAddress(candidate, apiKey, relaxed = false) {
   const payload = await response.json();
   if (payload.status === "ZERO_RESULTS") throw unverified("address not found", true, providerAddressSummary(payload.results));
   if (payload.status !== "OK" || !Array.isArray(payload.results)) throw unverified("provider geocoding rejected");
-  const first = repairPostalNumberSuffix(candidate.query, payload.results[0] || {});
-  if ((normalize(candidate.query).match(/\d+(?:-\d+)?號/gu) || []).length !== 1 ||
-      !matchesAddress(candidate.query, first) ||
-      !inServiceArea(first.address_components || [], first.formatted_address,
-        { latitude: first.geometry?.location?.lat, longitude: first.geometry?.location?.lng })) {
-    if (relaxed) {
-      const fallback = relaxedAddressCandidate(candidate.query,
-        payload.results.map(result => repairPostalNumberSuffix(candidate.query, result)));
-      if (fallback) return fallback;
+  const repaired = payload.results.map(result =>
+    repairPostalNumberSuffix(candidate.query, result));
+  const houseCount = (normalize(candidate.query).match(/\d+(?:-\d+)?號/gu) || []).length;
+  // v5.11.9：嚴格比對掃全部候選，不再只認第一筆。例：客人
+  // 「106之13號」Google 第一筆回「106之16號」、第二筆才是
+  // 「106之13號」，挑完全符合的第二筆。完全符合多筆不同
+  // place_id 仍視為歧義拒絕（客人頁放寬模式除外）。
+  if (houseCount <= 1) {
+    const strict = repaired
+      .map((result, index) => ({ result, index }))
+      .filter(item => matchesAddress(candidate.query, item.result) &&
+        inServiceArea(item.result.address_components || [],
+          item.result.formatted_address,
+          { latitude: item.result.geometry?.location?.lat,
+            longitude: item.result.geometry?.location?.lng }));
+    const uniqueStrict = [...new Map(strict.map(item =>
+      [item.result.place_id, item])).values()];
+    if (uniqueStrict.length === 1) {
+      const chosen = uniqueStrict[0];
+      return {
+        query: candidate.query, kind: "address",
+        placeId: chosen.result.place_id,
+        formattedAddress: chosen.result.formatted_address,
+        location: { latitude: chosen.result.geometry?.location?.lat,
+          longitude: chosen.result.geometry?.location?.lng },
+        diagnostics: {
+          provider_result_count: repaired.length,
+          provider_candidate_count: strict.length,
+          provider_exact_candidate_count: strict.length,
+          provider_selected_index: chosen.index,
+          provider_selected_match: "exact"
+        }
+      };
     }
-    // v5.11.3：完整地址（含村里/之號）形式差異放寬，佐證條件見上。
-    if ((normalize(candidate.query).match(/\d+(?:-\d+)?號/gu) || []).length === 1) {
-      const fallback = completeAddressFallback(candidate.query,
-        payload.results.map(result => repairPostalNumberSuffix(candidate.query, result)));
-      if (fallback) return fallback;
+    if (uniqueStrict.length > 1 && !relaxed) {
+      throw unverified("address missing, inferred, partial or ambiguous", true,
+        { ...providerAddressSummary(repaired),
+          provider_candidate_count: strict.length });
     }
-    throw unverified("first address does not match road and house number", true, providerAddressSummary(payload.results));
   }
-  const candidates = payload.results.map(result => repairPostalNumberSuffix(candidate.query, result))
-    .filter(result => matchesAddress(candidate.query, result)).map(result => ({
-    query: candidate.query, kind: "address", placeId: result.place_id,
-    formattedAddress: result.formatted_address,
-    location: { latitude: result.geometry?.location?.lat, longitude: result.geometry?.location?.lng },
-    components: result.address_components || []
-  })).filter(result => inServiceArea(result.components, result.formattedAddress, result.location));
-  const unique = [...new Map(candidates.map(result => [result.placeId, result])).values()];
-  if (unique.length !== 1) {
-    if (relaxed) {
-      const fallback = relaxedAddressCandidate(candidate.query,
-        payload.results.map(result => repairPostalNumberSuffix(candidate.query, result)));
-      if (fallback) return fallback;
-    }
-    throw unverified("address missing, inferred, partial or ambiguous", true, providerAddressSummary(payload.results));
+  if (relaxed) {
+    const fallback = relaxedAddressCandidate(candidate.query, repaired);
+    if (fallback) return fallback;
   }
-  const { components, ...verified } = unique[0];
-  return verified;
+  // v5.11.3 完整地址形式差異放寬＋v5.11.9 候選挑選（見上）。
+  if (houseCount === 1) {
+    const fallback = completeAddressFallback(candidate.query, repaired);
+    if (fallback) return fallback;
+  }
+  throw unverified("first address does not match road and house number", true,
+    providerAddressSummary(repaired));
 }
 
 function nameSimilarity(left, right) {
@@ -940,7 +1007,13 @@ async function searchPlace(candidate, apiKey, relaxed = false) {
   }
   return {
     query: candidate.query, kind: "place", placeId: place.id,
-    formattedAddress: place.formattedAddress, location: place.location
+    formattedAddress: place.formattedAddress, location: place.location,
+    diagnostics: {
+      provider_result_count: places.length,
+      provider_candidate_count: diagnostics.qualified_count,
+      provider_selected_index: places.indexOf(place),
+      provider_selected_match: "exact"
+    }
   };
 }
 

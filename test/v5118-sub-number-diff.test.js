@@ -5,7 +5,7 @@ import { validateLocation } from "../src/locations.js";
 
 process.env.OTZ_API_CACHE = "off";
 
-// v5.11.8：完整地址路名＋鄉鎮市區＋門牌主號相同時，之號不同也接受
+// v5.11.9：完整地址路名＋鄉鎮市區＋門牌主號相同時，之號不同也接受
 // （客人「106之13號」Google 回「106之16號」），用 Google 座標估價、
 // 訂單保留客人原始地址。主號/路名/鄉鎮不同仍拒。
 const ADDR = "屏東縣東港鎮測試里中山路106之13號";
@@ -34,9 +34,9 @@ function stub(t, results) {
     Response.json({ status: "OK", results }));
 }
 
-test("v5.11.8 version", () => {
+test("v5.11.9 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.8");
+  assert.equal(pkg.version, "5.11.9");
 });
 
 test("sub number differs accepted, original address kept, google coords used", async t => {
