@@ -503,6 +503,9 @@ export function isRideRequestOnlyText(value) {
 export function extractSinglePickupCandidate(value, options = {}) {
   const input = String(value || "").trim();
   if (!input || input.length > 80 || isRideRequestOnlyText(input)) return null;
+  // v5.11.3：抱怨短語（我已經提供完整的了）不是地點，表單進行中
+  // 也不得當上車地點解析；由 server 轉真人處理。
+  if (classifyNonLocationPhrase(input)?.kind === "complaint") return null;
   if (/[?？]/u.test(input) || /(?:下車|目的地|終點)/u.test(input)) return null;
   if (/^(?:到|去|前往)/u.test(input)) return null;
   if (/(?:人數|乘客|行李|特殊需求)\s*[：:]/u.test(input)) return null;
@@ -574,6 +577,8 @@ export function hasExplicitRideSignal(value, parsed, options = {}) {
   const text = String(value || "").normalize("NFKC").trim();
   if (!text) return false;
   if (isPaymentNoticeText(text)) return false;
+  // v5.11.3：抱怨短語即使在表單進行中也不是叫車地點訊號。
+  if (classifyNonLocationPhrase(text)?.kind === "complaint") return false;
   if (options.formPending || options.fareIntent || options.labeledForm) return true;
   if (hasRideIntent(text)) return true;
   if (/(?:上車地點|下車地點|上車地址|下車地址|起點|終點|目的地)\s*[：:]/u.test(text)) return true;
@@ -604,10 +609,25 @@ export function hasExplicitRideSignal(value, parsed, options = {}) {
 
 // 非地點短語（v5.7.8）：表單進行中客人回「上車通知/有嗎/好的/稍等」
 // 多半在跟真人客服對話，絕不可解析為上下車地點或報「無法確認地點」。
-// 回傳 {kind: ack|progress|notice|dispatch} 或 null（可能是地點）。
+// 回傳 {kind: ack|progress|notice|dispatch|complaint} 或 null（可能是地點）。
 export function classifyNonLocationPhrase(value) {
   const text = String(value || "").normalize("NFKC").trim()
     .replace(/[。!！?？~～、,，\s]+$/u, "");
+  // v5.11.3 抱怨短語：客人已給完整地址卻被反覆要求重傳時的回應
+  // （我已經提供完整的了／上面有寫／不是寫了嗎）。整句錨定、不含
+  // 路名門牌，絕不可當上下車地點；server 收到即轉真人，不再迴圈。
+  if (text.length <= 30 && (
+    /^(?:我)?(?:已經|已|都)?(?:提供|給|寫|填|傳)(?:了|過|好)?(?:完整|詳細)?(?:的)?(?:地址|地點|資料)?(?:了|啦|啊|喔|欸)?$/u.test(text) ||
+    /^(?:我)?(?:已經|已)?(?:提供|給|寫|填)(?:完整|詳細)(?:的)?(?:地址|地點|資料)?(?:了|啦|啊|喔)?$/u.test(text) ||
+    /^完整的(?:地址|地點)?(?:了|啦|啊|喔)?$/u.test(text) ||
+    /^(?:上面|前面|剛剛|剛才)(?:都|已經|已)?(?:有)?(?:寫|給|提供|填)(?:了|的|啦|啊|喔)?$/u.test(text) ||
+    /^不是(?:已經|已)?(?:寫|給|提供|填)(?:了|好)?(?:嗎|了嗎|的嗎)?$/u.test(text) ||
+    /^(?:還要|還需要)(?:我)?(?:再)?(?:提供|給|寫|填|傳)(?:什麼|甚麼|幾次)?$/u.test(text) ||
+    /^一直(?:叫我|要我|讓我)(?:再)?(?:提供|重傳|填|寫)(?:地址|地點|資料)?$/u.test(text) ||
+    /^為什麼(?:不行|不能|無法確認|一直不行|還是無法確認)$/u.test(text)
+  )) {
+    return { kind: "complaint" };
+  }
   // 人數/行李/車型資訊（v5.8.2）：客人回「總共四大兩小」「總共六件行李箱」
   // 多半在回答真人客服提問。長度放寬至 24，kind=ride-info；
   // 是否靜默由 server 依表單狀態判定（機器人表單詢問中照常處理）。

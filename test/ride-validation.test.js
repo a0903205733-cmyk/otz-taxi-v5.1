@@ -677,7 +677,7 @@ function harness(t, options = {}) {
     logOutgoingMessages() {},
     askAiCustomerService: async () => options.aiReply || null,
     listRecentMessages: async () => [],
-    fareQuoteFailureCounts: new Map(), pendingMapsPickups: new Map(),
+    fareQuoteFailureCounts: new Map(), locationValidationFailureCounts: new Map(), pendingMapsPickups: new Map(),
     humanHandoffUnanswered: new Map(), handoffNoteEvents: new WeakSet(),
     locationDiagnosticsByEvent: new WeakMap(), getRideConfirmationKey: () => "test-key",
     RIDE_CONFIRMATION_TTL_MS: 5 * 60 * 1000,
@@ -701,7 +701,7 @@ function harness(t, options = {}) {
     getPendingDispatchSearchPrompt: () => null,
     getPendingRideConfirmation: () => options.pendingConfirmation || null,
     getPendingRideFormReply: () => pendingForm,
-    rememberPendingRideFormReply: (_, allowLocationNotice = false) => { pendingForm = { allowLocationNotice, locationNoticeSent: false }; },
+    rememberPendingRideFormReply: (_, allowLocationNotice = false) => { pendingForm = { allowLocationNotice, locationNoticeSent: false }; context.locationValidationFailureCounts?.clear(); },
     getLineNickname: async () => "測試客人",
     clearPendingRideConfirmation() {},
     clearPendingRideFormReply: () => { calls.formCleared += 1; pendingForm = null; },
@@ -744,6 +744,7 @@ function harness(t, options = {}) {
     "isFareQuoteKeyword", "isFareQuoteInlineRequest", "getValidatedCapturedRoute", "extractCapturedRoute", "dispatchTestOrder", "dispatchFleetHeader", "dispatchSettings", "dispatchRateLine",
     "replyLocationClarificationOnce", "isDispatchTestCommand", "isPriceQuestion",
     "getDailyFareQuoteIntentKey", "getTaipeiDateKey", "noteFareQuoteFailure", "resetFareQuoteFailures",
+    "noteLocationValidationFailure", "resetLocationValidationFailures",
     "replyAiCustomerService", "replyAiOrWelcome", "replyFareQuoteGuidance",
     "isGeneralQuestionText", "generalFaqReplyText", "replyPendingGeneralMessage",
     "replyEscalationByRule", "replyUnverifiedRideGuidance", "isReservationOnlyText",
@@ -777,7 +778,11 @@ for (const fareIntent of [false, true]) {
 }
 
 test("fare keyword followed by a partial address produces no quote or order", async t => {
-  const { context, calls, event } = harness(t, { geocode: [geocodeResult({ partial_match: true })] });
+  // v5.11.3：partial 但全佐證的完整地址改接受；此處門牌不佐證仍擋下。
+  const mismatching = geocodeResult({ partial_match: true,
+    formatted_address: "928台灣屏東縣東港鎮中山路99號" });
+  mismatching.address_components[4].long_name = "99";
+  const { context, calls, event } = harness(t, { geocode: [mismatching] });
   await context.handleText(event("試算車資"));
   assert.equal(calls.replies.length, 1);
   await context.handleText(event(`${ADDRESS}到${TEMPLE}`));
@@ -1015,7 +1020,7 @@ test("fare intent parse failure replies guidance and keeps intent; third failure
   assert.equal(calls.handoffs[0].reason, "fare-quote-unresolved");
 });
 
-test("third fare failure uses AI layer when enabled", async t => {
+test("second fare validation failure escalates to human even when AI enabled", async t => {
   const { context, calls, event } = harness(t, {
     places: [],
     aiReply: { reply: "您好，請告訴我上下車地點，我幫您試算喔", intent: "fare", escalate: false }
@@ -1024,9 +1029,15 @@ test("third fare failure uses AI layer when enabled", async t => {
   await context.handleText(event("你好"));
   await context.handleText(event("多少錢"));
   await context.handleText(event("東港到左營高鐵多少錢"));
+  // v5.11.3：第一次驗證失敗先引導/AI；第二次直接轉真人（AI 無法
+  // 驗證地址，不再讓客人在 AI 引導與驗證失敗之間迴圈）。
   assert.equal(calls.replies.length, 4);
   assert.ok(calls.replies[3].includes("上下車地點"), calls.replies[3]);
   assert.equal(calls.handoffs.length, 0);
+  await context.handleText(event("東港到左營高鐵多少錢"));
+  assert.equal(calls.replies.length, 5);
+  assert.ok(calls.replies[4].includes("轉真人客服"), calls.replies[4]);
+  assert.equal(calls.handoffs.length, 1);
 });
 
 test("general state route price question quotes without fare intent or ride confirmation", async t => {

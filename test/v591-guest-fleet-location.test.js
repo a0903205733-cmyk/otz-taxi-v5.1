@@ -53,8 +53,9 @@ test("relaxed address accepts partial geocode with road and house number", async
   result.geometry = { ...result.geometry, location_type: "RANGE_INTERPOLATED" };
   t.mock.method(globalThis, "fetch", async () =>
     Response.json({ status: "OK", results: [result] }));
-  await assert.rejects(validateLocation("屏東縣東港鎮中山路12號", "test-key"),
-    { code: "LOCATION_UNVERIFIED" });
+  // v5.11.3：完整地址 partial＋插值但全佐證，嚴格路徑也接受。
+  const strict = await validateLocation("屏東縣東港鎮中山路12號", "test-key");
+  assert.equal(strict.placeId, "address-12");
   const relaxed = await validateLocation(
     "屏東縣東港鎮中山路12號", "test-key", { relaxed: true });
   assert.equal(relaxed.placeId, "address-12");

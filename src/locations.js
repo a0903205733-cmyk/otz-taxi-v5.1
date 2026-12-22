@@ -1,4 +1,4 @@
-import { isPlaceholderPlace, normalizeAddressInput } from "./parser.js";
+import { extractSingleAddressPickup, isPlaceholderPlace, normalizeAddressInput } from "./parser.js";
 import {
   LruTtlCache, normalizeCacheKey, apiCacheEnabled, LOCATION_CACHE_MAX,
   LOCATION_SUCCESS_TTL_MS, LOCATION_FAILURE_TTL_MS
@@ -239,7 +239,7 @@ export function extractLocationCandidate(value) {
   if (query.length < 2 || query.length > 100 || isPlaceholderPlace(query)) return null;
   if (!/\p{L}/u.test(query) || /[\r\n@?？!！。；;:=]/u.test(query)) return null;
   if (/^(?:好|好的|謝謝|收到|出發|準時|取消|不用|不要|繼續|等一下|尚未提供|上車點|下車點|附近|這裡|那裡)$/u.test(query)) return null;
-  if (/(?:是否|怎麼|為什麼|多少|沒有|不是|找不到|到了|到家|到站|還沒|稍等|請稍|請問|聊天|叫車|試算|車資|今天|明天|等一下|不需要)/u.test(query)) return null;
+  if (/(?:是否|怎麼|為什麼|多少|沒有|不是|找不到|到了|到家|到站|還沒|稍等|請稍|請問|聊天|叫車|試算|車資|今天|明天|等一下|不需要|已經提供|提供完整|上面有寫|完整的了|已經給|已經寫|已經填|不是寫|還要提供)/u.test(query)) return null;
   if (!/^[\p{L}\p{N}\s()（）·・'&.\-之]+$/u.test(query)) return null;
   const house = /\d+(?:[-之]\d+)?號(?:之\d+)?/u.test(normalize(query));
   const road = /(?:路|街|大道)(?:(?<![一二兩三四五六七八九十\d])[一二兩三四五六七八九十\d]{1,4}(?![一二兩三四五六七八九十\d])段)?(?:(?<!\d)\d{1,6}(?!\d)巷)?(?:(?<!\d)\d{1,6}(?!\d)弄)?$/u.test(normalize(query));
@@ -290,7 +290,10 @@ async function validateLocationUncached(candidate, apiKey, relaxed = false) {
         "$1"
       ) : candidate.query;
       if (error.allowAreaRetry && withoutVillage !== candidate.query) {
-        return await lookup({ ...candidate, query: withoutVillage }, apiKey, relaxed);
+        // v5.11.3：去村重查只是查詢手段，客人原文（含村里）保留為
+        // query，派單顯示不遺失村名。
+        const result = await lookup({ ...candidate, query: withoutVillage }, apiKey, relaxed);
+        return { ...result, query: candidate.query };
       }
       const townshipWithoutCounty = /^[\p{Script=Han}]{1,4}[鄉鎮]/u.test(candidate.query) &&
         !/[縣市]/u.test(candidate.query.split(/[鄉鎮]/u)[0]);
@@ -402,6 +405,99 @@ function matchesAddress(query, result) {
   return true;
 }
 
+// v5.11.3 完整地址佐證 fallback：客人給縣市/鄉鎮（可含村里）＋路名＋
+// 門牌（含之號）時，鄉下地址 Google 常回 partial_match、
+// RANGE_INTERPOLATED/GEOMETRIC_CENTER、泛型 types，或把「8之3號」拆成
+// street_number=8＋subpremise=3，嚴格比對（matchesAddress）全擋，
+// 客人重傳幾次都過不了。此 fallback 只放寬上述「形式」差異：
+// supplied 縣市/鄉鎮、路名、門牌必須由 components 精確佐證、
+// 在服務範圍內、第一筆即佐證且無第二筆不同佐證候選（不跳選、
+// 不接受歧義）；路名/門牌/鄉鎮任一不符、APPROXIMATE、無門牌
+// component、推測組件一律仍拒絕，交 server 計數轉真人。
+function completeAddressParts(query) {
+  if (!extractSingleAddressPickup(query)) return null;
+  const source = normalize(query);
+  const match = source.match(
+    /^(?:台灣)?(?:([\p{Script=Han}]{2,3}[縣市]))?([\p{Script=Han}]{1,4}[區鄉鎮市])(?:[\p{Script=Han}]{1,6}[村里])?([\p{Script=Han}]{1,8}(?:路|街|大道)(?:\d+段)?(?:\d+巷)?(?:\d+弄)?)(\d+(?:-\d+)?)號$/u);
+  if (!match) return null;
+  return { source, city: match[1] || "", district: match[2],
+    road: match[3], house: match[4] };
+}
+
+function corroboratedCompleteAddress(parts, result) {
+  if (!hasText(result.place_id) || !hasText(result.formatted_address)) return false;
+  if (!["ROOFTOP", "RANGE_INTERPOLATED", "GEOMETRIC_CENTER"]
+    .includes(result.geometry?.location_type)) return false;
+  const types = result.types || [];
+  if (!types.some(type => ["street_address", "premise", "subpremise",
+    "route", "establishment", "point_of_interest"].includes(type))) return false;
+  const components = result.address_components || [];
+  const critical = components.filter(component =>
+    component.types?.some(type => ["route", "street_number", "subpremise"].includes(type)));
+  if (critical.some(component => component.inferred || component.replaced ||
+      component.spellCorrected ||
+      (component.confirmationLevel && component.confirmationLevel !== "CONFIRMED"))) return false;
+  const location = { latitude: result.geometry?.location?.lat,
+    longitude: result.geometry?.location?.lng };
+  if (!inServiceArea(components, result.formatted_address, location)) return false;
+  const formatted = normalize(result.formatted_address);
+  const areaAgrees = (supplied, names) => !supplied ||
+    (names.length ? names.includes(supplied) : formatted.includes(supplied));
+  const cityNames = components
+    .filter(component => component.types?.includes("administrative_area_level_1"))
+    .flatMap(componentNames);
+  const districtNames = components.filter(isDistrict).flatMap(componentNames);
+  if (!areaAgrees(parts.city, cityNames) ||
+      !areaAgrees(parts.district, districtNames)) return false;
+  // formatted 地址本身也必須含 supplied 縣市/鄉鎮與門牌，避免
+  // components 與 formatted 互相矛盾（如 formatted 已是別鄉鎮/別門牌）
+  // 時只靠 components 佐證誤接受。村里可省略，樓層不可推測。
+  if ((parts.city && !formatted.includes(parts.city)) ||
+      !formatted.includes(parts.district) ||
+      !formatted.includes(`${parts.house}號`) ||
+      /(?:樓|室)/u.test(formatted)) return false;
+  const subpremiseNames = components
+    .filter(component => component.types?.includes("subpremise"))
+    .flatMap(componentNames)
+    .map(name => name.replace(/(?:樓|室)$/u, ""));
+  const houseSub = parts.house.split("-")[1] || "";
+  if (subpremiseNames.some(name => name !== houseSub)) return false;
+  const route = components.find(component => component.types?.includes("route"));
+  if (!route || !componentNames(route).some(name =>
+    parts.source.includes(name) && formatted.includes(name))) return false;
+  const roadBase = parts.road.match(/^[\p{Script=Han}]+(?:路|街|大道)/u)?.[0] || parts.road;
+  if (!formatted.includes(roadBase)) return false;
+  const street = components.find(component => component.types?.includes("street_number"));
+  if (!street) return false;
+  const streetNumbers = componentNames(street)
+    .map(name => name.replace(/^no\.?/iu, "").replace(/號$/u, "").replace(/之/gu, "-"));
+  if (streetNumbers.includes(parts.house)) return true;
+  // 「8之3號」被拆成 street_number=8＋subpremise=3 時，兩者合起來
+  // 必須恰等於客人門牌；單獨 base 號不算佐證。
+  const [base, sub] = parts.house.split("-");
+  if (!sub || !streetNumbers.includes(base)) return false;
+  return components.filter(component => component.types?.includes("subpremise"))
+    .flatMap(componentNames)
+    .some(name => name.replace(/(?:樓|室)$/u, "") === sub);
+}
+
+function completeAddressFallback(query, results) {
+  const parts = completeAddressParts(query);
+  if (!parts || !results.length) return null;
+  const corroborated = results.filter(result =>
+    corroboratedCompleteAddress(parts, result));
+  // 第一筆必須佐證（不跳過不符的第一筆改選後面），且佐證候選唯一。
+  if (!corroborated.length || corroborated[0] !== results[0] ||
+      new Set(corroborated.map(result => result.place_id)).size !== 1) return null;
+  const first = results[0];
+  return {
+    query, kind: "address", placeId: first.place_id,
+    formattedAddress: first.formatted_address,
+    location: { latitude: first.geometry?.location?.lat,
+      longitude: first.geometry?.location?.lng }
+  };
+}
+
 function repairPostalNumberSuffix(query, result) {
   const source = normalize(query);
   const number = source.match(/(\d+(?:-\d+)?)號$/u)?.[1];
@@ -484,6 +580,12 @@ async function geocodeAddress(candidate, apiKey, relaxed = false) {
         { latitude: first.geometry?.location?.lat, longitude: first.geometry?.location?.lng })) {
     if (relaxed) {
       const fallback = relaxedAddressCandidate(candidate.query,
+        payload.results.map(result => repairPostalNumberSuffix(candidate.query, result)));
+      if (fallback) return fallback;
+    }
+    // v5.11.3：完整地址（含村里/之號）形式差異放寬，佐證條件見上。
+    if ((normalize(candidate.query).match(/\d+(?:-\d+)?號/gu) || []).length === 1) {
+      const fallback = completeAddressFallback(candidate.query,
         payload.results.map(result => repairPostalNumberSuffix(candidate.query, result)));
       if (fallback) return fallback;
     }

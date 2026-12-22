@@ -97,13 +97,13 @@ test("repairs only corroborated postal suffixes without bypassing address valida
   const valid = await validateLocation(query, "test-key");
   assert.equal(valid.formattedAddress, `924台灣${query}`);
   assert.equal(valid.query, query);
+  // v5.11.3：partial_match／RANGE_INTERPOLATED 但縣市鄉鎮路名門牌
+  // 全佐證的完整地址改接受（見 v5113 回歸測試），不再列入拒絕清單。
   for (const mutate of [
-    r => { r.partial_match = true; },
     r => { r.address_components[6].long_name = "900"; },
     r => { r.address_components.pop(); },
     r => { r.address_components[0].long_name = "1-3號924"; },
     r => { r.formatted_address = r.formatted_address.replace("1-2", "1-3"); },
-    r => { r.geometry.location_type = "RANGE_INTERPOLATED"; },
     r => { r.address_components[0].inferred = true; }
   ]) {
     result = postalSuffixResult();
@@ -174,15 +174,15 @@ test("retries a village-form address without the village while preserving city, 
   assert.deepEqual(calls.map(call => new URL(call.url).searchParams.get("address")), [input]);
 });
 
-test("village retry never accepts a different road, house, town, partial result or ambiguity", async t => {
+test("village retry never accepts a different road, house, town or ambiguity", async t => {
   const input = "屏東縣東港鎮共和里中山路5號";
   const result = geocodeResult({ formatted_address: "928台灣屏東縣東港鎮興台里中山路5號" });
   result.address_components[4].long_name = "5";
   result.address_components.push({ long_name: "興台里", types: ["neighborhood"] });
   let results;
   t.mock.method(globalThis, "fetch", async () => Response.json({ status: "OK", results }));
+  // v5.11.3：partial_match 但鄉鎮路名門牌全佐證改接受，不再列入拒絕。
   for (const invalid of [
-    [{ ...result, partial_match: true }],
     [{ ...result, formatted_address: "屏東縣東港鎮中山路6號" }],
     [{ ...result, formatted_address: "屏東縣東港鎮中正路5號" }],
     [{ ...result, formatted_address: "屏東縣潮州鎮中山路5號" }],
@@ -204,7 +204,11 @@ test("village retry does not run on provider errors", async t => {
 });
 
 test("does not skip a mismatching first address to auto-select a later result", async t => {
-  stub(t, { geocode: [geocodeResult({ partial_match: true }), geocodeResult({ place_id: "second" })] });
+  // v5.11.3：第一筆 partial 但全佐證改接受第一筆；此處第一筆門牌不符，
+  // 仍不可跳選第二筆。
+  const mismatching = geocodeResult({ formatted_address: "928台灣屏東縣東港鎮中山路99號" });
+  mismatching.address_components[4].long_name = "99";
+  stub(t, { geocode: [mismatching, geocodeResult({ place_id: "second" })] });
   await assert.rejects(validateLocation(ADDRESS, "test-key"), error =>
     error.code === "LOCATION_UNVERIFIED" && error.confirmationMessage.includes("請確認地點"));
 });
@@ -272,13 +276,11 @@ test("nearby name scores below the acceptance threshold still require confirmati
 });
 
 for (const [name, query, result] of [
-  ["partial match", ADDRESS, geocodeResult({ partial_match: true })],
   ["conflicting city", "台北市中山路12號", geocodeResult()],
   ["conflicting district", "屏東縣潮州鎮中山路12號", geocodeResult()],
   ["inferred house number", "屏東縣東港鎮中山路", geocodeResult()],
   ["different road", "屏東縣東港鎮新中山路12號", geocodeResult()],
   ["different number", "屏東縣東港鎮中山路2號", geocodeResult()],
-  ["interpolated number", ADDRESS, geocodeResult({ geometry: { location: { lat: 22.465, lng: 120.45 }, location_type: "RANGE_INTERPOLATED" } })],
   ["missing coordinates", ADDRESS, geocodeResult({ geometry: {} })],
   ["missing id", ADDRESS, geocodeResult({ place_id: "" })],
   ["blank id", ADDRESS, geocodeResult({ place_id: " " })],

@@ -310,6 +310,9 @@ const humanHandoffUnanswered = new Map();
 const handoffNoteEvents = new WeakSet();
 const dailyFareQuoteIntents = new Map();
 const fareQuoteFailureCounts = new Map();
+// v5.11.3：地點驗證失敗獨立計數（與問價引導計數分開，避免還沒給
+// 地點的引導累積造成第一次驗證失敗就誤轉真人）。
+const locationValidationFailureCounts = new Map();
 const pendingRideConfirmations = new Map();
 const pendingRideConfirmationExpiries = new Map();
 const pendingQuoteOrders = new Map();
@@ -1796,7 +1799,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.2 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.3 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1857,7 +1860,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.2",
+    version: "5.11.3",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1882,7 +1885,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.2",
+      backendVersion: "5.11.3",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2489,6 +2492,24 @@ async function handleText(event) {
   if (event.source?.type === "user" &&
       typeof classifyNonLocationPhrase === "function") {
     const phrase = classifyNonLocationPhrase(incomingText);
+    if (phrase?.kind === "complaint") {
+      // v5.11.3：客人已提供完整地址卻被反覆擋下（我已經提供完整的了）：
+      // 不是地點、不再要求重傳，直接轉真人確認已提供的地址。
+      if (typeof clearPendingRideFormState === "function") clearPendingRideFormState(event);
+      if (typeof resetFareQuoteFailures === "function") resetFareQuoteFailures(event);
+      if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
+      try {
+        if (typeof startHumanHandoff === "function" &&
+            typeof getLineSourceKey === "function") {
+          await startHumanHandoff(getLineSourceKey(event), "location-complaint");
+        }
+      } catch (error) {
+        console.error("Location complaint human handoff failed:", error);
+      }
+      return reply(event.replyToken,
+        "不好意思讓您重複提供，已轉真人客服協助確認，請稍等喔，不用再重傳地址了。",
+        { event, meta: { diagnostics: { reason: "location_complaint_escalated" } } });
+    }
     const inFormState = Boolean(getPendingMapsPickup(event) ||
       getPendingRideFormReply(event) || getPendingRideConfirmation(event) ||
       getPendingQuoteOrder(event));
@@ -3251,6 +3272,9 @@ function classifyMutedText(event, incomingText) {
   const input = String(incomingText || "").trim();
   if (!input) return "human";
   if (typeof isShortAckText === "function" && isShortAckText(input)) return "human";
+  // v5.11.3：抱怨短語（我已經提供完整的了）靜音期間歸真人，不當地點搶答。
+  if (typeof classifyNonLocationPhrase === "function" &&
+      classifyNonLocationPhrase(input)?.kind === "complaint") return "human";
   // 已轉真人/靜音時裸日期時間等真人，不觸發預約引導；
   // 明確說「想預約明天4:30」仍歸 ride 照常記下。
   if (typeof isBareReservationTimeText === "function" &&
@@ -3347,6 +3371,19 @@ function noteFareQuoteFailure(event) {
 function resetFareQuoteFailures(event) {
   const key = getDailyFareQuoteIntentKey(event);
   if (key) fareQuoteFailureCounts.delete(key);
+}
+
+function noteLocationValidationFailure(event) {
+  const key = getDailyFareQuoteIntentKey(event);
+  if (!key) return 1;
+  const failures = (locationValidationFailureCounts.get(key) || 0) + 1;
+  locationValidationFailureCounts.set(key, failures);
+  return failures;
+}
+
+function resetLocationValidationFailures(event) {
+  const key = getDailyFareQuoteIntentKey(event);
+  if (key) locationValidationFailureCounts.delete(key);
 }
 
 // AI 客服層：只接個人聊天；無金鑰/失敗時回傳 false，呼叫端照舊回歡迎/引導文字。
@@ -3553,8 +3590,38 @@ async function replyEscalationByRule(event, incomingText, rideConfirmation) {
 }
 
 // 明確表單/路線地點驗證不過：回引導文字請補完整地點；舊 pending 保留。
+// v5.11.3：連續驗證失敗第 2 次起轉真人（獨立驗證失敗計數器，
+// 成功驗證即重置），不再無限回「無法確認地點」擋客人重傳完整地址。
 async function replyUnverifiedRideGuidance(event, rideConfirmation, parsed) {
   const diagnostics = locationDiagnosticsByEvent.get(event) || null;
+  // 只計真的提供了地點/地址的驗證失敗；純時間/問句誤入路線解析
+  // （例：一樣20:30左右到嗎）不累積，避免污染下一次表單失敗計數。
+  const locationLike = /(?:路|街|大道|巷|弄|號|站|碼頭|機場|醫院|學校|宮|廟|市場|鄉|鎮|區|村|里)/u
+    .test(`${parsed?.pickup || ""}${parsed?.destination || ""}`);
+  const failures = locationLike &&
+      typeof noteLocationValidationFailure === "function"
+    ? noteLocationValidationFailure(event) : 0;
+  if (failures >= 2) {
+    if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
+    if (typeof clearPendingRideFormReply === "function") clearPendingRideFormReply(event);
+    try {
+      if (typeof startHumanHandoff === "function" &&
+          typeof getLineSourceKey === "function") {
+        await startHumanHandoff(getLineSourceKey(event),
+          "location-validation-unresolved");
+      }
+    } catch (error) {
+      console.error("Location validation human handoff failed:", error);
+    }
+    const reminder = rideConfirmation
+      ? "\n您原來的待確認叫車還在，真人客服會一併跟您確認。"
+      : "";
+    return reply(event.replyToken,
+      "不好意思，我還是無法確認您的上下車地點，已轉真人客服協助，請稍等喔。" +
+      `您提供的地址真人客服會一併確認，不用再重傳喔。${reminder}`,
+      { event, meta: { diagnostics: { ...(diagnostics || {}),
+        reason: "location_validation_escalated", failures } } });
+  }
   const meta = diagnostics ? { diagnostics } : {};
   const reminder = rideConfirmation
     ? "\n您原來的待確認叫車還在，要叫車請輸入\"1\"，不要叫車請輸入\"2\"。"
@@ -3585,14 +3652,29 @@ function isReservationOnlyText(text, reservation) {
 
 // fare-intent 下解析不出地點或地點驗證不過：不要沉默，引導客人補地點並保留 intent。
 // 連續失敗第 3 次起改走 AI 客服層；AI 未啟用/無回覆則轉人工提示，避免客人卡死。
+// v5.11.3：已提供地點但驗證失敗（unverified）第 2 次起直接轉真人，
+// 不再要求客人重傳完整地址；單純還沒給地點的引導維持第 3 次門檻。
 async function replyFareQuoteGuidance(event, incomingText, unverified = false) {
   rememberFareQuoteIntent(event);
   const failures = noteFareQuoteFailure(event);
+  // 只計真的提供了地點/地址的驗證失敗；純問價/招呼（多少錢/你好）
+  // 走既有引導計數與 AI 層，不累積驗證失敗計數。
+  const validationFailures = unverified &&
+      /(?:到|至|前往|路|街|大道|巷|弄|號|站|碼頭|機場|醫院|學校|宮|廟|市場|鄉|鎮|區|村|里)/u
+        .test(String(incomingText || "")) &&
+      typeof noteLocationValidationFailure === "function"
+    ? noteLocationValidationFailure(event) : 0;
   const diagnostics = locationDiagnosticsByEvent.get(event) || null;
   const meta = diagnostics ? { diagnostics } : {};
-  if (failures >= 3) {
+  if (failures >= 3 || validationFailures >= 2) {
     resetFareQuoteFailures(event);
-    if (await replyAiCustomerService(event, incomingText)) return;
+    // 驗證失敗未達 2 次時先走 AI 客服層（既有行為）；第 2 次驗證
+    // 失敗直接轉真人，AI 無法驗證地址，不再迴圈引導重傳。
+    if (validationFailures < 2 &&
+        await replyAiCustomerService(event, incomingText)) return;
+    if (typeof resetLocationValidationFailures === "function") {
+      resetLocationValidationFailures(event);
+    }
     try {
       await startHumanHandoff(getLineSourceKey(event), "fare-quote-unresolved");
     } catch (error) {
@@ -3694,6 +3776,26 @@ async function handleSingleAddressPickup(event, address, options = {}) {
   } catch (error) {
     const diagnostics = { ...(error.diagnostics || { reason: "pickup_unverified" }), side: "pickup" };
     locationDiagnosticsByEvent.set(event, diagnostics);
+    // v5.11.3：單一上車地點連續驗證失敗第 2 次起轉真人，不無限迴圈。
+    const failures = typeof noteLocationValidationFailure === "function"
+      ? noteLocationValidationFailure(event) : 1;
+    if (failures >= 2) {
+      if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
+      if (typeof clearPendingRideFormReply === "function") clearPendingRideFormReply(event);
+      try {
+        if (typeof startHumanHandoff === "function" &&
+            typeof getLineSourceKey === "function") {
+          await startHumanHandoff(getLineSourceKey(event),
+            "location-validation-unresolved");
+        }
+      } catch (handoffError) {
+        console.error("Location validation human handoff failed:", handoffError);
+      }
+      return reply(event.replyToken,
+        "不好意思，我還是無法確認您的上車地點，已轉真人客服協助，請稍等喔，不用再重傳地址了。",
+        { event, meta: { diagnostics: { ...diagnostics,
+          reason: "location_validation_escalated", failures } } });
+    }
     if (options.allowLocationNotice && error.confirmationMessage &&
         typeof replyLocationClarificationOnce === "function") {
       return replyLocationClarificationOnce(event, error.confirmationMessage);
@@ -3702,6 +3804,7 @@ async function handleSingleAddressPickup(event, address, options = {}) {
       `目前無法確認上車地點「${address}」，請提供鄉鎮市區＋完整名稱或地址（路名與門牌），或傳 Google Maps 連結、LINE 定位給我。`,
       { event, meta: { diagnostics } });
   }
+  if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
   const label = String(options.label || verified.formattedAddress || address)
     .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, "");
   verified = { ...verified, query: label };
@@ -4123,12 +4226,33 @@ async function handleMapsPickupDestination(event, incomingText) {
   } catch (error) {
     const diagnostics = { ...(error.diagnostics || {}), side: "destination" };
     locationDiagnosticsByEvent.set(event, diagnostics);
+    // v5.11.3：補下車地點連續驗證失敗第 2 次起轉真人，不無限迴圈。
+    const failures = typeof noteLocationValidationFailure === "function"
+      ? noteLocationValidationFailure(event) : 1;
+    if (failures >= 2) {
+      if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
+      if (typeof clearPendingMapsPickup === "function") clearPendingMapsPickup(event);
+      try {
+        if (typeof startHumanHandoff === "function" &&
+            typeof getLineSourceKey === "function") {
+          await startHumanHandoff(getLineSourceKey(event),
+            "location-validation-unresolved");
+        }
+      } catch (handoffError) {
+        console.error("Location validation human handoff failed:", handoffError);
+      }
+      return reply(event.replyToken,
+        `上車地點「${pending.label}」已收到，下車地點我還是無法確認，已轉真人客服協助，請稍等喔，不用再重傳地址了。`,
+        { event, meta: { diagnostics: { ...diagnostics,
+          reason: "location_validation_escalated", failures } } });
+    }
     return reply(
       event.replyToken,
       `上車地點「${pending.label}」已收到，但我無法確認下車地點「${destinationCandidate}」。\n請提供更完整的下車地點（鄉鎮市區＋完整名稱或地址）。`,
       { event, meta: { diagnostics } }
     );
   }
+  if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
   const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
   const customer = await upsertCustomerByLineId(typeof fleetCustomerLineId === "function"
         ? fleetCustomerLineId((typeof currentFleet === "function" ? currentFleet : () => "otz")(event), event.source?.userId)
@@ -4205,7 +4329,15 @@ function hasFareQuoteIntentToday(event) {
 
 async function getVerifiedRideInput(parsed, event) {
   try {
-    return await validateRideLocations(parsed, process.env.GOOGLE_MAPS_API_KEY);
+    const verified = await validateRideLocations(parsed, process.env.GOOGLE_MAPS_API_KEY);
+    // v5.11.3：驗證成功即重置連續失敗計數，避免舊失敗累積誤轉真人。
+    if (event && typeof resetFareQuoteFailures === "function") {
+      resetFareQuoteFailures(event);
+    }
+    if (event && typeof resetLocationValidationFailures === "function") {
+      resetLocationValidationFailures(event);
+    }
+    return verified;
   } catch (error) {
     if (event && error.diagnostics) locationDiagnosticsByEvent.set(event, error.diagnostics);
     if (event && error.confirmationMessage) await replyLocationClarificationOnce(event, error.confirmationMessage);
@@ -4235,6 +4367,11 @@ async function replyLocationClarificationOnce(event, message) {
 function rememberPendingRideFormReply(event, allowLocationNotice = false) {
   const key = getRideConfirmationKey(event);
   if (!key) return;
+  // v5.11.3：新表單流程開始，驗證失敗計數重新起算，避免先前無關
+  // 訊息的失敗累積造成第一次表單失敗就誤轉真人。
+  if (typeof resetLocationValidationFailures === "function") {
+    resetLocationValidationFailures(event);
+  }
   cleanupPendingRideFormReplies();
   pendingRideFormReplies.set(key, { createdAt: Date.now(), allowLocationNotice, locationNoticeSent: false });
 }
@@ -8767,7 +8904,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.2",
+    version: "5.11.3",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
