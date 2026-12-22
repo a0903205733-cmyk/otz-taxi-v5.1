@@ -1803,7 +1803,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.22 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.23 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1864,7 +1864,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.22",
+    version: "5.11.23",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1889,7 +1889,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.22",
+      backendVersion: "5.11.23",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -6045,7 +6045,7 @@ app.post("/api/guest/orders", async (req, res) => {
   }
 
   const order = created.order;
-  // v5.11.22：叫車頁派群組開關（預設暫停）。暫停時建單/摘要/後台照常，
+  // v5.11.23：叫車頁派群組開關（預設開啟，後台可關）。暫停時建單/摘要/後台照常，
   // 只不派進派單群組；旗標存 extras 供取消時判斷是否需通知群組。
   const guestDispatchToGroup = config.dispatch_to_group === true;
   await withV570State(async state => {
@@ -6211,7 +6211,7 @@ app.post("/api/guest/orders/cancel", async (req, res) => {
     extra: { source: "guest_web", cancellation_fee: cancellationFee }
   });
   // 通知派單群組勿前往；失敗不回滾取消，後台事件已提示人工確認。
-  // v5.11.22：未派進群組的叫車頁訂單取消時不通知群組。
+  // v5.11.23：未派進群組的叫車頁訂單取消時不通知群組。
   let notifyFailed = false;
   try {
     if (extras?.guest?.group_dispatched !== false) {
@@ -9084,7 +9084,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.22",
+    version: "5.11.23",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

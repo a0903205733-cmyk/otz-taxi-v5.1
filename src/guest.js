@@ -87,9 +87,9 @@ export function parseGuestConfig(settings = {}, env = process.env) {
   }
   return {
     enabled: envEnabled || raw.enabled === true,
-    // v5.11.22：叫車頁訂單派進派單群組開關，預設暫停（false）；
+    // v5.11.23：叫車頁訂單派進派單群組開關，預設開啟；後台可關（false）；
     // 建單/摘要 push/後台照常，LINE 聊天叫車不受影響。
-    dispatch_to_group: raw.dispatch_to_group === true,
+    dispatch_to_group: raw.dispatch_to_group !== false,
     contact_url: cleanHttpsUrl(raw.contact_url),
     contact_urls: contactUrls
   };
@@ -119,7 +119,7 @@ export function normalizeGuestConfigInput(value) {
   return {
     value: {
       enabled: raw.enabled,
-      dispatch_to_group: raw.dispatch_to_group === true,
+      dispatch_to_group: raw.dispatch_to_group !== false,
       contact_url: contactUrl,
       contact_urls: contactUrls
     }

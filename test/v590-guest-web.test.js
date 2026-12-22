@@ -29,7 +29,7 @@ const guestPage = fs.readFileSync(
 const adminPage = fs.readFileSync(
   new URL("../public/admin/index.html", import.meta.url), "utf8");
 
-test("version 5.9.1", () => assert.equal(pkg.version, "5.11.22"));
+test("version 5.9.1", () => assert.equal(pkg.version, "5.11.23"));
 
 test("guest entry defaults closed, admin switch opens", () => {
   assert.equal(parseGuestConfig({}, {}).enabled, false);
@@ -41,7 +41,7 @@ test("guest entry defaults closed, admin switch opens", () => {
     "客服連結須為 https 網址");
   assert.deepEqual(normalizeGuestConfigInput(
     { enabled: false, contact_url: "https://example.com/help" }).value,
-    { enabled: false, dispatch_to_group: false, contact_url: "https://example.com/help", contact_urls: {} });
+    { enabled: false, dispatch_to_group: true, contact_url: "https://example.com/help", contact_urls: {} });
 });
 
 test("guest ride input validation", () => {

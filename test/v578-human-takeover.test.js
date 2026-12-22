@@ -20,7 +20,7 @@ function loadFunctions(context, names) {
   return context;
 }
 
-test("version 5.8.4", () => assert.equal(pkg.version, "5.11.22"));
+test("version 5.8.4", () => assert.equal(pkg.version, "5.11.23"));
 
 test("non-location phrases classified; real locations not", () => {
   assert.equal(classifyNonLocationPhrase("上車通知").kind, "notice");
