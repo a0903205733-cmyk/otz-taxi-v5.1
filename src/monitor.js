@@ -74,7 +74,7 @@ export function evaluateMonitor({
         !isFutureReservationAt(order, now)) {
       findings.push({ type: "dispatch_miss_streak", severity: "critical",
         order_id: Number(order.id), action: "alert", age_ms: age,
-        message: `連續 ${dispatchMissCount(offer)} 位司機未接單，請後台關注並擴大派單` });
+        message: `連續 ${dispatchMissCount(offer)} 位司機未接單，請後台關注` });
     }
 
     // 預約單到期檢查（未來預約單只看到期時間，不進即時卡單判定）

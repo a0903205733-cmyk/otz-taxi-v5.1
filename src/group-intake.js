@@ -24,7 +24,13 @@ export function isIntakeOrder(order) {
 export function formatIntakeDispatch(order) {
   if (!isIntakeOrder(order)) return null;
   const notes = String(order.ride_details).split(/\r?\n/u).slice(1)
-    .map(line => sanitizeDispatchField(line)).filter(Boolean);
+    .map(line => sanitizeDispatchField(line)).filter(Boolean)
+    // v5.9.2：派單群組不顯示客人資訊，姓名/電話遮罩。
+    .filter(line => !/^(?:來源|聯絡姓名|聯絡電話|客人姓名|客人電話|姓名|電話|手機|聯絡方式|LINE\s*ID)[：:]/iu.test(line))
+    .map(line => line
+      .replace(/(?:聯絡姓名|客人姓名|姓名)[：:]\s*[^\s，,、；;]+/gu, "姓名：***")
+      .replace(/(?:\+?886[- ]?|0)9\d{2}[- ]?\d{3}[- ]?\d{3}/gu, "09**-***-***")
+      .replace(/(?:電話|手機|聯絡方式)[：:]\s*[\d+\- ]{6,}/gu, "電話：***"));
   return [
     `訂單：01-${String(order.id).padStart(5, "0")}`,
     "60/20/2",

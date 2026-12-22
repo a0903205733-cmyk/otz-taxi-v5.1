@@ -1069,7 +1069,7 @@ async function deductRebateForOrder(order, finalFare) {
 // ---- 單人遞補派單引擎（硬規則）----
 // 同一訂單同一時間只派給一個司機（20 分鐘車程內最近、餘額足夠者）；
 // 拒絕或 15 秒逾時後遞補下一位最近的；已拒絕/逾時者不再派同一張；
-// 全部派完無人接 → 回尋車中、後台事件＋擴大通知 LINE 群組。
+// 全部派完無人接 → 回尋車中、後台事件（不另發群組訊息）。
 // 狀態存 settings.dispatch_offers_v570，寫入走 settings 鎖序列化；
 // 候選搜尋（ETA）在鎖外進行，提交時在鎖內驗證狀態未被他人推進。
 const DISPATCH_OFFERS_SETTING = "dispatch_offers_v570";
@@ -1211,37 +1211,15 @@ function scheduleDispatchTimeout(order, offer) {
   dispatchTimers.set(String(order.id), timer);
 }
 
-// 擴大通知 LINE 群組（10 分鐘節流，claim 在鎖內原子完成防重複燒額度）。
+// v5.9.2 使用者定案：不再發第二則擴大派單訊息到群組，
+// 只維持一般派單格式一則；無人接只示警後台並繼續 App 遞補。
 async function expandDispatchToGroups(order, offer, reason = "exhausted") {
-  let claimed = false;
-  await withDispatchOffers(async fresh => {
-    const current = fresh[String(order.id)];
-    const lastNotified = Date.parse(
-      current?.exhausted_notified_at || offer?.exhausted_notified_at || "");
-    if (Number.isFinite(lastNotified) &&
-        Date.now() - lastNotified < 10 * 60 * 1000) return;
-    if (current) current.exhausted_notified_at = new Date().toISOString();
-    claimed = true;
-  }).catch(() => {});
-  if (!claimed) return false;
-  const groupIds = typeof getDispatchGroupIds === "function"
-    ? getDispatchGroupIds() : [];
-  if (!groupIds.length ||
-      typeof pushDispatchLineMessages !== "function") return false;
-  const headline = reason === "miss_streak"
-    ? "⚠️ 擴大派單（連續 5 位司機未接）"
-    : "⚠️ 擴大派單（App 司機皆未接）";
-  const text = `${headline}\n` +
-    (typeof formatDispatchOrderText === "function"
-      ? formatDispatchOrderText(order)
-      : `訂單：${orderNo(order)}\n上車：${order.pickup}\n下車：${order.destination}`);
-  await pushDispatchLineMessages(groupIds, text, { orderId: order.id });
-  return true;
+  return false;
 }
 
 // 連續 5 位司機沒接示警（v5.7.7）：即時處置（monitor_alert）＋
 // 監控事件紀錄（recordMonitorAction → 後台監控區塊＋audit monitor.*），
-// 並擴大 LINE 群組；示警旗標在鎖內 claim，只發一次。呼叫時下一位
+// 示警旗標在鎖內 claim，只發一次。呼叫時下一位
 // 已派/已 exhausted，示警不擋繼續派單。
 async function maybeAlertDispatchMissStreak(order, offer) {
   if (!shouldAlertDispatchMissStreak(offer)) return false;
@@ -1256,7 +1234,7 @@ async function maybeAlertDispatchMissStreak(order, offer) {
   if (!claimed) return false;
   const count = dispatchMissCount(claimed);
   const message = `${orderNo(order)} 連續 ${count} 位司機拒絕/逾時未接，` +
-    "已示警後台並繼續派單/擴大群組";
+    "已示警後台並繼續派單";
   emitAdminEvent("monitor_alert", {
     order_id: Number(order.id), order_no: orderNo(order),
     title: "🚨 連續 5 位司機未接單",
@@ -1394,8 +1372,8 @@ async function ensureDispatchOfferInner(order, { force = false } = {}) {
   return committed;
 }
 
-// 全部派完無人接：回尋車中（訂單維持 pending）、後台事件、
-// 擴大通知 LINE 群組（10 分鐘內不重複擴大通知同一張）。
+// 全部派完無人接：回尋車中（訂單維持 pending）、後台事件；
+// 不另發擴大派單訊息到群組（v5.9.2）。
 // v5.7.5：App 司機池與 LINE 派單群組同為三車隊共用池；群組
 // 接單回報（handleDispatchBotTagged）不綁司機帳號、不扣儲值回金
 // （completeDispatchOrder 無 assigned_driver_id），App 接單則依
@@ -1405,7 +1383,7 @@ async function onDispatchExhausted(order, offer) {
     order_id: Number(order.id), order_no: orderNo(order),
     title: "派單無人接",
     message: `${orderNo(order)} 已派 ${offer?.attempt || 0} 位司機皆未接，` +
-      "回尋車中並擴大通知 LINE 群組",
+      "回尋車中，繼續派單",
     extra: { attempt: offer?.attempt || 0 }
   });
   await expandDispatchToGroups(order, offer, "exhausted");
@@ -1807,7 +1785,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.9.1 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.9.2 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1868,7 +1846,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.9.1",
+    version: "5.9.2",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1893,7 +1871,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.9.1",
+      backendVersion: "5.9.2",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -8415,7 +8393,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.9.1",
+    version: "5.9.2",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -9218,6 +9196,15 @@ function sanitizeRideDetailsForDispatch(details) {
     .map(line => line.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu, " ").replace(/\s+/gu, " ").trim())
     .filter(Boolean)
     .filter(line => !/^來源車隊[：:]/u.test(line) && !/^客人網頁冪等[：:]/u.test(line) && !/^(?:備註[：:])?上車地點由客人提供(?:地址)?$/u.test(line))
+    // v5.9.2：派單群組不顯示客人資訊（來源/聯絡姓名/電話等整行刪除，
+    // 後台與訂單資料仍保留）；特殊需求/備註內含姓名電話另外遮罩。
+    .filter(line => !/^(?:來源|聯絡姓名|聯絡電話|客人姓名|客人電話|姓名|電話|手機|聯絡方式|LINE\s*ID)[：:]/iu.test(line))
+    .map(line => line
+      .replace(/(?:聯絡姓名|客人姓名|姓名)[：:]\s*[^\s，,、；;]+/gu, "姓名：***")
+      .replace(/(?:我叫|我是|客人是|聯絡人)[：:]?\s*[\u4e00-\u9fff]{2,4}(?=\s|，|,|、|；|;|$)/gu, "客人***")
+      .replace(/(?:\+?886[- ]?|0)9\d{2}[- ]?\d{3}[- ]?\d{3}/gu, "09**-***-***")
+      .replace(/(?:電話|手機|聯絡方式)[：:]\s*[\d+\- ]{6,}/gu, "電話：***")
+      .replace(/\b0\d{1,3}[- ]\d{3,4}[- ]?\d{4}\b/gu, "***-***-****"))
     .filter((line, index, lines) => lines.indexOf(line) === index)
     .slice(0, 8)
     .map(line => line.slice(0, 120))

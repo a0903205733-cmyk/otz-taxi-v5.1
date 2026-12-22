@@ -566,11 +566,10 @@ test("S85 逾時掃描遞補＋連續未接計次", () => {
   assert.match(serverSource, /recordDriverMiss\(state, expiredDriverId, order\.id, "timeout"\)/);
   assert.match(serverSource, /notifyOfferRemoved\(order\.id, expiredDriverId, "timeout"\)/);
 });
-test("S86 派完擴大通知 LINE 群組＋後台事件（10 分鐘防重複）", () => {
+test("S86 派完只示警後台、不另發擴大派單群組訊息（v5.9.2）", () => {
   assert.match(serverSource, /emitAdminEvent\("dispatch_exhausted"/);
-  assert.match(serverSource, /擴大派單（App 司機皆未接）/);
-  assert.match(serverSource, /pushDispatchLineMessages\(groupIds, text/);
-  assert.match(serverSource, /10 \* 60 \* 1000/);
+  assert.doesNotMatch(serverSource, /擴大派單（App 司機皆未接）/);
+  assert.doesNotMatch(serverSource, /擴大派單（連續 5 位司機未接）/);
 });
 test("S87 後台顯示派給誰/第幾位/倒計時", () => {
   assert.match(serverSource, /dispatch_offer: offer \? \{/);

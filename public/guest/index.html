@@ -80,16 +80,8 @@
       <option value="seven_seater">七人座</option>
     </select>
 
-    <div class="grid">
-      <div>
-        <label for="name">聯絡姓名（選填）</label>
-        <input id="name" autocomplete="name" placeholder="例：陳先生">
-      </div>
-      <div>
-        <label for="phone">聯絡電話</label>
-        <input id="phone" autocomplete="tel" inputmode="tel" placeholder="09xxxxxxxx">
-      </div>
-    </div>
+    <label for="phone">聯絡電話</label>
+    <input id="phone" autocomplete="tel" inputmode="tel" placeholder="09xxxxxxxx">
 
     <label for="needs">特殊需求（選填）</label>
     <textarea id="needs" placeholder="例：輪椅、兒童座椅、寵物、行李較大"></textarea>
@@ -179,7 +171,6 @@ function collectInput() {
     passengers: Number($("passengers").value),
     luggage: Number($("luggage").value),
     vehicle_type: $("vehicleType").value,
-    name: $("name").value.trim(),
     phone: $("phone").value.trim(),
     needs: $("needs").value.trim(),
     note: $("note").value.trim()
@@ -192,7 +183,7 @@ function invalidateQuote() {
   $("quoteCard").hidden = true;
 }
 for (const id of ["pickup","destination","scheduledAt","passengers",
-  "luggage","vehicleType","name","phone","needs","note"]) {
+  "luggage","vehicleType","phone","needs","note"]) {
   $(id).addEventListener("input", invalidateQuote);
   $(id).addEventListener("change", () => { invalidateQuote(); updateContact(); });
 }

@@ -130,7 +130,7 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
     return { error: "行李件數不正確" };
   }
 
-  const name = cleanText(body.name, 40);
+  // v5.9.2：客人頁不收姓名，後端不要求、不儲存、不顯示。
   const phone = String(body.phone || "").replace(/[\s()-]/gu, "").trim();
   if (!/^09\d{8}$/u.test(phone) && !/^0\d{8,9}$/u.test(phone)) {
     return { error: "請輸入正確聯絡電話（司機聯絡用）" };
@@ -162,7 +162,6 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
       passengers,
       vehicle_type: vehicleType,
       luggage,
-      name,
       phone,
       needs,
       note,
@@ -306,7 +305,6 @@ export function guestCancellationFee(order, fareSettings = {}, now = Date.now())
 export function buildGuestRideDetails(input, idempotencyHash) {
   const lines = [
     `來源：${GUEST_SOURCE_LABEL}`,
-    input.name ? `聯絡姓名：${input.name}` : null,
     input.luggage > 0 ? `行李：${input.luggage} 件` : null,
     input.needs ? `特殊需求：${input.needs}` : null,
     input.note ? `備註：${input.note}` : null,

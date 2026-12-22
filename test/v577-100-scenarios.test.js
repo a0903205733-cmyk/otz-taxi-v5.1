@@ -253,18 +253,18 @@ test("S035 派單：5連沒接示警後繼續派第6位、示警只發一次", (
   assert.equal(v570.shouldAlertDispatchMissStreak(sixth), false);
   assert.match(server, /maybeAlertDispatchMissStreak/);
 });
-test("S036 派單：5連沒接示警進即時處置＋監控事件並擴大群組（節流防重複燒額度）", () => {
+test("S036 派單：5連沒接示警進即時處置＋監控事件只示警後台不發群組（v5.9.2）", () => {
   assert.match(server, /dispatch_miss_streak/);
   assert.match(server, /recordMonitorAction\(\{ type: "dispatch_miss_streak"/);
   assert.match(server, /emitAdminEvent\("monitor_alert"/);
   assert.match(server, /expandDispatchToGroups/);
-  assert.match(server, /exhausted_notified_at/);
+  assert.doesNotMatch(server, /擴大派單（連續 5 位司機未接）/);
 });
-test("S037 派單：全部派完exhausted回尋車中＋擴大LINE群組", () => {
+test("S037 派單：全部派完exhausted回尋車中、不另發群組訊息（v5.9.2）", () => {
   const done = makeDispatchOffer(markOfferTried(makeDispatchOffer(null, 7, T0), 7, "rejected"), null, T0 + 3000);
   assert.equal(done.status, "exhausted");
   assert.match(server, /onDispatchExhausted/);
-  assert.match(server, /擴大派單/);
+  assert.doesNotMatch(server, /擴大派單（App 司機皆未接）/);
 });
 test("S038 派單：只有目前被派司機可接單、未被派拒絕不計次", () => {
   assert.match(server, /code: "NOT_OFFERED"/);
