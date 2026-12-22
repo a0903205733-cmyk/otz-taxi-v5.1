@@ -12,7 +12,7 @@ export const GUEST_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const FLEETS = new Set(["otz", "ntr", "syd"]);
 const VEHICLE_TYPES = new Set(["standard", "suv", "seven_seater"]);
-// v5.11.19 點選式叫車頁：服務類型與備註勾選白名單（自有實作）。
+// v5.11.20 點選式叫車頁：服務類型與備註勾選白名單（自有實作）。
 export const GUEST_SERVICE_TYPES = {
   ride: "叫車", reservation: "預約叫車", airport: "機場接送",
   charter: "包車", carpool: "拼車共乘"
@@ -374,7 +374,10 @@ export function buildGuestRideDetails(input, idempotencyHash) {
       ? `勾選需求：${input.option_labels.join("、")}` : null,
     input.pickup_location ? "上車方式：使用目前位置" : null,
     input.luggage > 0 ? `行李：${input.luggage} 件` : null,
-    input.needs ? `特殊需求：${input.needs}` : null,
+    (() => { const opts = new Set(input.option_labels || []);
+      const extra = String(input.needs || "").split("、").map(x => x.trim())
+        .filter(x => x && !opts.has(x));
+      return extra.length ? `特殊需求：${[...new Set(extra)].join("、")}` : null; })(),
     input.note ? `備註：${input.note}` : null,
     // 冪等標記只存 hash，settings 紀錄遺失時可由訂單反查防重複建單；
     // 派單訊息會過濾此行（sanitizeRideDetailsForDispatch）。

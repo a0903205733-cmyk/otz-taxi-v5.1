@@ -29,7 +29,7 @@ const guestPage = fs.readFileSync(
 const adminPage = fs.readFileSync(
   new URL("../public/admin/index.html", import.meta.url), "utf8");
 
-test("version 5.9.1", () => assert.equal(pkg.version, "5.11.19"));
+test("version 5.9.1", () => assert.equal(pkg.version, "5.11.20"));
 
 test("guest entry defaults closed, admin switch opens", () => {
   assert.equal(parseGuestConfig({}, {}).enabled, false);
@@ -181,7 +181,7 @@ test("guest API routes, dispatch and admin switch wired", () => {
 
 test("guest page covers quote confirm status cancel contact", () => {
   for (const text of [
-    "預估金額", "確定叫車", "尋車中", "取消訂單", "聯絡客服",
+    "我想叫車", "確認下單", "尋車中", "取消訂單", "聯絡客服",
     "實際應收以司機跳錶與後端結算為準", "不提供即時車輛追蹤",
     "/api/guest/quote", "/api/guest/orders", "/api/guest/orders/status",
     "/api/guest/orders/cancel", "idempotency_key"

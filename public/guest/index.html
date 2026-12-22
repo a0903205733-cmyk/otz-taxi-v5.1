@@ -42,13 +42,14 @@
   .bottomnav button{background:none;border:0;color:var(--muted);padding:12px 4px calc(12px + env(safe-area-inset-bottom));font-size:15px;font-weight:800;cursor:pointer}
   .bottomnav button.on{color:#4ade80}
   [hidden]{display:none!important}
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}.modal-overlay[hidden]{display:none}.modal-card{width:100%;max-width:480px;max-height:90vh;overflow:auto}
 </style>
 </head>
 <body>
 <main>
   <header>
     <h1 id="brandTitle">🚕 OTZ車隊叫車</h1>
-    <div class="sub">點選服務與地點，先看預估金額再確定叫車。實際應收以司機跳錶與後端結算為準。</div>
+    <div class="sub">點選服務與地點，點「我想叫車」看預估金額，確認後下單。實際應收以司機跳錶與後端結算為準。</div>
   </header>
 
   <section class="card" id="accountCard">
@@ -159,20 +160,20 @@
     <input id="phone" autocomplete="tel" inputmode="tel" placeholder="09xxxxxxxx">
 
     <div class="error" id="errorBox"></div>
-    <button class="secondary" id="quoteButton" type="button">💰 預估金額</button>
+    <button class="primary confirm" id="quoteButton" type="button">🚕 我想叫車</button>
     <a class="button" id="contactButton" href="#" target="_blank" rel="noopener">聯絡客服</a>
   </section>
 
-<section class="card" id="quoteCard" hidden>
+<div class="modal-overlay" id="quoteModal" hidden><section class="card modal-card" id="quoteCard">
     <div class="meta">預估車資（已套用車隊低消與加價）</div>
     <div class="fare" id="quoteFare">—</div>
     <div class="meta" id="quoteDetail"></div>
     <div class="notice small" style="margin-top:12px">
       此為預估金額，不是固定價；實際應收以司機跳錶與後端結算為準。預約不保證有車，我們會提早媒合。
     </div>
-    <button class="primary confirm" id="confirmButton" type="button">確定叫車</button>
-    <button class="secondary" id="editButton" type="button">修改資料</button>
-  </section>
+    <button class="primary confirm" id="confirmButton" type="button">確認下單</button>
+    <button class="secondary" id="editButton" type="button">取消，返回修改</button>
+  </section></div>
 
   <section class="card" id="statusCard" hidden>
     <div class="meta" id="statusOrderNo"></div>
@@ -373,7 +374,7 @@ function collectInput() {
 function invalidateQuote() {
   quoteInput = null;
   idempotencyKey = "";
-  $("quoteCard").hidden = true;
+  $("quoteModal").hidden = true;
 }
 for (const id of ["pickup","destination","scheduledAt","phone","note"]) {
   $(id).addEventListener("input", invalidateQuote);
@@ -563,23 +564,22 @@ $("quoteButton").onclick = async () => {
       `${q.fleet_brand}｜${q.service_label || "叫車"}<br>${q.pickup} → ${q.destination}<br>` +
       `距離約 ${q.distance_km} 公里、車程約 ${q.duration_min} 分鐘<br>` +
       `車隊低消 ${q.min_fare} 元；${surcharge}<br>${q.disclaimer}`;
-    $("quoteCard").hidden = false;
-    $("quoteCard").scrollIntoView({ behavior: "smooth" });
+    $("quoteModal").hidden = false;
   } catch (error) {
     showError(error.message);
   } finally {
     $("quoteButton").disabled = false;
-    $("quoteButton").textContent = "💰 預估金額";
+    $("quoteButton").textContent = "🚕 我想叫車";
   }
 };
 
 $("editButton").onclick = () => {
-  $("quoteCard").hidden = true;
+  $("quoteModal").hidden = true;
   $("orderCard").scrollIntoView({ behavior: "smooth" });
 };
 
 $("confirmButton").onclick = async () => {
-  if (!quoteInput || !idempotencyKey) return showError("請先點預估金額");
+  if (!quoteInput || !idempotencyKey) return showError("請先點我想叫車");
   $("confirmButton").disabled = true;
   $("confirmButton").textContent = "下單中…";
   try {
@@ -600,13 +600,13 @@ $("confirmButton").onclick = async () => {
     showError(error.message);
   } finally {
     $("confirmButton").disabled = false;
-    $("confirmButton").textContent = "確定叫車";
+    $("confirmButton").textContent = "確認下單";
   }
 };
 
 function renderStatus(order) {
   $("orderCard").hidden = true;
-  $("quoteCard").hidden = true;
+  $("quoteModal").hidden = true;
   $("closedCard").hidden = true;
   $("statusCard").hidden = false;
   $("statusOrderNo").textContent =

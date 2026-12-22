@@ -1803,7 +1803,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.19 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.20 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1864,7 +1864,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.19",
+    version: "5.11.20",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1889,7 +1889,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.19",
+      backendVersion: "5.11.20",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2759,7 +2759,7 @@ async function handleText(event) {
         typeof bookingPageUrl === "function"
       ? bookingPageUrl({ fleet: bookingFleet, token: bookingToken }) : "";
     if (bookingUrl) {
-      // v5.11.19：Flex Message 按鈕「叫車」開叫車頁，不露長網址。
+      // v5.11.20：Flex Message 按鈕「叫車」開叫車頁，不露長網址。
       if (typeof bookingButtonFlex === "function" &&
           typeof replyMessages === "function") {
         return replyMessages(event.replyToken,
@@ -5308,7 +5308,7 @@ async function computeGuestQuote(input) {
   const settings = await ensureFleetSettings();
   const fareSettings = fleetFareSettings(settings, input.fleet);
   // 客人頁放寬地點比對（地址/地標），LINE 客服維持嚴格驗證。
-  // v5.11.19：使用目前位置時座標走 validateCoordinates 反查地址，
+  // v5.11.20：使用目前位置時座標走 validateCoordinates 反查地址，
   // 下車仍走放寬地點驗證。
   const preVerifiedPickup = input.pickup_location
     ? await validateCoordinates(input.pickup_location.latitude,
@@ -9066,7 +9066,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.19",
+    version: "5.11.20",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

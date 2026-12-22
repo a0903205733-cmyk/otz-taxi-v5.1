@@ -104,7 +104,7 @@ export function vehicleRequirementLabel(requirement) {
   const parts = [];
   if (req.vehicleType === "seven_seater") parts.push("七人座");
   else if (req.vehicleType === "suv") parts.push("指定休旅車");
-  if (Number.isInteger(req.passengers) && req.passengers > 0) {
+  if (Number.isInteger(req.passengers) && req.passengers >= 5) {
     parts.push(`${req.passengers}人`);
   }
   return parts.join("、");

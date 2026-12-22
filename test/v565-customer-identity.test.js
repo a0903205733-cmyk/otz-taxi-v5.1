@@ -18,12 +18,12 @@ const okProfile = name => ({
 });
 
 test("version 5.7.2 in package.json/package-lock/server", () => {
-  assert.equal(pkg.version, "5.11.19");
-  assert.equal(lock.version, "5.11.19");
-  assert.equal(lock.packages[""].version, "5.11.19");
+  assert.equal(pkg.version, "5.11.20");
+  assert.equal(lock.version, "5.11.20");
+  assert.equal(lock.packages[""].version, "5.11.20");
   assert.ok(pkg.scripts.test.includes("test/v565-customer-identity.test.js"));
-  assert.match(serverSource, /V5\.11\.19 is running/u);
-  assert.match(serverSource, /version: "5\.11\.19"/u);
+  assert.match(serverSource, /V5\.11\.20 is running/u);
+  assert.match(serverSource, /version: "5\.11\.20"/u);
 });
 
 test("stored id parsing: otz raw, ntr/syd prefix stripped; mask last 4", () => {

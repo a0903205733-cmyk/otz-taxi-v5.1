@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-// v5.11.19：客人給上車地點、機器人問「請問要叫車嗎」，客人回
+// v5.11.20：客人給上車地點、機器人問「請問要叫車嗎」，客人回
 // 要／要叫車／好（含引用回覆）時保留上車點，只問下車地點，
 // 不丟完整表單重問上下車、不被短確認詞/引用回覆靜默攔截。
 
@@ -88,7 +88,7 @@ test("handleText routes affirmation to pending pickup, not form/silence", () => 
     /isShortAckText\(incomingText\) &&[\s\S]{0,200}isPickupAffirmationText\(incomingText\)\) &&/u);
 });
 
-test("v5.11.19 version", () => {
-  assert.equal(pkg.version, "5.11.19");
-  assert.ok(source.includes('version: "5.11.19"'));
+test("v5.11.20 version", () => {
+  assert.equal(pkg.version, "5.11.20");
+  assert.ok(source.includes('version: "5.11.20"'));
 });
