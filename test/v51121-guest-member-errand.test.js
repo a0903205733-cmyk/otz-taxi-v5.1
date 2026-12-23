@@ -28,5 +28,5 @@ test("會員區塊只在會員中心、首頁叫車表單", () => {
   assert.match(html, /showView\("member"\)/);
   const server = fs.readFileSync("src/server.js", "utf8");
   assert.match(server, /label: "跑腿費用", amount: 100/);
-  assert.match(server, /5\.11.34/);
+  assert.match(server, /5\.11\.35/);
 });

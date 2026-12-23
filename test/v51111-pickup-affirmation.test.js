@@ -89,6 +89,6 @@ test("handleText routes affirmation to pending pickup, not form/silence", () => 
 });
 
 test("v5.11.21 version", () => {
-  assert.equal(pkg.version, "5.11.34");
-  assert.ok(source.includes('version: "5.11.34"'));
+  assert.equal(pkg.version, "5.11.35");
+  assert.ok(source.includes('version: "5.11.35"'));
 });

@@ -1,0 +1,2 @@
+import test from "node:test";import assert from "node:assert";import fs from "node:fs";
+test("guest header gold brand, no icon row/service area/sub text, full bg",()=>{const h=fs.readFileSync("public/guest/index.html","utf8");assert.match(h,/class="brand-code" id="brandCode">OTZ/);assert.match(h,/專業多元計程車服務/);assert.match(h,/class="car-line"/);assert.match(h,/class="bg-pattern"/);assert.doesNotMatch(h,/方向盤|東港 ・ 潮州|點選服務與地點/);});

@@ -1807,7 +1807,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.34 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.35 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1868,7 +1868,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.34",
+    version: "5.11.35",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1893,7 +1893,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.34",
+      backendVersion: "5.11.35",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -9163,7 +9163,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.34",
+    version: "5.11.35",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -9990,7 +9990,7 @@ function sanitizeRideDetailsForDispatch(details) {
   return lines.join("\n").slice(0, 500);
 }
 
-// v5.11.34：派單需求合併一行，刪重複標籤（服務/人數/勾選/行李/備註
+// v5.11.35：派單需求合併一行，刪重複標籤（服務/人數/勾選/行李/備註
 // 有才顯示）；先經 sanitizeRideDetailsForDispatch 清理防偽造/遮罩客人資訊。
 function compactDispatchDetails(details, passengers = null) {
   const cleaned = typeof sanitizeRideDetailsForDispatch === "function"
@@ -10036,7 +10036,7 @@ function compactDispatchDetails(details, passengers = null) {
 }
 
 function formatDispatchOrderText(order, options = {}) {
-  // v5.11.34 簡潔版：車隊/訂單/時間/費率合併標頭一行，
+  // v5.11.35 簡潔版：車隊/訂單/時間/費率合併標頭一行，
   // 上/下車短標籤，需求合併一行（@All 由 createDispatchTextMessage 加）。
   const timeText = order.is_reservation && order.scheduled_at
     ? `預約:${formatTaipeiScheduleLabel(order.scheduled_at)}`
