@@ -1,0 +1,2 @@
+import test from "node:test";import assert from "node:assert";import fs from "node:fs";
+test("guest no namecard, black-gold bg pattern only",()=>{const h=fs.readFileSync("public/guest/index.html","utf8");assert.doesNotMatch(h,/namecard/);assert.doesNotMatch(h,/logo-icons/);assert.doesNotMatch(h,/card-art/);assert.match(h,/class="bg-pattern"/);assert.match(h,/id="brandTitle"/);assert.match(h,/OTZ車隊叫車/);});
