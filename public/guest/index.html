@@ -43,6 +43,57 @@
   .bottomnav button.on{color:#4ade80}
   [hidden]{display:none!important}
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}.modal-overlay[hidden]{display:none}.modal-card{width:100%;max-width:480px;max-height:90vh;overflow:auto}
+/* v5.11.28 動效升級：React Bits / Aceternity / Motion Primitives 風格，純 CSS/JS。
+   漸層光暈背景、標題流光、chip/按鈕微動畫、彈窗進場、玻璃卡片；功能不變。 */
+body{background:#070d18;overflow-x:hidden}
+body::before,body::after{content:"";position:fixed;border-radius:50%;filter:blur(70px);z-index:-1;pointer-events:none;will-change:transform}
+body::before{width:420px;height:420px;left:-140px;top:-160px;background:radial-gradient(circle,rgba(34,197,94,.38),transparent 65%);animation:aurora 14s ease-in-out infinite alternate}
+body::after{width:460px;height:460px;right:-180px;top:34%;background:radial-gradient(circle,rgba(56,189,248,.30),transparent 65%);animation:aurora 18s ease-in-out infinite alternate-reverse}
+@keyframes aurora{from{transform:translate(0,0) scale(1)}to{transform:translate(70px,50px) scale(1.18)}}
+main{position:relative}
+header{position:relative;padding-top:16px;animation:rise .6s cubic-bezier(.22,1,.36,1) both}
+header::after{content:"";display:block;height:3px;width:120px;margin-top:14px;border-radius:99px;background:linear-gradient(90deg,#22c55e,#38bdf8,#a78bfa,#22c55e);background-size:220% 100%;animation:flow 3.2s linear infinite}
+h1{font-size:30px;letter-spacing:.5px;text-shadow:0 0 26px rgba(74,222,128,.35)}
+.sub{margin-top:2px}
+@keyframes flow{to{background-position:220% 0}}
+@keyframes rise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+.card{background:linear-gradient(160deg,rgba(28,42,66,.88),rgba(13,22,38,.94));border:1px solid rgba(125,211,252,.18);border-radius:22px;box-shadow:0 18px 44px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);animation:rise .55s cubic-bezier(.22,1,.36,1) both}
+.card:nth-of-type(2){animation-delay:.06s}.card:nth-of-type(3){animation-delay:.12s}
+input,select,textarea{transition:border-color .2s,box-shadow .2s,background .2s}
+input:focus,select:focus,textarea:focus{outline:none;border-color:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.22),0 0 18px rgba(34,197,94,.18)}
+.chip,.seg button{position:relative;overflow:hidden}
+.chip,.seg button,.checks label,.stepper button{transition:transform .16s cubic-bezier(.34,1.56,.64,1),background .2s,border-color .2s,box-shadow .2s,color .2s;-webkit-tap-highlight-color:transparent}
+.chip:active,.seg button:active,.stepper button:active{transform:scale(.94)}
+.chip.on,.seg button.on{background:linear-gradient(120deg,#4ade80,#22c55e 55%,#0ea5e9);border-color:transparent;color:#04150a;box-shadow:0 6px 20px rgba(34,197,94,.42);animation:pop .32s cubic-bezier(.34,1.8,.64,1)}
+@keyframes pop{0%{transform:scale(.9)}60%{transform:scale(1.07)}100%{transform:scale(1)}}
+.checks label:has(input:checked){border-color:#22c55e;background:rgba(34,197,94,.14);box-shadow:0 0 0 1px rgba(34,197,94,.35),0 6px 16px rgba(34,197,94,.14)}
+.stepper .count{display:inline-block}
+.stepper .count.bump{animation:pop .3s cubic-bezier(.34,1.8,.64,1)}
+button.primary,button.secondary,button.danger,a.button,button.location{position:relative;overflow:hidden;transition:transform .16s cubic-bezier(.34,1.56,.64,1),box-shadow .25s,filter .2s;-webkit-tap-highlight-color:transparent}
+button.primary:active,button.secondary:active,button.danger:active,a.button:active,button.location:active{transform:scale(.97)}
+button.primary{background:linear-gradient(120deg,#4ade80,#22c55e 55%,#16a34a);box-shadow:0 10px 28px rgba(34,197,94,.35)}
+button.confirm{background:linear-gradient(120deg,#ff7a59,#ff4d3d 55%,#e11d48);color:#fff;box-shadow:0 12px 32px rgba(255,77,61,.42);animation:glowPulse 2.4s ease-in-out infinite}
+button.confirm:disabled{animation:none;box-shadow:none}
+@keyframes glowPulse{0%,100%{box-shadow:0 12px 32px rgba(255,77,61,.35)}50%{box-shadow:0 12px 42px rgba(255,77,61,.62)}}
+button.primary::after,button.confirm::after{content:"";position:absolute;top:0;bottom:0;width:45%;left:-60%;background:linear-gradient(105deg,transparent,rgba(255,255,255,.45),transparent);transform:skewX(-18deg);animation:shine 3.4s ease-in-out infinite;pointer-events:none}
+@keyframes shine{0%,55%{left:-60%}85%,100%{left:125%}}
+button.location{background:linear-gradient(120deg,rgba(34,197,94,.18),rgba(56,189,248,.14));border-color:rgba(74,222,128,.55)}
+.ripple{position:absolute;border-radius:50%;background:rgba(255,255,255,.5);transform:scale(0);animation:ripple .55s ease-out forwards;pointer-events:none}
+@keyframes ripple{to{transform:scale(2.6);opacity:0}}
+.fare{background:linear-gradient(90deg,#4ade80,#38bdf8,#4ade80);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:flow 3s linear infinite}
+.modal-overlay{background:rgba(3,7,14,.68);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);animation:fadeIn .25s ease both}
+.modal-card{animation:modalIn .42s cubic-bezier(.22,1.4,.36,1) both}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes modalIn{from{opacity:0;transform:translateY(36px) scale(.94)}to{opacity:1;transform:none}}
+.step.on .dot{box-shadow:0 0 0 5px rgba(34,197,94,.18),0 0 16px rgba(34,197,94,.7);animation:dotPulse 1.8s ease-in-out infinite}
+@keyframes dotPulse{50%{box-shadow:0 0 0 8px rgba(34,197,94,.08),0 0 20px rgba(34,197,94,.9)}}
+.bottomnav{background:rgba(10,17,30,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-top:1px solid rgba(125,211,252,.16)}
+.bottomnav button{position:relative;transition:color .2s,transform .16s}
+.bottomnav button:active{transform:scale(.94)}
+.bottomnav button.on::after{content:"";position:absolute;left:50%;bottom:calc(5px + env(safe-area-inset-bottom));width:22px;height:3px;border-radius:99px;transform:translateX(-50%);background:linear-gradient(90deg,#22c55e,#38bdf8)}
+.error{animation:shake .35s ease}
+@keyframes shake{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style>
 </head>
 <body>
@@ -785,6 +836,30 @@ $("navMember").onclick = () => { setNav("navMember"); showView("member"); };
     $("closedCard").hidden = false;
   }
 })();
+
+// v5.11.28 微動畫：按鈕漣漪＋人數跳動，純視覺不影響功能。
+document.addEventListener("pointerdown", event => {
+  const btn = event.target.closest(
+    ".chip,.seg button,button.primary,button.secondary,button.location");
+  if (!btn || btn.disabled) return;
+  const rect = btn.getBoundingClientRect();
+  const size = Math.max(rect.width, rect.height);
+  const ripple = document.createElement("span");
+  ripple.className = "ripple";
+  ripple.style.cssText = `width:${size}px;height:${size}px;` +
+    `left:${event.clientX - rect.left - size / 2}px;` +
+    `top:${event.clientY - rect.top - size / 2}px`;
+  btn.append(ripple);
+  setTimeout(() => ripple.remove(), 600);
+});
+for (const id of ["adultsCount", "childrenCount"]) {
+  new MutationObserver(() => {
+    const el = $(id);
+    el.classList.remove("bump");
+    void el.offsetWidth;
+    el.classList.add("bump");
+  }).observe($(id), { childList: true });
+}
 </script>
 </body>
 </html>
