@@ -7,7 +7,7 @@ import { geocodeResult, placeResult } from "./fixtures/locations.js";
 
 const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("v5.11.21 version", () => assert.equal(pkg.version, "5.11.31"));
+test("v5.11.21 version", () => assert.equal(pkg.version, "5.11.32"));
 
 test("leading sentence words are stripped only at the start", () => {
   assert.deepEqual(extractLocationCandidate("到東港夜市"), { query: "東港夜市", kind: "place" });

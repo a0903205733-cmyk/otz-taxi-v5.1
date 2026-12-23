@@ -1,0 +1,2 @@
+import test from "node:test";import assert from "node:assert";import fs from "node:fs";
+test("guest header namecard-top art",()=>{const h=fs.readFileSync("public/guest/index.html","utf8");assert.match(h,/class="card-art"/);assert.match(h,/id="ribbon"/);assert.doesNotMatch(h,/bg-decor/);assert.doesNotMatch(h,/bg-route/);assert.doesNotMatch(h,/class="waves"/);assert.match(h,/\.namecard\{[^}]*background:#000/);assert.match(h,/logo-icons/);});
