@@ -5,7 +5,7 @@ import { validateLocation } from "../src/locations.js";
 
 process.env.OTZ_API_CACHE = "off";
 
-// v5.11.39：Google 回簡體元件/formatted（屏东县/新园乡/盐埔村/圣心路），
+// v5.11.40：Google 回簡體元件/formatted（屏东县/新园乡/盐埔村/圣心路），
 // 客人繁體輸入比對須通過；錯鄉鎮/錯路名仍拒絕。虛構門牌同型地址。
 const ADDR = "屏東縣新園鄉鹽埔村聖心路106巷2號";
 
@@ -34,9 +34,9 @@ function stub(t, results) {
     Response.json({ status: "OK", results }));
 }
 
-test("v5.11.39 version", () => {
+test("v5.11.40 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.39");
+  assert.equal(pkg.version, "5.11.40");
 });
 
 test("simplified Google result matches traditional input (strict)", async t => {

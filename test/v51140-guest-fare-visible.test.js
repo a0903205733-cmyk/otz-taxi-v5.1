@@ -1,0 +1,11 @@
+import fs from 'fs'; import assert from 'assert';
+const html=fs.readFileSync('public/guest/index.html','utf8');
+const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));
+assert.equal(pkg.version,'5.11.40');
+const fare=[...html.matchAll(/\.fare\{([^}]*)\}/g)].map(m=>m[1]).pop();
+assert(fare.includes('color:#211806'),'fare dark text');
+assert(fare.includes('-webkit-text-fill-color:#211806'),'fare fill dark (not transparent)');
+assert(fare.includes('background-clip:border-box'),'fare gold bar not text-clipped');
+assert(!fare.includes('color:transparent'),'fare not transparent');
+assert(html.includes('id="quoteFare"'),'quote fare element kept');
+console.log('v51140 ok');

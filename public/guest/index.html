@@ -127,7 +127,8 @@ button.primary{background:linear-gradient(120deg,#1d4a36,#123528 55%,#0c261c);co
 button.confirm{background:linear-gradient(120deg,#e8cf96,#c9a45c 48%,#a37f3d);color:#211806;font-size:20px;padding:18px;border:1px solid rgba(240,217,160,.7);box-shadow:0 16px 40px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.55),inset 0 -2px 0 rgba(90,64,20,.35);animation:none}
 button.secondary,a.button{background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.02));border:1px solid rgba(148,170,199,.26);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
 button.location{background:linear-gradient(120deg,rgba(212,175,106,.12),rgba(18,53,40,.35));border:1px solid rgba(212,175,106,.5);color:var(--gold2);border-radius:14px;letter-spacing:.05em}
-.fare{font-size:40px;letter-spacing:.01em;font-variant-numeric:tabular-nums;background:linear-gradient(90deg,#f0d9a0,#c9a45c,#f0d9a0);background-size:240% 100%}
+/* v5.11.40 車資金額深色字壓金條：舊版 background 簡寫重置 background-clip:text，透明字壓金底看不見 */
+.fare{font-size:clamp(26px,8vw,40px);letter-spacing:.01em;font-variant-numeric:tabular-nums;background:linear-gradient(90deg,#f0d9a0,#c9a45c,#f0d9a0);background-size:240% 100%;background-clip:border-box;-webkit-background-clip:border-box;color:#211806;-webkit-text-fill-color:#211806;text-align:center;padding:10px 12px;border-radius:14px;margin:10px 0}
 .phase{letter-spacing:.03em}
 .meta{color:var(--muted2)}
 .notice{background:linear-gradient(140deg,rgba(212,175,106,.14),rgba(212,175,106,.04));border:1px solid rgba(212,175,106,.4);border-radius:14px}
