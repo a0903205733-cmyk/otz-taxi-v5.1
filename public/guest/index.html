@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title id="pageTitle">OTZ車隊叫車｜客人網頁</title>
+<title id="pageTitle">OTZ車隊叫車</title>
 <style>
   :root{--bg:#0b1220;--card:#111a2b;--card2:#16233a;--text:#f2f6fc;--muted:#9fb0c3;--line:#263650;--brand:#22c55e;--brand2:#16a34a;--danger:#ff6b5e;--warn:#2a2110;--accent:#ff4d3d}
   *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif}
@@ -43,7 +43,7 @@
   .bottomnav button.on{color:#4ade80}
   [hidden]{display:none!important}
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}.modal-overlay[hidden]{display:none}.modal-card{width:100%;max-width:480px;max-height:90vh;overflow:auto}
-/* v5.11.36 動效升級：React Bits / Aceternity / Motion Primitives 風格，純 CSS/JS。
+/* v5.11.38 動效升級：React Bits / Aceternity / Motion Primitives 風格，純 CSS/JS。
    漸層光暈背景、標題流光、chip/按鈕微動畫、彈窗進場、玻璃卡片；功能不變。 */
 body{background:#070d18;overflow-x:hidden}
 body::before,body::after{content:"";position:fixed;border-radius:50%;filter:blur(70px);z-index:-1;pointer-events:none;will-change:transform}
@@ -94,7 +94,7 @@ button.location{background:linear-gradient(120deg,rgba(34,197,94,.18),rgba(56,18
 .error{animation:shake .35s ease}
 @keyframes shake{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
-/* v5.11.36 質感升級：Aceternity / Cult UI 高級元件風格，純 CSS。
+/* v5.11.38 質感升級：Aceternity / Cult UI 高級元件風格，純 CSS。
    深邃底色＋香檳金/翡翠細膩漸層、金屬光澤、邊框光、字體層次與留白；功能不變。 */
 :root{--gold:#d4af6a;--gold2:#f0d9a0;--ink:#eef2f7;--muted2:#8b98a9}
 body{background:radial-gradient(120% 70% at 50% -10%,#12241c 0%,#0a0f0d 48%,#040605 100%);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI","Noto Sans TC","PingFang TC",sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
@@ -141,11 +141,11 @@ button.primary::after,button.confirm::after{animation-duration:7s;opacity:.5}
 .step.on{color:var(--gold2)}
 .step.on .dot{background:var(--gold);box-shadow:0 0 0 5px rgba(212,175,106,.16),0 0 16px rgba(212,175,106,.65)}
 
-/* v5.11.36 黑金流線背景圖案（整頁背景，非名片卡片） */
+/* v5.11.38 黑金流線背景圖案（整頁背景，非名片卡片） */
 body{background:#000}
 .bg-pattern{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;z-index:-1;pointer-events:none;opacity:1}
 .card{background:linear-gradient(165deg,rgba(24,34,52,.62),rgba(8,12,20,.78) 60%);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
-/* v5.11.36 頂部照截圖：OTZ車隊金字＋副標＋車身線，無圖示列/服務範圍/說明 */
+/* v5.11.38 頂部照截圖：OTZ車隊金字＋副標＋車身線，無圖示列/服務範圍/說明 */
 header{text-align:left;padding:10px 6px 2px}
 header::after{display:none}
 .brand-mark{display:flex;align-items:baseline;gap:14px;line-height:1}
@@ -163,6 +163,7 @@ header::after{display:none}
     <h1 id="brandTitle" class="brand-mark"><span class="brand-code" id="brandCode">OTZ</span><span class="brand-name">車隊</span></h1>
     <div class="brand-sub">專業多元計程車服務</div>
     <svg class="car-line" viewBox="0 0 520 44" preserveAspectRatio="none" aria-hidden="true"><path d="M4 34 C120 32 180 10 270 8 C360 6 440 22 516 32" fill="none" stroke="#d4af6a" stroke-width="2"/><circle cx="118" cy="34" r="7" fill="none" stroke="#d4af6a" stroke-width="2"/><circle cx="404" cy="34" r="7" fill="none" stroke="#d4af6a" stroke-width="2"/></svg>
+    <p class="sub" style="margin:8px 2px 0;position:relative;z-index:1">點選服務與地點，點「我想叫車」確認後下單；下車地點可不填，有填才試算預估車資。實際應收以司機跳錶與後端結算為準。</p>
   </header>
 
   <section class="card" id="accountCard" hidden>
@@ -336,7 +337,7 @@ const fleet = Object.hasOwn(FLEET_BRANDS, fleetParam) ? fleetParam : "otz";
 // v5.11.17：LINE 叫車連結簽名 token，下單帶回後訂單摘要 push 回 LINE。
 const lineBookingToken = new URLSearchParams(location.search).get("lt") || "";
 const _b=FLEET_BRANDS[fleet]; $("brandCode").textContent=fleet.toUpperCase();
-$("pageTitle").textContent = `${FLEET_BRANDS[fleet]}叫車｜客人網頁`;
+$("pageTitle").textContent = `${FLEET_BRANDS[fleet]}叫車`;
 function pageUrlWithoutHash() {
   return location.pathname + (fleet === "otz" ? "" : `?fleet=${fleet}`);
 }
@@ -899,7 +900,7 @@ $("navMember").onclick = () => { setNav("navMember"); showView("member"); };
   }
 })();
 
-// v5.11.36 微動畫：按鈕漣漪＋人數跳動，純視覺不影響功能。
+// v5.11.38 微動畫：按鈕漣漪＋人數跳動，純視覺不影響功能。
 document.addEventListener("pointerdown", event => {
   const btn = event.target.closest(
     ".chip,.seg button,button.primary,button.secondary,button.location");

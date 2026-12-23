@@ -10,7 +10,7 @@ import {
 const serverSource = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("version 5.7.5", () => assert.equal(pkg.version, "5.11.36"));
+test("version 5.7.5", () => assert.equal(pkg.version, "5.11.38"));
 
 test("三車隊跳錶費率", () => {
   assert.deepEqual(meterRatesForFleet("otz"),
