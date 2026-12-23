@@ -137,10 +137,17 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
   if (!FLEETS.has(fleet)) return { error: "叫車連結不正確，請聯絡客服取得正確連結" };
 
   const pickup = composeGuestLocation(body, "pickup");
-  const destination = composeGuestLocation(body, "destination");
+  // v5.11.27：下車點非必填（使用者定案）。明細空白即視為未提供，
+  // 縣市/行政區下拉殘值不拼成假下車點；有填才驗完整度與同點。
+  const destination = cleanText(body.destination, 160)
+    ? composeGuestLocation(body, "destination") : "";
   if (pickup.length < 2) return { error: "請輸入上車地點" };
-  if (destination.length < 2) return { error: "請輸入下車地點" };
-  if (pickup === destination) return { error: "上車與下車地點不可相同" };
+  if (destination && destination.length < 2) {
+    return { error: "下車地點不完整，請補完整或清空不填" };
+  }
+  if (destination && pickup === destination) {
+    return { error: "上車與下車地點不可相同" };
+  }
 
   const serviceType = String(body.service_type || "ride").trim();
   if (!Object.hasOwn(GUEST_SERVICE_TYPES, serviceType)) {
@@ -227,6 +234,7 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
       service_fee: serviceType === "errand" ? GUEST_ERRAND_FEE : 0,
       pickup,
       destination,
+      has_destination: Boolean(destination),
       pickup_location: pickupLocation,
       adults: adults ?? passengers,
       children,
@@ -380,6 +388,8 @@ export function buildGuestRideDetails(input, idempotencyHash) {
     `來源：${GUEST_SOURCE_LABEL}`,
     input.service_label ? `服務類型：${input.service_label}` : null,
     input.service_type === "errand" ? "跑腿費用：+100 元" : null,
+    input.has_destination === false
+      ? "車資：待提供下車地點後試算" : null,
     input.adults != null
       ? `乘車人數：大人 ${input.adults}、小孩 ${input.children || 0}` : null,
     input.option_labels?.length

@@ -1807,7 +1807,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.26 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.27 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1868,7 +1868,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.26",
+    version: "5.11.27",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1893,7 +1893,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.26",
+      backendVersion: "5.11.27",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -5340,6 +5340,62 @@ async function computeGuestQuote(input) {
       ...(preVerifiedPickup
         ? { verifiedLocations: { pickup: preVerifiedPickup } } : {}) },
     process.env.GOOGLE_MAPS_API_KEY, { relaxed: true });
+  // v5.11.27：下車點非必填。沒下車點只驗上車點，不跑路線/預估車資；
+  // 訂單下車標「尚未提供」照常派單，車資待提供下車點後試算。
+  if (!input.destination) {
+    const schedule = classifyRideSchedule(
+      null, new Date(), input.scheduled_at || null);
+    const requirement = {
+      vehicleType: input.vehicle_type === "standard" ? null : input.vehicle_type,
+      passengers: input.passengers
+    };
+    const surcharge = computeVehicleSurcharge(
+      requirement, fleetSurchargeAmounts(fareSettings));
+    if (input.service_type === "errand") {
+      surcharge.items.push({ key: "errand", label: "跑腿費用", amount: 100 });
+      surcharge.total += 100;
+    }
+    return {
+      input: { ...input, pickup: verified.pickup, destination: "尚未提供",
+        has_destination: false },
+      fareSettings,
+      route: { distanceKm: 0, durationMin: 0,
+        originLocation: verified.verifiedLocations.pickup.location,
+        destinationLocation: null },
+      fare: { baseFare: 0, mileageFare: 0, timeFare: 0,
+        nightSurcharge: 0, estimatedFare: null },
+      toll: 0,
+      requirement,
+      surcharge,
+      estimatedFare: null,
+      schedule,
+      quote: {
+        fleet: input.fleet,
+        fleet_brand: fleetBrand(input.fleet),
+        service_type: input.service_type || "ride",
+        service_label: input.service_label || "叫車",
+        pickup: verified.pickup,
+        destination: "尚未提供",
+        has_destination: false,
+        distance_km: null,
+        duration_min: null,
+        base_fare: null,
+        mileage_fare: null,
+        time_fare: null,
+        toll: null,
+        night_surcharge: null,
+        min_fare: Number(fareSettings.min_fare) || 0,
+        service_fee: input.service_type === "errand" ? 100 : 0,
+        surcharge_items: surcharge.items,
+        surcharge_total: surcharge.total,
+        estimated_fare: null,
+        is_reservation: schedule.isReservation,
+        scheduled_at: schedule.scheduledAt,
+        disclaimer: "車資待提供下車地點後試算；" +
+          "實際應收以司機跳錶與後端結算為準。"
+      }
+    };
+  }
   const route = await getRouteBetweenLocations(
     verified.verifiedLocations.pickup.location,
     verified.verifiedLocations.destination.location,
@@ -5387,6 +5443,7 @@ async function computeGuestQuote(input) {
       service_label: input.service_label || "叫車",
       pickup: verified.pickup,
       destination: verified.destination,
+      has_destination: true,
       distance_km: Number(route.distanceKm.toFixed(2)),
       duration_min: Number(route.durationMin.toFixed(2)),
       base_fare: fare.baseFare,
@@ -5510,7 +5567,8 @@ async function buildGuestOrderStatus(order, config) {
     is_reservation: Boolean(order.is_reservation),
     scheduled_at: order.scheduled_at || null,
     ride_time: order.ride_time || null,
-    estimated_fare: order.estimated_fare ?? null,
+    estimated_fare: order.destination === "尚未提供"
+      ? null : order.estimated_fare ?? null,
     // 完成應收以後端 final_fare 為準；未完成不假裝已結算。
     amount_due: phase === "completed"
       ? Number(order.final_fare || order.estimated_fare) || null
@@ -6001,7 +6059,7 @@ app.post("/api/guest/orders", async (req, res) => {
         time_fare: computed.fare.timeFare,
         toll: computed.toll,
         night_surcharge: computed.fare.nightSurcharge,
-        estimated_fare: computed.estimatedFare,
+        estimated_fare: computed.estimatedFare ?? 0,
         in_service_area: areas.some(area =>
           `${computed.input.pickup} ${computed.input.destination}`
             .includes(area.trim())),
@@ -6116,7 +6174,9 @@ app.post("/api/guest/orders", async (req, res) => {
       `時間：${order.ride_time || "即時叫車"}`,
       `上車地點：${order.pickup}`,
       `下車地點：${order.destination}`,
-      `預估車資：NT$${Number(order.estimated_fare || computed.estimatedFare || 0).toLocaleString("zh-TW")}`,
+      computed.estimatedFare == null
+        ? "車資：待提供下車地點後試算"
+        : `預估車資：NT$${Number(order.estimated_fare || computed.estimatedFare || 0).toLocaleString("zh-TW")}`,
       guestDispatchToGroup
         ? "狀態：派車中，司機接單後會再通知您。"
         : "狀態：訂單已收到，客服確認後會再通知您。"
@@ -9103,7 +9163,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.26",
+    version: "5.11.27",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
