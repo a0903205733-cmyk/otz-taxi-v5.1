@@ -15,7 +15,7 @@ import { classifyNonLocationPhrase } from "../src/parser.js";
 const serverSource = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("v5.11.26 version", () => assert.equal(pkg.version, "5.11.35"));
+test("v5.11.26 version", () => assert.equal(pkg.version, "5.11.36"));
 
 test("AI future dispatch claim is rewritten, no 尋車 promise leaks", () => {
   for (const reply of [

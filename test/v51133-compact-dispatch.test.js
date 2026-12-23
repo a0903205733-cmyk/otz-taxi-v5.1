@@ -25,7 +25,7 @@ function makeContext() {
   for (const n of ["sanitizeDispatchField","sanitizeRideDetailsForDispatch","compactDispatchDetails","formatRideRequestTemplate","dispatchFleetHeader","dispatchRateLine","dispatchSettings","formatDispatchOrderText","formatDispatchGroupOrderText"]) load(context, n);
   return context;
 }
-test("v5.11.35 compact dispatch: header merged, needs one line, no redundant labels", () => {
+test("v5.11.36 compact dispatch: header merged, needs one line, no redundant labels", () => {
   const context = makeContext();
   const order = { id: 381, fleet: "otz", pickup: "桃園市八德區介壽路二段1265號",
     destination: "屏東縣東港鎮共和街12-2號", ride_time: "即時叫車", passengers: 1,
