@@ -144,7 +144,7 @@ sanitizeRideDetailsForDispatch: v => String(v || "")
 formatIntakeDispatch: () => null,
 normalizeLineText: t => t
 }), ["dispatchFleetHeader", "dispatchSettings", "dispatchRateLine",
-"formatRideRequestTemplate", "formatDispatchOrderText", "formatDispatchGroupOrderText"]);
+"formatRideRequestTemplate", "compactDispatchDetails","formatDispatchOrderText", "formatDispatchGroupOrderText"]);
 const dedicated = "C72bb1066c19a12f1655218370fb7f30a";
 const cases = [
 [{ id: 1, fleet: "otz", pickup: "東港", destination: "左營"}, "", "60/20/2", "50/20/2", "+20回"],
@@ -156,10 +156,10 @@ const cases = [
 for (const [order, header, rate, groupRate, bonus] of cases) {
 const text = context.formatDispatchOrderText(order);
 assert.ok(text.startsWith(header), text);
-assert.ok(text.includes(`\n${rate}\n`), text);
+assert.ok(text.includes(` ${rate}\n`), text);
 const group = context.formatDispatchGroupOrderText(order, dedicated, text);
-assert.ok(group.includes(`\n${groupRate}\n`), group);
-assert.ok(group.endsWith(bonus), group);
+assert.ok(group.includes(` ${groupRate} ${bonus}\n`), group);
+assert.ok(group.split("\n")[0].endsWith(bonus), group);
 }
 });
 

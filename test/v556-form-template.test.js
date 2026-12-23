@@ -136,7 +136,7 @@ for (const name of [
 "handleMapsPickupDestination", "classifyMutedText", "replyAiCustomerService",
 "replyAiOrWelcome", "sanitizeRideDetailsForDispatch", "dispatchFleetHeader",
 "dispatchSettings", "dispatchRateLine", "formatRideRequestTemplate",
-"formatDispatchOrderText", "formatDispatchGroupOrderText", "handleText"
+"compactDispatchDetails","formatDispatchOrderText", "formatDispatchGroupOrderText", "handleText"
 ]) loadFunction(context, name);
 return { context, replies, confirmations};
 }
@@ -196,14 +196,14 @@ id: 380, fleet: "ntr", pickup: "東港鎮海宮", destination: "左營高鐵",
 passengers: 2, ride_details: "時間：現在\n特殊要求：要安靜一點\n備註：到巷口等\n來源車隊：NTR"
 };
 const general = context.formatDispatchOrderText(order);
-assert.ok(general.includes("特殊要求：要安靜一點"), general);
-assert.ok(general.includes("備註：到巷口等"), general);
+assert.ok(general.includes("需求:要安靜一點、到巷口等、2人"), general);
+assert.ok(!general.includes("備註："), general);
 
 const dedicated = context.formatDispatchGroupOrderText(
 order, "C72bb1066c19a12f1655218370fb7f30a", general);
 assert.ok(dedicated.includes(""), dedicated);
-assert.ok(dedicated.includes("特殊要求：要安靜一點"), dedicated);
-assert.ok(dedicated.includes("備註：到巷口等"), dedicated);
+assert.ok(dedicated.includes("需求:要安靜一點、到巷口等、2人"), dedicated);
+assert.ok(!dedicated.includes("備註："), dedicated);
 assert.ok(dedicated.includes("+50回"), dedicated);
 assert.ok(!dedicated.includes("來源車隊"), dedicated);
 

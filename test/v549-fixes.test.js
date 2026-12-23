@@ -220,6 +220,7 @@ test("confirm creates order with ride_time, scheduled_at and reservation dispatc
   loadFunction(context, "dispatchFleetHeader");
   loadFunction(context, "dispatchSettings");
   loadFunction(context, "dispatchRateLine");
+  loadFunction(context, "compactDispatchDetails","compactDispatchDetails");
   loadFunction(context, "formatDispatchOrderText");
   loadFunction(context, "formatRideRequestTemplate");
   context.formatIntakeDispatch = () => null;
@@ -242,7 +243,7 @@ test("confirm creates order with ride_time, scheduled_at and reservation dispatc
   assert.ok(/（週.）04:30$/u.test(orders[0].ride_time), orders[0].ride_time);
   assert.equal(dispatched.length, 1);
   const dispatchText = context.formatDispatchOrderText(dispatched[0]);
-  assert.ok(dispatchText.includes(`預約時間:${orders[0].ride_time}`), dispatchText);
+  assert.ok(dispatchText.includes(`預約:${orders[0].ride_time}`), dispatchText);
   assert.ok(replies[0].text.includes("✅ 已建立叫車單"), replies[0].text);
   assert.ok(replies[0].text.includes(`預約時間:${orders[0].ride_time}`), replies[0].text);
   assert.ok(replies[0].text.includes("上車地點:屏東縣屏東市長春里林森路1巷14號"), replies[0].text);

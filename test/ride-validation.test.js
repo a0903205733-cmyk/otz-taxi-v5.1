@@ -101,9 +101,9 @@ test("postal cleanup preserves house numbers and cleans the reported malformed i
 
 test("intake dispatch uses 01 numbers and omits missing destinations", () => {
   const order = { id: 123, pickup: TEMPLE, destination: "尚未提供", ride_details: "百回+30" };
-  assert.equal(formatIntakeDispatch(order), `訂單：01-00123\n60/20/2\n上車地點：${TEMPLE}\n百回+30`);
+  assert.equal(formatIntakeDispatch(order), `01-00123 60/20/2\n上車:${TEMPLE}\n百回+30`);
   assert.equal(formatIntakeDispatch({ ...order, destination: ADDRESS }),
-    `訂單：01-00123\n60/20/2\n上車地點：${TEMPLE}\n下車地點：${ADDRESS}\n百回+30`);
+    `01-00123 60/20/2\n上車:${TEMPLE}\n下車:${ADDRESS}\n百回+30`);
   assert.equal(formatIntakeDispatch({ ...order, ride_details: null }), null);
 });
 
@@ -583,7 +583,7 @@ test("semicolon pickup label with trailing real OTZ mention creates and dispatch
     assert.equal(sent[0].ride_details, "百回+30");
     assert.deepEqual(calls.replies, ["好"]);
     assert.equal(calls.google.length, 0);
-    assert.match(formatIntakeDispatch({ ...sent[0], id: 999 }), /訂單：01-00999/u);
+    assert.match(formatIntakeDispatch({ ...sent[0], id: 999 }), /01-00999/u);
   }
 });
 
@@ -623,7 +623,7 @@ test("dispatch template retains the fixed intake note", () => {
   const context = vm.createContext({});
   vm.runInContext(source.slice(start, end), context);
   assert.equal(context.formatRideRequestTemplate({ pickup: TEMPLE, destination: ADDRESS, rideDetails: "百回+30" }),
-    `60/20/2\n上車地點:${TEMPLE}\n下車地點:${ADDRESS}\n百回+30`);
+    `60/20/2\n上車:${TEMPLE}\n下車:${ADDRESS}\n百回+30`);
 });
 
 test("short pickup/dropoff labels preserve the two locations", () => {
@@ -1232,7 +1232,7 @@ test("explicit test dispatch runs in a group with automatic ride detection disab
   assert.equal(calls.orders.length, 1);
   assert.equal(calls.dispatches.length, 1);
   assert.equal(calls.dispatches[0].groups.join(","), "test-group");
-  assert.match(calls.dispatches[0].text, /【OTZ車隊】測試單\n訂單:OTZ-123/u);
+  assert.match(calls.dispatches[0].text, /【OTZ車隊】測試單 OTZ-123/u);
   assert.match(calls.replies[0], /測試單已派出/u);
 });
 
@@ -1321,10 +1321,10 @@ test("formal orders use the dedicated new-group format while keeping the origina
     assert.equal(result.length, 2);
     assert.equal(sent[0].text, "@All\n原群組單訊");
     const code = rideDetails ? "01-00343" : "OTZ-000343";
-    assert.equal(sent[1].text, `【OTZ車隊】\n${code}\n50/20/2\n上車地點 : 東港碼頭\n下車地點 : 左營高鐵\n+20回`);
+    assert.equal(sent[1].text, `【OTZ車隊】 ${code} 50/20/2 +20回\n上車:東港碼頭\n下車:左營高鐵`);
     assert.equal(order.ride_details, rideDetails);
   }
-  assert.match(context.formatDispatchGroupOrderText({ id: 343, pickup: "東港碼頭" }, added, "unused"), /下車地點 : 尚未提供\n\+20回$/u);
+  assert.match(context.formatDispatchGroupOrderText({ id: 343, pickup: "東港碼頭" }, added, "unused"), /下車:尚未提供$/u);
   sent.length = 0;
   await context.pushDispatchLineMessages([added], "訂單已取消");
   assert.equal(sent[0].text, "訂單已取消");
@@ -1347,12 +1347,12 @@ test("test orders reach LINE in the fixed new-group format without any all menti
   assert.equal(requests.length, 2);
   const oldMessage = requests[0].messages[0];
   assert.equal(oldMessage.type, "textV2");
-  assert.match(oldMessage.text, /【OTZ車隊】測試單\n訂單:OTZ-123\n60\/20\/2/u);
+  assert.match(oldMessage.text, /【OTZ車隊】測試單 OTZ-123 60\/20\/2/u);
   assert.equal(oldMessage.substitution.all.mentionee.type, "all");
   const newMessage = requests[1].messages[0];
   assert.equal(requests[1].to, added);
   assert.equal(newMessage.type, "text");
-  assert.equal(newMessage.text, `【OTZ車隊】測試單\nOTZ-123\n50/20/2\n上車地點 : ${ADDRESS}\n下車地點 : ${TEMPLE}\n+20回`);
+  assert.equal(newMessage.text, `【OTZ車隊】測試單 OTZ-123 50/20/2 +20回\n上車:${ADDRESS}\n下車:${TEMPLE}`);
   assert.equal(newMessage.substitution, undefined);
   assert.doesNotMatch(newMessage.text, /@all|\{all\}/iu);
   assert.equal(calls.dispatchAudits.length, 1);

@@ -26,7 +26,7 @@ currentFareSettings: (settings, fleet) => fleetFareSettings(settings || {}, flee
     fleetDispatchSettings: (settings, fleet) => fleetDispatchSettings(settings || {}, fleet, {})
 });
 for (const name of ["formatRideRequestTemplate", "dispatchFleetHeader", "dispatchRateLine",
-"dispatchSettings", "formatDispatchOrderText", "formatDispatchGroupOrderText"]) load(context, name);
+"dispatchSettings", "compactDispatchDetails","formatDispatchOrderText", "formatDispatchGroupOrderText"]) load(context, name);
 return context;
 }
 
@@ -38,12 +38,11 @@ const context = makeContext();
 for (const fleet of ["otz", "syd", "ntr"]) {
 const order = { id: 372, fleet, pickup: "東港鎮海宮", destination: "潮州火車站", passengers: 1};
 const text = context.formatDispatchOrderText(order);
-assert.ok(text.startsWith(`【${fleet.toUpperCase()}車隊】\n訂單:${fleet.toUpperCase()}-000372\n`), text);
-assert.ok(text.includes(`\n${RATES[fleet]}\n`), text);
+assert.ok(text.startsWith(`【${fleet.toUpperCase()}車隊】 ${fleet.toUpperCase()}-000372 `), text);
+assert.ok(text.includes(` ${RATES[fleet]}\n`), text);
 const groupText = context.formatDispatchGroupOrderText(order, GROUP, text);
-assert.ok(groupText.startsWith(`【${fleet.toUpperCase()}車隊】\n${fleet.toUpperCase()}-000372\n50/20/2\n`), groupText);
-    assert.ok(groupText.endsWith(BONUS[fleet]), groupText);
-assert.ok(!groupText.includes("測試單"), groupText);
+assert.ok(groupText.startsWith(`【${fleet.toUpperCase()}車隊】 ${fleet.toUpperCase()}-000372 50/20/2 ${BONUS[fleet]}\n`), groupText);
+    assert.ok(!groupText.includes("測試單"), groupText);
 }
 });
 
@@ -52,10 +51,9 @@ const context = makeContext();
 for (const fleet of ["otz", "syd", "ntr"]) {
 const order = { id: 372, fleet, pickup: "東港鎮海宮", destination: "潮州火車站"};
 const groupText = context.formatDispatchGroupOrderText(order, GROUP, "unused", { isTest: true});
-assert.ok(groupText.startsWith(`【${fleet.toUpperCase()}車隊】測試單\n${fleet.toUpperCase()}-000372\n50/20/2\n`), groupText);
-    assert.ok(groupText.endsWith(BONUS[fleet]), groupText);
+assert.ok(groupText.startsWith(`【${fleet.toUpperCase()}車隊】測試單 ${fleet.toUpperCase()}-000372 50/20/2 ${BONUS[fleet]}\n`), groupText);
 const text = context.formatDispatchOrderText(order, { isTest: true});
-assert.ok(text.startsWith(`【${fleet.toUpperCase()}車隊】測試單\n`), text);
+assert.ok(text.startsWith(`【${fleet.toUpperCase()}車隊】測試單 `), text);
 }
 });
 
@@ -65,6 +63,6 @@ const text = context.formatDispatchOrderText({
 id: 373, fleet: "syd", pickup: "東港碼頭", destination: "左營高鐵",
 is_reservation: true, scheduled_at: "2026-12-21T04:30:00+08:00"
 });
-  assert.ok(text.startsWith("【SYD車隊】\n訂單:SYD-000373\n預約時間:"), text);
-assert.ok(text.includes("50/20/2\n上車地點:東港碼頭"), text);
+  assert.ok(text.startsWith("【SYD車隊】 SYD-000373 預約:"), text);
+assert.ok(text.includes("50/20/2\n上車:東港碼頭"), text);
 });

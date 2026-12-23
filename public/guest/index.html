@@ -43,7 +43,7 @@
   .bottomnav button.on{color:#4ade80}
   [hidden]{display:none!important}
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}.modal-overlay[hidden]{display:none}.modal-card{width:100%;max-width:480px;max-height:90vh;overflow:auto}
-/* v5.11.32 動效升級：React Bits / Aceternity / Motion Primitives 風格，純 CSS/JS。
+/* v5.11.33 動效升級：React Bits / Aceternity / Motion Primitives 風格，純 CSS/JS。
    漸層光暈背景、標題流光、chip/按鈕微動畫、彈窗進場、玻璃卡片；功能不變。 */
 body{background:#070d18;overflow-x:hidden}
 body::before,body::after{content:"";position:fixed;border-radius:50%;filter:blur(70px);z-index:-1;pointer-events:none;will-change:transform}
@@ -94,7 +94,7 @@ button.location{background:linear-gradient(120deg,rgba(34,197,94,.18),rgba(56,18
 .error{animation:shake .35s ease}
 @keyframes shake{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
-/* v5.11.32 質感升級：Aceternity / Cult UI 高級元件風格，純 CSS。
+/* v5.11.33 質感升級：Aceternity / Cult UI 高級元件風格，純 CSS。
    深邃底色＋香檳金/翡翠細膩漸層、金屬光澤、邊框光、字體層次與留白；功能不變。 */
 :root{--gold:#d4af6a;--gold2:#f0d9a0;--ink:#eef2f7;--muted2:#8b98a9}
 body{background:radial-gradient(120% 70% at 50% -10%,#12241c 0%,#0a0f0d 48%,#040605 100%);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI","Noto Sans TC","PingFang TC",sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
@@ -908,7 +908,7 @@ $("navMember").onclick = () => { setNav("navMember"); showView("member"); };
   }
 })();
 
-// v5.11.32 微動畫：按鈕漣漪＋人數跳動，純視覺不影響功能。
+// v5.11.33 微動畫：按鈕漣漪＋人數跳動，純視覺不影響功能。
 document.addEventListener("pointerdown", event => {
   const btn = event.target.closest(
     ".chip,.seg button,button.primary,button.secondary,button.location");

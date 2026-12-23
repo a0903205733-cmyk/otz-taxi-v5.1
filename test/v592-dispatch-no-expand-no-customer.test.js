@@ -23,7 +23,7 @@ function makeContext() {
     currentFareSettings: (s, f) => fleetFareSettings(s || {}, f, {}),
     fleetDispatchSettings: (s, f) => fleetDispatchSettings(s || {}, f, {})
   });
-  for (const n of ["sanitizeDispatchField","sanitizeRideDetailsForDispatch","formatRideRequestTemplate","dispatchFleetHeader","dispatchRateLine","dispatchSettings","formatDispatchOrderText","formatDispatchGroupOrderText","expandDispatchToGroups"]) load(context, n);
+  for (const n of ["sanitizeDispatchField","sanitizeRideDetailsForDispatch","formatRideRequestTemplate","dispatchFleetHeader","dispatchRateLine","dispatchSettings","compactDispatchDetails","formatDispatchOrderText","formatDispatchGroupOrderText","expandDispatchToGroups"]) load(context, n);
   return context;
 }
 const guestOrder = { id: 376, fleet: "otz", pickup: "東港鎮海宮", destination: "潮州火車站",
@@ -39,10 +39,10 @@ test("v5.11.2 派單群組只留一般格式，刪除客人資訊、備註姓名
       context.formatDispatchGroupOrderText(guestOrder, GROUP, "")]) {
     assert.ok(text.startsWith("【OTZ車隊】"), text);
     assert.match(text, /OTZ-000376/);
-    assert.match(text, /上車地點 ?[:：] ?東港鎮海宮/);
-    assert.match(text, /下車地點 ?[:：] ?潮州火車站/);
-    assert.match(text, /特殊需求/);
-    assert.match(text, /車型需求：1人/);
+    assert.match(text, /上車:東港鎮海宮/);
+    assert.match(text, /下車:潮州火車站/);
+    assert.match(text, /需求:/);
+    assert.match(text, /、1人/);
     assert.ok(!text.includes("來源"), text);
     assert.ok(!text.includes("聯絡姓名"), text);
     assert.ok(!text.includes("陳小明"), text);
@@ -70,7 +70,7 @@ test("v5.11.2 接單群組百回格式同樣遮罩客人資訊", () => {
 });
 
 test("v5.11.2 版號", () => {
-  assert.match(serverSource, /version: "5\.11.32"/);
+  assert.match(serverSource, /version: "5\.11.33"/);
 });
 
 test("v5.11.2 客人頁刪除聯絡姓名欄位，後端不要求不顯示", () => {

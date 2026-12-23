@@ -1807,7 +1807,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.32 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.33 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1868,7 +1868,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.32",
+    version: "5.11.33",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1893,7 +1893,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.32",
+      backendVersion: "5.11.33",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -9163,7 +9163,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.32",
+    version: "5.11.33",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -9990,26 +9990,70 @@ function sanitizeRideDetailsForDispatch(details) {
   return lines.join("\n").slice(0, 500);
 }
 
+// v5.11.33：派單需求合併一行，刪重複標籤（服務/人數/勾選/行李/備註
+// 有才顯示）；先經 sanitizeRideDetailsForDispatch 清理防偽造/遮罩客人資訊。
+function compactDispatchDetails(details, passengers = null) {
+  const cleaned = typeof sanitizeRideDetailsForDispatch === "function"
+    ? sanitizeRideDetailsForDispatch(details) : String(details || "");
+  const parts = [];
+  let hasPassengers = false;
+  const push = value => {
+    const text = String(value || "").trim();
+    if (text && !parts.includes(text)) parts.push(text);
+  };
+  for (const line of cleaned.split(/\r?\n/u).map(x => x.trim()).filter(Boolean)) {
+    let m;
+    if (/^時間[：:]/u.test(line)) continue; // 時間已在標頭行
+    if ((m = line.match(/^服務類型[：:]\s*(.+)$/u))) {
+      if (!/^(?:叫車|預約叫車)$/u.test(m[1].trim())) push(m[1].trim());
+    } else if ((m = line.match(/^跑腿費用[：:]\s*\+?(\d+)\s*元?$/u))) {
+      push(`跑腿+${m[1]}`);
+    } else if (/^車資[：:]\s*待提供下車地點後試算$/u.test(line)) {
+      push("車資待試算");
+    } else if ((m = line.match(/^乘車人數[：:]\s*大人\s*(\d+)(?:、小孩\s*(\d+))?$/u))) {
+      hasPassengers = true;
+      const adults = Number(m[1]), children = Number(m[2] || 0);
+      push(children ? `${adults}大${children}小` : `${adults}人`);
+    } else if ((m = line.match(/^(?:勾選需求|特殊需求|特殊要求)[：:]\s*(.+)$/u))) {
+      m[1].split(/[、,，]/u).forEach(push);
+    } else if ((m = line.match(/^行李[：:]\s*(.+)$/u))) {
+      push(`行李${m[1].replace(/\s+/gu, "")}`);
+    } else if ((m = line.match(/^車型需求[：:]\s*(.+)$/u))) {
+      push(m[1].replace(/（加價\s*(\d+)\s*元）/u, "+$1"));
+    } else if (/^上車方式[：:]\s*使用目前位置$/u.test(line)) {
+      push("目前位置");
+    } else if ((m = line.match(/^備註[：:]\s*(.+)$/u))) {
+      push(m[1].trim());
+    } else {
+      push(line);
+    }
+  }
+  if (!hasPassengers && passengers) push(`${passengers}人`);
+  // 跑腿服務與跑腿費用合併後去重（只留跑腿+100）。
+  const filtered = parts.filter((part, i) =>
+    !(part === "跑腿" && parts.some(x => /^跑腿\+\d+$/u.test(x))));
+  return filtered.length ? `需求:${filtered.join("、")}` : "";
+}
+
 function formatDispatchOrderText(order, options = {}) {
-  const reservationLine = order.is_reservation && order.scheduled_at
-    ? `預約時間:${formatTaipeiScheduleLabel(order.scheduled_at)}`
-    : (order.ride_time ? `時間:${typeof sanitizeDispatchField === "function" ? sanitizeDispatchField(order.ride_time) : order.ride_time}` : "");
+  // v5.11.33 簡潔版：車隊/訂單/時間/費率合併標頭一行，
+  // 上/下車短標籤，需求合併一行（@All 由 createDispatchTextMessage 加）。
+  const timeText = order.is_reservation && order.scheduled_at
+    ? `預約:${formatTaipeiScheduleLabel(order.scheduled_at)}`
+    : (order.ride_time ? `${typeof sanitizeDispatchField === "function" ? sanitizeDispatchField(order.ride_time) : order.ride_time}` : "");
   const sourceLine = dispatchFleetHeader(order, options);
   const intakeText = formatIntakeDispatch(order);
   if (intakeText) return normalizeLineText(`${sourceLine}\n${intakeText}`);
+  const field = value => typeof sanitizeDispatchField === "function"
+    ? sanitizeDispatchField(value) : String(value ?? "");
   return normalizeLineText([
-    sourceLine,
-    `訂單:${orderNo(order)}`,
-    reservationLine,
-    formatRideRequestTemplate({
-      pickup: order.pickup,
-      destination: order.destination,
-      passengers: order.passengers ? `${order.passengers}` : "",
-      luggage: "",
-      specialNeeds: "",
-      rideDetails: order.ride_details,
-      rateLine: dispatchRateLine(order)
-    })
+    [sourceLine, orderNo(order), timeText, dispatchRateLine(order)].filter(Boolean).join(" "),
+    `上車:${field(order.pickup) || "尚未提供"}`,
+    `下車:${field(order.destination) || "尚未提供"}`,
+    typeof compactDispatchDetails === "function"
+      ? compactDispatchDetails(order.ride_details, order.passengers)
+      : (typeof sanitizeRideDetailsForDispatch === "function"
+        ? sanitizeRideDetailsForDispatch(order.ride_details) : order.ride_details)
   ].filter(Boolean).join("\n"));
 }
 
@@ -10019,25 +10063,23 @@ function formatDispatchGroupOrderText(order, groupId, defaultText, options = {})
   const field = value => typeof sanitizeDispatchField === "function"
     ? sanitizeDispatchField(value) : String(value ?? "");
   // D2：專用群組格式加預約時間行與人數行（司機接單判斷所需）。
-  const timeLine = order.is_reservation && order.scheduled_at
-    ? `預約時間 : ${formatTaipeiScheduleLabel(order.scheduled_at)}`
-    : (order.ride_time ? `時間 : ${field(order.ride_time)}` : "");
-  const passengersLine = order.passengers ? `人數 : ${order.passengers}` : "";
+  const timeText = order.is_reservation && order.scheduled_at
+    ? `預約:${formatTaipeiScheduleLabel(order.scheduled_at)}`
+    : (order.ride_time ? field(order.ride_time) : "");
   return normalizeLineText([
-    dispatchFleetHeader(order, options),
-    number,
-    dispatchRateLine(order, true),
-    `上車地點 : ${field(order.pickup) || "尚未提供"}`,
-    `下車地點 : ${field(order.destination) || "尚未提供"}`,
-    timeLine,
-    passengersLine,
+    [dispatchFleetHeader(order, options), number, timeText,
+      dispatchRateLine(order, true), `+${dispatchSettings(order).return_bonus}回`]
+      .filter(Boolean).join(" "),
+    `上車:${field(order.pickup) || "尚未提供"}`,
+    `下車:${field(order.destination) || "尚未提供"}`,
     (() => {
       const details = String(order.ride_details || "").split(/\r?\n/u)
         .filter(line => !["百回+30", "測試單"].includes(line.trim()) && !/^來源車隊[：:]/u.test(line.trim())).join("\n");
-      return typeof sanitizeRideDetailsForDispatch === "function"
-        ? sanitizeRideDetailsForDispatch(details) : details;
-    })(),
-    `+${dispatchSettings(order).return_bonus}回`
+      return typeof compactDispatchDetails === "function"
+        ? compactDispatchDetails(details, order.passengers)
+        : (typeof sanitizeRideDetailsForDispatch === "function"
+          ? sanitizeRideDetailsForDispatch(details) : details);
+    })()
   ].filter(Boolean).join("\n"));
 }
 
@@ -10101,11 +10143,9 @@ async function dispatchTestOrder(event, incomingText = "") {
     status: "pending"
   });
   const text = normalizeLineText([
-    dispatchFleetHeader(order, { isTest: true }),
-    `訂單:${orderNo(order)}`,
-    dispatchRateLine(order),
-    `上車地點:${typeof sanitizeDispatchField === "function" ? sanitizeDispatchField(pickup) : pickup}`,
-    `下車地點:${typeof sanitizeDispatchField === "function" ? sanitizeDispatchField(destination) : destination}`
+    `${dispatchFleetHeader(order, { isTest: true })} ${orderNo(order)} ${dispatchRateLine(order)}`,
+    `上車:${typeof sanitizeDispatchField === "function" ? sanitizeDispatchField(pickup) : pickup}`,
+    `下車:${typeof sanitizeDispatchField === "function" ? sanitizeDispatchField(destination) : destination}`
   ].join("\n"));
 
   try {
@@ -10821,10 +10861,12 @@ function formatRideRequestTemplate(values) {
     ? sanitizeDispatchField(value) : String(value ?? "");
   return [
     values.rateLine || `${cfg.base_fare ?? 60}/${cfg.per_km ?? 20}/${cfg.per_minute ?? 2}`,
-    `上車地點:${field(values.pickup)}`,
-    `下車地點:${field(values.destination)}`,
-    typeof sanitizeRideDetailsForDispatch === "function"
-      ? sanitizeRideDetailsForDispatch(values.rideDetails) : (values.rideDetails || "")
+    `上車:${field(values.pickup)}`,
+    `下車:${field(values.destination)}`,
+    typeof compactDispatchDetails === "function"
+      ? compactDispatchDetails(values.rideDetails, values.passengers)
+      : (typeof sanitizeRideDetailsForDispatch === "function"
+        ? sanitizeRideDetailsForDispatch(values.rideDetails) : (values.rideDetails || ""))
   ].filter(Boolean).join("\n");
 }
 

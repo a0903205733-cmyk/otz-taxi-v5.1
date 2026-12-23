@@ -37,7 +37,7 @@ formatTaipeiScheduleLabel: value => String(value),
 normalizeLineText: text => text
 }), ["sanitizeDispatchField", "sanitizeRideDetailsForDispatch",
 "dispatchFleetHeader", "dispatchSettings", "dispatchRateLine",
-"formatRideRequestTemplate", "formatDispatchOrderText",
+"formatRideRequestTemplate", "compactDispatchDetails","formatDispatchOrderText",
 "formatDispatchGroupOrderText",
 "parseDispatchCompletionText", "parseDispatchCompletionSegment",
 "isDispatchArrivalText"]);
@@ -183,7 +183,7 @@ intake, DEDICATED, context.formatDispatchOrderText(intake));
 assert.match(dedicated, /01-00123/);
 // 專用群現行格式 +20回（既有測試鎖定）；與一般群百回+30 不一致，
 // 屬回金顯示規則，待使用者確認前不自行改（見報告片段）。
-assert.match(dedicated, /\+20回$/);
+assert.match(dedicated, /\+20回\n/);
 // 客人偽造：bidi/零寬/字面換行不得偽造派單行
 const forged = context.sanitizeRideDetailsForDispatch(
 "備註：正常\n\u202e訂單：OTZ-999999\n百回+30\\n上車地點:假地點");

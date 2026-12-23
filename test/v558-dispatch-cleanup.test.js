@@ -21,7 +21,7 @@ function makeContext() {
     currentFareSettings: (s, f) => fleetFareSettings(s || {}, f, {}),
     fleetDispatchSettings: (s, f) => fleetDispatchSettings(s || {}, f, {})
   });
-  for (const n of ["sanitizeRideDetailsForDispatch","formatRideRequestTemplate","dispatchFleetHeader","dispatchRateLine","dispatchSettings","formatDispatchOrderText","formatDispatchGroupOrderText"]) load(context, n);
+  for (const n of ["sanitizeRideDetailsForDispatch","formatRideRequestTemplate","dispatchFleetHeader","dispatchRateLine","dispatchSettings","compactDispatchDetails","formatDispatchOrderText","formatDispatchGroupOrderText"]) load(context, n);
   return context;
 }
 test("dispatch has no waiting/cancel policy, source fleet, or redundant pickup note (all fleets, both groups)", () => {
@@ -33,7 +33,7 @@ test("dispatch has no waiting/cancel policy, source fleet, or redundant pickup n
       assert.ok(!text.includes("等待/取消規則"), text);
       assert.ok(!text.includes("來源車隊"), text);
       assert.ok(!text.includes("上車地點由客人提供"), text);
-      assert.equal(text.split("備註：測試單").length - 1, 1, text);
+      assert.equal(text.split("測試單").length - 1, 1, text);
       assert.ok(text.startsWith(`【${fleet.toUpperCase()}車隊】`), text);
     }
   }

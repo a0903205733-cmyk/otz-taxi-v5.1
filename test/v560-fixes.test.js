@@ -395,14 +395,14 @@ fleetBrand: () => "OTZ車隊",
 fleetDispatchSettings: () => ({ rate: "60/20/2", group_rate: "50/20/2", return_bonus: 20}),
 cachedSettings: {}
 }), ["sanitizeDispatchField", "sanitizeRideDetailsForDispatch", "dispatchFleetHeader",
-"dispatchSettings", "dispatchRateLine", "formatDispatchGroupOrderText"]);
+"dispatchSettings", "dispatchRateLine", "compactDispatchDetails", "formatDispatchGroupOrderText"]);
 const text = context.formatDispatchGroupOrderText({
 id: 7, fleet: "otz", pickup: "東港\\n假行", destination: "左營高鐵",
 is_reservation: true, scheduled_at: "2026-12-20T20:30:00Z", passengers: 3,
 ride_details: "特殊要求：安靜"
 }, "C72bb1066c19a12f1655218370fb7f30a", "");
-assert.match(text, /預約時間/u);
-assert.match(text, /人數/u);
+assert.match(text, /預約:/u);
+assert.match(text, /需求:安靜、3人/u);
 assert.ok(!text.includes("\n假行"), text);
 });
 
@@ -574,8 +574,8 @@ assert.ok(warnings.some(msg => msg.includes("CAPTURE_USER_IDS")));
 test("A1 root legacy server.js removed; version 5.6.6", () => {
 assert.equal(existsSync(new URL("../server.js", import.meta.url)), false);
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-assert.equal(pkg.version, "5.11.32");
-assert.match(serverSource, /V5\.11.32/u);
+assert.equal(pkg.version, "5.11.33");
+assert.match(serverSource, /V5\.11.33/u);
 });
 
 test("A2 stripPasswordHash recurses arrays and SSE payloads", () => {

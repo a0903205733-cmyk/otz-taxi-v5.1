@@ -181,16 +181,17 @@ test("dispatch text marks source fleet and fleet fare params", () => {
   loadFunction(serverSource, context, "dispatchFleetHeader");
   loadFunction(serverSource, context, "dispatchSettings");
   loadFunction(serverSource, context, "dispatchRateLine");
+  loadFunction(serverSource, context, "compactDispatchDetails");
   loadFunction(serverSource, context, "formatDispatchOrderText");
   const text = context.formatDispatchOrderText({
     id: 42, fleet: "ntr", pickup: "東港碼頭", destination: "左營高鐵",
     passengers: 2, ride_details: "來源車隊：NTR"
   });
-  assert.match(text, /^【NTR車隊】\n訂單:NTR-000042/u);
-  assert.match(text, /\n50\/20\/2\n/); // 派單司機端參數，非客人報價 70/22/3
+  assert.match(text, /^【NTR車隊】 NTR-000042 /u);
+  assert.match(text, / 50\/20\/2\n/); // 派單司機端參數，非客人報價 70/22/3
   const otzText = context.formatDispatchOrderText({
     id: 43, fleet: "otz", pickup: "東港碼頭", destination: "左營高鐵", passengers: 2
   });
-  assert.match(otzText, /^【OTZ車隊】\n訂單:OTZ-000043/u);
+  assert.match(otzText, /^【OTZ車隊】 OTZ-000043 /u);
   assert.match(otzText, /60\/20\/2/);
 });

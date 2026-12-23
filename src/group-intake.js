@@ -32,11 +32,10 @@ export function formatIntakeDispatch(order) {
       .replace(/(?:\+?886[- ]?|0)9\d{2}[- ]?\d{3}[- ]?\d{3}/gu, "09**-***-***")
       .replace(/(?:電話|手機|聯絡方式)[：:]\s*[\d+\- ]{6,}/gu, "電話：***"));
   return [
-    `訂單：01-${String(order.id).padStart(5, "0")}`,
-    "60/20/2",
-    `上車地點：${sanitizeDispatchField(order.pickup)}`,
-    order.destination && order.destination !== "尚未提供" ? `下車地點：${sanitizeDispatchField(order.destination)}` : "",
-    ...notes,
+    `01-${String(order.id).padStart(5, "0")} 60/20/2`,
+    `上車:${sanitizeDispatchField(order.pickup)}`,
+    order.destination && order.destination !== "尚未提供" ? `下車:${sanitizeDispatchField(order.destination)}` : "",
+    notes.length ? `需求:${notes.join("、")}` : "",
     "百回+30"
   ].filter(Boolean).join("\n");
 }

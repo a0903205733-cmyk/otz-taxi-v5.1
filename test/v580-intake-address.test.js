@@ -54,7 +54,7 @@ test("v5.8.0 intake 備註進 rideDetails 且派單格式保留", () => {
   const order = { id: 375, pickup: parsed.pickup, destination: parsed.destination, ride_details: parsed.rideDetails };
   assert.equal(isIntakeOrder(order), true);
   const dispatch = formatIntakeDispatch(order);
-  assert.match(dispatch, new RegExp(`上車地點：${PICKUP}`));
+  assert.match(dispatch, new RegExp(`上車:${PICKUP}`));
   assert.match(dispatch, /備註：加價\+30/);
   assert.match(dispatch, /百回\+30$/u);
 });
