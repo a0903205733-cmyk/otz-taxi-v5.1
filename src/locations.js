@@ -221,8 +221,42 @@ function hasText(value) {
   return typeof value === "string" && Boolean(value.trim());
 }
 
+// v5.11.39：Google 偶爾回簡體元件/formatted（如屏东县/新园乡/盐埔村/
+// 圣心路），與客人繁體原文比對全失敗（partial_match 地址被擋）。
+// normalize 是客人頁與 LINE 共用的比對正規化，在此做繁簡對照，
+// 兩邊都轉繁體再比，顯示仍用原文。只收地址/地名/店名常見字，
+// 避開干/发/斗等一對多歧義字，避免不同地名被誤併。
+const SIMPLIFIED_TO_TRADITIONAL = Object.fromEntries(
+  ("县縣 乡鄉 镇鎮 区區 号號 楼樓 层層 栋棟 庄莊 庙廟 宫宮 会會 学學 " +
+   "医醫 诊診 药藥 车車 码碼 头頭 场場 馆館 饭飯 厅廳 饮飲 级級 农農 " +
+   "渔漁 产產 业業 厂廠 办辦 邮郵 银銀 卫衛 图圖 书書 运運 动動 乐樂 " +
+   "游遊 览覽 风風 义義 华華 国國 爱愛 复復 兴興 庆慶 丰豐 万萬 长長 " +
+   "峦巒 内內 边邊 满滿 雾霧 玛瑪 来來 狮獅 门門 兰蘭 莲蓮 连連 云雲 " +
+   "恒恆 圣聖 贤賢 岭嶺 沟溝 垦墾 辽遼 远遠 达達 输輸 铁鐵 线線 机機 " +
+   "屿嶼 岛島 滩灘 坝壩 闸閘 径徑 环環 绕繞 纵縱 横橫 枢樞 滨濱 临臨 " +
+   "陆陸 峡峽 顶頂 涧澗 泽澤 湿濕 绿綠 荫蔭 树樹 枫楓 樱櫻 枣棗 柠檸 " +
+   "葱蔥 姜薑 烟煙 饼餅 酱醬 汤湯 饺餃 馒饅 点點 斋齋 荤葷 鲜鮮 鱼魚 " +
+   "虾蝦 蟹蟹 贝貝 蚝蠔 蛤蛤 鳗鰻 鲈鱸 鲷鯛 鲑鮭 鳕鱈 鲭鯖 鲔鮪 鲨鯊 " +
+   "龟龜 蚂螞 蚁蟻 蚕蠶 丝絲 绸綢 缎緞 袜襪 裤褲 饰飾 妆妝 烫燙 护護 " +
+   "锣鑼 钹鈸 戏戲 剧劇 视視 录錄 摄攝 艺藝 术術 画畫 纪紀 阁閣 轩軒 " +
+   "庐廬 儿兒 养養 残殘 疗療 检檢 验驗 妇婦 肤膚 经經 脏臟 肾腎 肠腸 " +
+   "胆膽 体體 险險 寿壽 财財 务務 税稅 证證 贷貸 汇匯 兑兌 递遞 仓倉 " +
+   "库庫 储儲 装裝 筑築 设設 计計 监監 营營 赁賃 买買 卖賣 货貨 杂雜 " +
+   "电電 寝寢 厨廚 砖磚 钢鋼 铝鋁 铜銅 锡錫 锌鋅 铅鉛 盐鹽 园園 东東 " +
+   "湾灣 桥橋 凤鳳 冈岡 岭嶺 贤賢 德德 礼禮 诚誠 谦謙 逊遜 温溫 俭儉 " +
+   "让讓 宽寬 严嚴 肃肅 轻輕 松鬆 紧緊 张張 闲閒 饿餓 热熱 凉涼 痒癢 " +
+   "咸鹹 烂爛 纹紋 皱皺 叠疊 弯彎 竖豎 钩鉤 枋枋 崁崁 澎澎 溪溪 丁丁 " +
+   "济濟 宁寧 宝寶 贵貴 阳陽 阴陰 罗羅 鸟鳥 弥彌 权權 荣榮 禄祿 坛壇 " +
+   "观觀 禅禪 厦廈")
+    .split(" ").filter(pair => [...pair].length === 2)
+    .map(pair => { const [simp, trad] = [...pair]; return [simp, trad]; }));
+
+function toTraditional(value) {
+  return [...String(value || "")].map(ch => SIMPLIFIED_TO_TRADITIONAL[ch] || ch).join("");
+}
+
 function normalize(value) {
-  return String(value || "").normalize("NFKC").replace(/臺/gu, "台")
+  return toTraditional(String(value || "").normalize("NFKC")).replace(/臺/gu, "台")
     .replace(/([一二三四五六七八九十]{1,3})段/gu, (match, section) => {
       const digits = "零一二三四五六七八九";
       if (!section.includes("十")) return section.length === 1 ? `${digits.indexOf(section)}段` : match;
@@ -339,13 +373,13 @@ function inServiceArea(components, address, location) {
       !Number.isFinite(location.latitude) || !Number.isFinite(location.longitude)) return false;
   if (location.latitude < 21.75 || location.latitude > 25.35 ||
       location.longitude < 120 || location.longitude > 122) return false;
-  const text = [address, ...components.flatMap(componentNames)].join(" ");
+  const text = [normalize(address), ...components.flatMap(componentNames)].join(" ");
   return !/澎湖|金門|連江|馬祖|琉球|綠島|蘭嶼/u.test(text);
 }
 
 function isDistrict(component) {
   return component.types?.some(type => DISTRICT_TYPES.has(type)) &&
-    /[區鄉鎮市]$/u.test(component.long_name ?? component.longText ?? "");
+    /[區鄉鎮市]$/u.test(normalize(component.long_name ?? component.longText ?? ""));
 }
 
 function stripAddressArea(value, components) {
@@ -1414,7 +1448,7 @@ export async function validateCoordinates(latitude, longitude, apiKey, label = "
     if (!first?.formatted_address) return fallback;
     // 座標已通過台灣本島範圍檢查；reverse 結果只取顯示名稱。僅在地址明示
     // 外島（澎湖/金門/馬祖/琉球等）時拒絕，組件缺 country 或無門牌不擋。
-    if (/澎湖|金門|連江|馬祖|琉球|綠島|蘭嶼/u.test(first.formatted_address)) {
+    if (/澎湖|金門|連江|馬祖|琉球|綠島|蘭嶼/u.test(normalize(first.formatted_address))) {
       throw unverified("coordinates outside service area", false, diagnostics);
     }
     const result = {

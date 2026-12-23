@@ -97,7 +97,7 @@ test("server line endpoints, state consume, verify, version, page button", () =>
   assert.ok(server.includes("validateLineIdTokenClaims"));
   assert.ok(server.includes("line_login_enabled"));
   assert.ok(server.includes("#line_session="));
-  assert.ok(server.includes('version: "5.11.38"'));
+  assert.ok(server.includes('version: "5.11.39"'));
   const page = fs.readFileSync(
     new URL("../public/guest/index.html", import.meta.url), "utf8");
   for (const id of ["lineLoginButton", "lineLinkButton"]) {
