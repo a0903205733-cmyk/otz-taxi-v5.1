@@ -5,7 +5,7 @@ const serverSource = readFileSync(new URL("../src/server.js", import.meta.url), 
 const adminHtml = readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("version 5.8.4", () => assert.equal(pkg.version, "5.11.28"));
+test("version 5.8.4", () => assert.equal(pkg.version, "5.11.29"));
 
 test("auto 2h pause on consecutive signs removed", () => {
   assert.doesNotMatch(serverSource, /noteNonLocationPhrase|resetNonLocationPhraseStreak|nonLocationPhraseStreaks/u);

@@ -43,7 +43,7 @@
   .bottomnav button.on{color:#4ade80}
   [hidden]{display:none!important}
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}.modal-overlay[hidden]{display:none}.modal-card{width:100%;max-width:480px;max-height:90vh;overflow:auto}
-/* v5.11.28 動效升級：React Bits / Aceternity / Motion Primitives 風格，純 CSS/JS。
+/* v5.11.29 動效升級：React Bits / Aceternity / Motion Primitives 風格，純 CSS/JS。
    漸層光暈背景、標題流光、chip/按鈕微動畫、彈窗進場、玻璃卡片；功能不變。 */
 body{background:#070d18;overflow-x:hidden}
 body::before,body::after{content:"";position:fixed;border-radius:50%;filter:blur(70px);z-index:-1;pointer-events:none;will-change:transform}
@@ -94,6 +94,52 @@ button.location{background:linear-gradient(120deg,rgba(34,197,94,.18),rgba(56,18
 .error{animation:shake .35s ease}
 @keyframes shake{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+/* v5.11.29 質感升級：Aceternity / Cult UI 高級元件風格，純 CSS。
+   深邃底色＋香檳金/翡翠細膩漸層、金屬光澤、邊框光、字體層次與留白；功能不變。 */
+:root{--gold:#d4af6a;--gold2:#f0d9a0;--ink:#eef2f7;--muted2:#8b98a9}
+body{background:radial-gradient(120% 70% at 50% -10%,#12241c 0%,#0a0f0d 48%,#040605 100%);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI","Noto Sans TC","PingFang TC",sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+body::before{background:radial-gradient(circle,rgba(212,175,106,.13),transparent 65%);filter:blur(90px)}
+body::after{background:radial-gradient(circle,rgba(18,64,46,.35),transparent 65%);filter:blur(90px)}
+main{max-width:540px;padding:26px 18px 118px}
+header{padding:22px 4px 20px}
+h1{font-size:32px;font-weight:700;letter-spacing:.06em;font-family:"Songti TC","Noto Serif TC","PMingLiU",serif;background:linear-gradient(100deg,#fff 20%,var(--gold2) 55%,#fff 85%);-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
+header::after{height:2px;width:88px;margin-top:18px;background:linear-gradient(90deg,var(--gold),rgba(212,175,106,0))}
+.sub{color:var(--muted2);font-size:15px;line-height:1.7;letter-spacing:.01em}
+.card{position:relative;background:linear-gradient(165deg,rgba(30,42,64,.72),rgba(11,17,29,.92) 60%);border:1px solid rgba(212,175,106,.16);border-radius:24px;padding:24px 20px;margin:18px 0;box-shadow:0 24px 60px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.07),inset 0 -1px 0 rgba(0,0,0,.4)}
+.card::before{content:"";position:absolute;inset:0;border-radius:24px;padding:1px;background:linear-gradient(150deg,rgba(240,217,160,.45),transparent 32%,transparent 68%,rgba(212,175,106,.18));-webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);-webkit-mask-composite:xor;mask-composite:exclude;pointer-events:none}
+label,.fieldlabel{font-size:15px;font-weight:700;letter-spacing:.14em;color:#c9d4e2;margin:26px 0 11px}
+.grouptitle{font-size:13px;letter-spacing:.22em;color:var(--gold);opacity:.85;margin:18px 0 10px}
+input,select,textarea{background:linear-gradient(180deg,rgba(255,255,255,.045),rgba(255,255,255,.015));border:1px solid rgba(148,170,199,.22);border-radius:14px;padding:15px 14px;font-size:16px;box-shadow:inset 0 1px 3px rgba(0,0,0,.35)}
+input:focus,select:focus,textarea:focus{border-color:rgba(212,175,106,.75);box-shadow:0 0 0 3px rgba(212,175,106,.16),0 0 22px rgba(212,175,106,.14)}
+input::placeholder,textarea::placeholder{color:#5f7089}
+.chip,.seg button{background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.02));border:1px solid rgba(148,170,199,.24);box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 4px 14px rgba(0,0,0,.28);letter-spacing:.04em}
+.chip{padding:11px 18px}
+.seg button{border-radius:14px;padding:14px}
+.chip.on,.seg button.on{background:linear-gradient(120deg,#f0d9a0,#d4af6a 48%,#b98c45);color:#241a05;box-shadow:0 8px 24px rgba(212,175,106,.34),inset 0 1px 0 rgba(255,255,255,.55)}
+.checks label{background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.015));border:1px solid rgba(148,170,199,.20);border-radius:14px;padding:11px 12px;font-size:15px}
+.checks label:has(input:checked){border-color:rgba(212,175,106,.8);background:linear-gradient(140deg,rgba(212,175,106,.16),rgba(212,175,106,.05));box-shadow:0 0 0 1px rgba(212,175,106,.3),0 8px 20px rgba(0,0,0,.3)}
+.checks input{accent-color:var(--gold)}
+.stepper button{background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.02));border:1px solid rgba(212,175,106,.35);box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 6px 16px rgba(0,0,0,.32);color:var(--gold2)}
+.stepper .count{font-size:22px;font-variant-numeric:tabular-nums}
+.people .who{color:#c9d4e2;letter-spacing:.1em;font-size:15px}
+button.primary,button.secondary,button.danger,a.button{border-radius:16px;padding:16px;letter-spacing:.06em}
+button.primary{background:linear-gradient(120deg,#1d4a36,#123528 55%,#0c261c);color:#f0d9a0;border:1px solid rgba(212,175,106,.55);box-shadow:0 14px 34px rgba(0,0,0,.45),inset 0 1px 0 rgba(240,217,160,.25)}
+button.confirm{background:linear-gradient(120deg,#e8cf96,#c9a45c 48%,#a37f3d);color:#211806;font-size:20px;padding:18px;border:1px solid rgba(240,217,160,.7);box-shadow:0 16px 40px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.55),inset 0 -2px 0 rgba(90,64,20,.35);animation:none}
+button.secondary,a.button{background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.02));border:1px solid rgba(148,170,199,.26);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+button.location{background:linear-gradient(120deg,rgba(212,175,106,.12),rgba(18,53,40,.35));border:1px solid rgba(212,175,106,.5);color:var(--gold2);border-radius:14px;letter-spacing:.05em}
+.fare{font-size:40px;letter-spacing:.01em;font-variant-numeric:tabular-nums;background:linear-gradient(90deg,#f0d9a0,#c9a45c,#f0d9a0);background-size:240% 100%}
+.phase{letter-spacing:.03em}
+.meta{color:var(--muted2)}
+.notice{background:linear-gradient(140deg,rgba(212,175,106,.14),rgba(212,175,106,.04));border:1px solid rgba(212,175,106,.4);border-radius:14px}
+.modal-overlay{background:rgba(2,5,10,.72)}
+.modal-card{border-radius:26px}
+button.primary::after,button.confirm::after{animation-duration:7s;opacity:.5}
+.bottomnav{background:rgba(6,9,8,.88);border-top:1px solid rgba(212,175,106,.2)}
+.bottomnav button{letter-spacing:.18em;font-size:14px}
+.bottomnav button.on{color:var(--gold2)}
+.bottomnav button.on::after{background:linear-gradient(90deg,var(--gold),var(--gold2))}
+.step.on{color:var(--gold2)}
+.step.on .dot{background:var(--gold);box-shadow:0 0 0 5px rgba(212,175,106,.16),0 0 16px rgba(212,175,106,.65)}
 </style>
 </head>
 <body>
@@ -837,7 +883,7 @@ $("navMember").onclick = () => { setNav("navMember"); showView("member"); };
   }
 })();
 
-// v5.11.28 微動畫：按鈕漣漪＋人數跳動，純視覺不影響功能。
+// v5.11.29 微動畫：按鈕漣漪＋人數跳動，純視覺不影響功能。
 document.addEventListener("pointerdown", event => {
   const btn = event.target.closest(
     ".chip,.seg button,button.primary,button.secondary,button.location");
