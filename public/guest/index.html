@@ -43,7 +43,7 @@
   .bottomnav button.on{color:#4ade80}
   [hidden]{display:none!important}
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}.modal-overlay[hidden]{display:none}.modal-card{width:100%;max-width:480px;max-height:90vh;overflow:auto}
-/* v5.11.30 動效升級：React Bits / Aceternity / Motion Primitives 風格，純 CSS/JS。
+/* v5.11.31 動效升級：React Bits / Aceternity / Motion Primitives 風格，純 CSS/JS。
    漸層光暈背景、標題流光、chip/按鈕微動畫、彈窗進場、玻璃卡片；功能不變。 */
 body{background:#070d18;overflow-x:hidden}
 body::before,body::after{content:"";position:fixed;border-radius:50%;filter:blur(70px);z-index:-1;pointer-events:none;will-change:transform}
@@ -94,7 +94,7 @@ button.location{background:linear-gradient(120deg,rgba(34,197,94,.18),rgba(56,18
 .error{animation:shake .35s ease}
 @keyframes shake{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
-/* v5.11.30 質感升級：Aceternity / Cult UI 高級元件風格，純 CSS。
+/* v5.11.31 質感升級：Aceternity / Cult UI 高級元件風格，純 CSS。
    深邃底色＋香檳金/翡翠細膩漸層、金屬光澤、邊框光、字體層次與留白；功能不變。 */
 :root{--gold:#d4af6a;--gold2:#f0d9a0;--ink:#eef2f7;--muted2:#8b98a9}
 body{background:radial-gradient(120% 70% at 50% -10%,#12241c 0%,#0a0f0d 48%,#040605 100%);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI","Noto Sans TC","PingFang TC",sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
@@ -154,9 +154,25 @@ button.primary::after,button.confirm::after{animation-duration:7s;opacity:.5}
 .logo-icons svg{display:block;margin:0 auto 5px;width:26px;height:26px;stroke:#d4af6a;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .logo-areas{position:relative;text-align:center;margin-top:10px;color:#cbb27a;font-size:12px;letter-spacing:.3em}
 .wheel{display:inline-block;width:.62em;height:.62em;vertical-align:-.05em;margin-right:.02em}
+
+/* v5.11.31 背景圖案：名片黑金風，純 CSS/SVG；黑底金色流線波紋、地圖光點、細金線裝飾，功能不變。 */
+body{background:radial-gradient(130% 60% at 50% -8%,#17130a 0%,#070605 46%,#020202 100%)}
+body::before{background:radial-gradient(circle,rgba(212,175,106,.16),transparent 65%)}
+body::after{background:radial-gradient(circle,rgba(138,100,32,.20),transparent 65%)}
+.bg-decor{position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;overflow:hidden}
+main{position:relative;z-index:1}
+.bottomnav{z-index:20}
+.bg-waves path{fill:none;stroke-linecap:round}
+.bg-route{fill:none;stroke:rgba(212,175,106,.34);stroke-width:1.1;stroke-dasharray:2 7;stroke-linecap:round}
+.bg-map-dot{fill:#f6e2a8}
+.bg-map-halo{fill:rgba(212,175,106,.14)}
+.bg-spark{fill:#f0d9a0;opacity:.75}
+.bg-fine-line{stroke:rgba(212,175,106,.16);stroke-width:1}
+@media (prefers-reduced-motion:no-preference){.bg-drift{animation:bgDrift 22s ease-in-out infinite alternate}@keyframes bgDrift{from{transform:translateY(0)}to{transform:translateY(-14px)}}}
 </style>
 </head>
 <body>
+<svg class="bg-decor" viewBox="0 0 540 960" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false"><defs><linearGradient id="bgGold" x1="0" x2="1"><stop offset="0" stop-color="#8a6420" stop-opacity="0"/><stop offset=".45" stop-color="#d4af6a"/><stop offset=".72" stop-color="#f6e2a8"/><stop offset="1" stop-color="#8a6420" stop-opacity="0"/></linearGradient><radialGradient id="bgGlow"><stop offset="0" stop-color="#f6e2a8" stop-opacity=".55"/><stop offset="1" stop-color="#d4af6a" stop-opacity="0"/></radialGradient></defs><g class="bg-drift"><g class="bg-waves"><path d="M-40 88 C120 8 300 150 580 34" stroke="url(#bgGold)" stroke-width="2.6" opacity=".8"/><path d="M-40 118 C140 34 320 176 580 66" stroke="url(#bgGold)" stroke-width="1.2" opacity=".5"/><path d="M-40 150 C160 66 340 200 580 100" stroke="url(#bgGold)" stroke-width=".8" opacity=".32"/><path d="M-40 852 C130 772 330 912 580 796" stroke="url(#bgGold)" stroke-width="2.6" opacity=".75"/><path d="M-40 884 C150 800 350 938 580 830" stroke="url(#bgGold)" stroke-width="1.2" opacity=".48"/><path d="M-40 916 C170 834 360 962 580 866" stroke="url(#bgGold)" stroke-width=".8" opacity=".3"/></g><path class="bg-fine-line" d="M42 0 V960M498 0 V960" opacity=".5"/><path class="bg-route" d="M62 742 C150 682 196 716 262 648 C330 578 386 612 478 540"/><g><circle class="bg-map-halo" cx="62" cy="742" r="17"/><circle class="bg-map-dot" cx="62" cy="742" r="3.2"/><circle class="bg-map-halo" cx="262" cy="648" r="20"/><circle class="bg-map-dot" cx="262" cy="648" r="3.6"/><circle class="bg-map-halo" cx="478" cy="540" r="17"/><circle class="bg-map-dot" cx="478" cy="540" r="3.2"/><circle cx="262" cy="648" r="44" fill="url(#bgGlow)"/></g><g class="bg-spark"><path d="M88 250l2.2 6 6 2.2-6 2.2L88 266l-2.2-5.6-6-2.2 6-2.2z"/><path d="M462 300l1.8 5 5 1.8-5 1.8-1.8 5-1.8-5-5-1.8 5-1.8z"/><path d="M430 700l1.6 4.4 4.4 1.6-4.4 1.6-1.6 4.4-1.6-4.4-4.4-1.6 4.4-1.6z"/><circle cx="120" cy="470" r="1.7"/><circle cx="486" cy="452" r="1.5"/><circle cx="66" cy="590" r="1.4"/></g></g></svg>
 <main>
   <header class="namecard">
     <svg class="waves" viewBox="0 0 540 220" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="wg" x1="0" x2="1"><stop offset="0" stop-color="#8a6420" stop-opacity="0"/><stop offset=".55" stop-color="#d4af6a"/><stop offset="1" stop-color="#f6e2a8" stop-opacity="0"/></linearGradient></defs><path d="M-20 30 C150 -30 360 70 560 0" fill="none" stroke="url(#wg)" stroke-width="2.5"/><path d="M-20 52 C170 -10 380 92 560 22" fill="none" stroke="url(#wg)" stroke-width="1.2" opacity=".6"/><path d="M-20 205 C160 150 380 235 560 165" fill="none" stroke="url(#wg)" stroke-width="2.5"/><path d="M-20 220 C180 168 390 248 560 188" fill="none" stroke="url(#wg)" stroke-width="1.2" opacity=".6"/></svg>
@@ -907,7 +923,7 @@ $("navMember").onclick = () => { setNav("navMember"); showView("member"); };
   }
 })();
 
-// v5.11.30 微動畫：按鈕漣漪＋人數跳動，純視覺不影響功能。
+// v5.11.31 微動畫：按鈕漣漪＋人數跳動，純視覺不影響功能。
 document.addEventListener("pointerdown", event => {
   const btn = event.target.closest(
     ".chip,.seg button,button.primary,button.secondary,button.location");
