@@ -1520,6 +1520,10 @@ function isCustomerCancelIntent(text) {
   if (/取消費|取消政策|怎麼取消|如何取消|可以取消嗎|取消要收/u.test(input) &&
       !/我要取消|幫我取消/u.test(input)) return false;
   if (/^(?:先|那就?|好[，,]?)?取消(?:了|喔|哦|吧|好了|謝謝(?:你|您)?)?[。!！~～\s]*$/u.test(input)) return true;
+  // v5.11.26 每日檢討：整句「不用了/不要了/先不用」是取消意圖
+  // （知識庫同列），試算/表單狀態中不可當上車地點報無法確認。
+  // 整句錨定，避免誤傷「不用找零」等非取消句。
+  if (/^(?:先)?(?:不用|不要)(?:了|啦|喔|哦)?(?:[，,、\s]*謝謝(?:你|您)?)?[。!！~～\s]*$/u.test(input)) return true;
   if (/^取消\s*(?:OTZ|SYD|NTR)-\d+[。!！~～\s]*$/iu.test(input)) return true;
   return /(?:取消叫車|我要取消|取消訂單|取消這筆|取消行程|取消預約|幫我取消|先不用了|不用車了|不要車了|不需要車了)/u.test(input);
 }
@@ -1803,7 +1807,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.25 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.26 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1864,7 +1868,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.25",
+    version: "5.11.26",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1889,7 +1893,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.25",
+      backendVersion: "5.11.26",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2660,11 +2664,15 @@ async function handleText(event) {
       !(typeof isFareQuoteInlineRequest === "function" && isFareQuoteInlineRequest(incomingText))) {
     try {
       const earlySettings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
-      const ignoredKeywords = new Set(
-        Array.isArray(earlySettings?.ignored_keywords)
+      // v5.11.26 每日檢討：圖文選單關鍵字預設值與後台設定取聯集，
+      // 設定清單漏列時「常見問題」曾在試算狀態被當上車地點報錯；
+      // 選單關鍵字由 LINE 關鍵字回應處理，機器人永遠不解析。
+      const ignoredKeywords = new Set([
+        "常見問題", "應徵司機",
+        ...(Array.isArray(earlySettings?.ignored_keywords)
           ? earlySettings.ignored_keywords.map(value => String(value).trim()).filter(Boolean)
-          : ["常見問題", "應徵司機"]
-      );
+          : [])
+      ]);
       ignoredKeywords.delete("試算車資");
       if (ignoredKeywords.has(incomingText)) {
         // 圖文選單關鍵字維持不回覆（避免與 LINE 內建回應重複），
@@ -9095,7 +9103,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.25",
+    version: "5.11.26",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
