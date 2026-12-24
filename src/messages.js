@@ -152,7 +152,7 @@ export function quoteFlex(order, settings = null) {
   };
 }
 
-// v5.11.42：叫車單 Flex 黑金生動版（自有實作）。已開始派車標頭、
+// v5.11.43：叫車單 Flex 黑金生動版（自有實作）。已開始派車標頭、
 // 乘車資訊日期時間、上車藍點/下車菱形、改單 postback 按鈕。
 // 小費快派金額未定，不加。
 export function dispatchFlex(order, options = {}) {

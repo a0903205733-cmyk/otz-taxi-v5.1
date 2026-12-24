@@ -286,7 +286,7 @@ const event = { type: "message", source: { type: "user", userId: "owner"}, reply
 message: { type: "location", latitude: 22.46, longitude: 120.45, title: "東港碼頭", address: "屏東縣東港鎮"}};
 await context.handleLocationMessage(event);
 assert.match(replies[0], /收到上車地點：東港碼頭/u);
-assert.equal(pendingMapsPickups.get("k").label, "東港碼頭");
+assert.equal(pendingMapsPickups.get("k").label, "東港碼頭（屏東縣東港鎮）");
 assert.equal(context.classifyMutedText(event, ""), "ride");
 event.message = {...event.message, latitude: 35};
 await context.handleLocationMessage(event);
@@ -574,8 +574,8 @@ assert.ok(warnings.some(msg => msg.includes("CAPTURE_USER_IDS")));
 test("A1 root legacy server.js removed; version 5.6.6", () => {
 assert.equal(existsSync(new URL("../server.js", import.meta.url)), false);
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-assert.equal(pkg.version, "5.11.42");
-assert.match(serverSource, /V5\.11\.42/u);
+assert.equal(pkg.version, "5.11.43");
+assert.match(serverSource, /V5\.11\.43/u);
 });
 
 test("A2 stripPasswordHash recurses arrays and SSE payloads", () => {

@@ -1807,7 +1807,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.42 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.43 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1868,7 +1868,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.42",
+    version: "5.11.43",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1893,7 +1893,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.42",
+      backendVersion: "5.11.43",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2420,8 +2420,16 @@ async function handleLocationMessage(event) {
       "這個定位不在我們的服務範圍，或我無法確認。\n請提供上車地址（鄉鎮市區＋路名門牌），或傳 Google Maps 連結給我確認。",
       { event, meta: { diagnostics } });
   }
-  const label = (typeof toTraditionalLabel === "function" ? toTraditionalLabel : (v => v))(String(labelHint || verified.formattedAddress || verified.query || "")
-    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, ""));
+  // v5.11.43：座標反查地址為主標籤；LINE title 是地標名時併列顯示，
+  // title 為空/泛稱（我的位置等）只顯示反查地址，客人確認的是實際上車點。
+  const cleanLabel = value => (typeof toTraditionalLabel === "function" ? toTraditionalLabel : (v => v))(
+    String(value || "").replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, "").trim());
+  const reverseAddress = cleanLabel(verified.formattedAddress || verified.query || "");
+  const title = cleanLabel(message.title || "");
+  const genericTitle = !title || /^(?:我的位置|目前位置|所在位置|位置|定位|地點)$/u.test(title);
+  const label = !genericTitle && reverseAddress && !reverseAddress.includes(title)
+    ? `${title}（${reverseAddress}）`
+    : (reverseAddress || title || cleanLabel(labelHint));
   verified = { ...verified, query: label };
   const key = typeof getRideConfirmationKey === "function" ? getRideConfirmationKey(event) : "";
   if (key && typeof pendingMapsPickups !== "undefined") {
@@ -2429,7 +2437,7 @@ async function handleLocationMessage(event) {
   }
   return reply(event.replyToken,
     `收到上車地點：${label}。請問要叫車嗎？如提供下車地點，我可以幫您試算車資。`,
-    { event, meta: { diagnostics: { reason: "line_location_pickup_received" } } });
+    { event, meta: { diagnostics: { reason: "line_location_pickup_received", has_coordinates: true, reverse_address: Boolean(reverseAddress) } } });
 }
 
 // B2：文字取消意圖查客人最新 active 單取消並通知派單群；
@@ -9179,7 +9187,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.42",
+    version: "5.11.43",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
