@@ -7,17 +7,17 @@ import {
 } from "../src/parser.js";
 import { toTraditionalLabel } from "../src/locations.js";
 
-// v5.11.41 每日檢討（2026-12-24，依 12-23 去識別化紀錄）：
+// v5.11.42 每日檢討（2026-12-24，依 12-23 去識別化紀錄）：
 // (1)「完整地址\n店名」被黏成一串驗證失敗轉真人；
 // (2)「叫車系統無法處理喔」被當上車地點；
 // (3) Google 回簡體 formatted 直接秀給客人（屏东县…）。
 
 const ADDR = "屏東縣東港鎮共和街12號";
 
-test("v5.11.41 version", () => {
+test("v5.11.42 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.41");
+  assert.equal(pkg.version, "5.11.42");
 });
 
 test("address line + shop name line extracts the address", () => {

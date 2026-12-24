@@ -41,7 +41,7 @@ import {
   TRACK_MAX_INPUT_POINTS, TRACK_RETENTION_MS
 } from "./v570.js";
 import { askAiCustomerService, shouldEscalateByRule, sanitizeAiResult, isHumanServiceRequest, isOversizeVehicleOrBargainRequest } from "./ai.js";
-import { quoteFlex, orderNo } from "./messages.js";
+import { quoteFlex, orderNo, dispatchFlex } from "./messages.js";
 import {
   normalizeFleet, fleetBrand, fleetCode, getFleetChannelConfig,
   fleetChannelStatus, fleetFareSettings, fleetSurchargeAmounts,
@@ -1807,7 +1807,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.41 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.42 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1868,7 +1868,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.41",
+    version: "5.11.42",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1893,7 +1893,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.41",
+      backendVersion: "5.11.42",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -4810,6 +4810,19 @@ async function handlePostback(event) {
     const action = params.get("action");
     const idText = String(params.get("id") || "").trim();
     const id = /^\d{1,15}$/u.test(idText) ? Number(idText) : NaN;
+    if (["edit_time","edit_pickup","edit_dropoff","edit_note"].includes(action)) {
+      const editOrder = Number.isInteger(id) && id > 0 ? await getOrder(id).catch(() => null) : null;
+      if (!editOrder || !isOrderOwnedByEvent(editOrder, event)) {
+        return reply(event.replyToken, "這筆訂單已處理。");
+      }
+      const label = { edit_time: "新的預約日期時間", edit_pickup: "新的上車地點",
+        edit_dropoff: "新的下車地點", edit_note: "新的備註" }[action];
+      await startHumanHandoff(getLineSourceKey(event), `order-${action}`).catch(() => {});
+      createAuditLog({ actor_type: "customer", action: `order.${action}`,
+        entity_type: "order", entity_id: String(id), details: { source: event.source } }).catch(() => {});
+      return reply(event.replyToken,
+        `好的，訂單 ${orderNo(editOrder)} 要修改。\n請直接傳${label}給我，客服會協助您修改喔 🧸`);
+    }
     if (!["confirm", "cancel"].includes(action)) {
       return reply(event.replyToken,
         "這個操作已失效，請重新提供上下車地點試算車資，或聯絡客服協助。");
@@ -4915,14 +4928,13 @@ async function handlePostback(event) {
         `但派單群組通知${partialDispatch ? "部分" : ""}失敗，客服會人工確認派單，請稍等；如需取消請直接告知。`);
     }
 
-    return reply(
-      event.replyToken,
+    return (typeof replyMessages === "function" && typeof dispatchFlex === "function" ? replyMessages(event.replyToken, [dispatchFlex(updatedOrder),
+      { type: "text", text:
       `✅ 叫車已確認\n訂單：${orderNo(updatedOrder)}\n` +
         `${formatCustomerRideSummary({ pickup: updatedOrder.pickup, destination: updatedOrder.destination, estimatedFare: null, scheduledAt: updatedOrder.scheduled_at, isReservation: updatedOrder.is_reservation, rideDetails: updatedOrder.ride_details })}\n` +
         (updatedOrder.is_reservation
           ? "提醒：預約不保證有車，我們會提早媒合，有司機接單會通知您；不需要車請主動告知取消。"
-          : `已進入派單系統\n${getRideSearchNotice()}`)
-    );
+          : `已進入派單系統\n${getRideSearchNotice()}`) }]) : reply(event.replyToken, `✅ 叫車已確認\n訂單：${orderNo(updatedOrder)}`));
   } catch (error) {
     console.error("Postback handling failed:", error);
     return reply(event.replyToken, "叫車確認失敗，請重新試算或聯絡客服。");
@@ -6186,7 +6198,7 @@ app.post("/api/guest/orders", async (req, res) => {
         : "狀態：訂單已收到，客服確認後會再通知您。"
     ].join("\n");
     await pushLineMessage(lineBooking.lineUserId,
-      [{ type: "text", text: summary }],
+      [dispatchFlex(order, { estimatedFare: computed.estimatedFare })],
       { fleet: input.fleet }).catch(error => {
         logLinePushError("Guest order LINE summary push failed", error);
       });
@@ -9167,7 +9179,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.41",
+    version: "5.11.42",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
