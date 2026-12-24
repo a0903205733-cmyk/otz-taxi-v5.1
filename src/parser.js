@@ -549,6 +549,18 @@ export function extractSingleAddressPickup(value) {
   const lines = String(value || "").split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
     .filter(line => !/^(?:上車地點|上車地址|上車)[：:]?$/u.test(line));
   if (!lines.length || lines.length > 2) return null;
+  // v5.11.41 每日檢討：客人傳「完整地址\n店名」（或店名在前）時，
+  // 舊版把兩行黏成一串驗證失敗還轉真人。恰一行是完整地址、另一行
+  // 是短店名/地標（無下車/路線字眼）時，只取地址行驗證。
+  if (lines.length === 2) {
+    const [a, b] = lines;
+    const aAddr = extractSingleAddressPickup(a);
+    const bAddr = extractSingleAddressPickup(b);
+    const shortNote = line => line.length <= 20 &&
+      !/(?:下車|目的地|終點|到|至|前往|→|➡)/u.test(line);
+    if (aAddr && !bAddr && shortNote(b)) return aAddr;
+    if (bAddr && !aAddr && shortNote(a)) return bAddr;
+  }
   let text = lines.join("").trim()
     .replace(/^(?:上車地點|上車地址|上車|起點)\s*[：:,，]?\s*/u, "")
     .replace(/[，,、\s]*(?:上車地點|上車地址|上車)$/u, "")
@@ -578,6 +590,13 @@ export function extractSinglePickupCandidate(value, options = {}) {
   // v5.11.3：抱怨短語（我已經提供完整的了）不是地點，表單進行中
   // 也不得當上車地點解析；由 server 轉真人處理。
   if (classifyNonLocationPhrase(input)?.kind === "complaint") return null;
+  // v5.11.41：完整地址＋店名兩行，取地址行當上車地點（表單中亦同）。
+  const addressLine = extractSingleAddressPickup(input);
+  if (addressLine) {
+    const parsedAddr = parseRideRequest(input);
+    return { pickup: addressLine, explicit: true,
+      passengers: parsedAddr.passengers, rideTime: parsedAddr.rideTime };
+  }
   if (/[?？]/u.test(input) || /(?:下車|目的地|終點)/u.test(input)) return null;
   if (/^(?:到|去|前往)/u.test(input)) return null;
   if (/(?:人數|乘客|行李|特殊需求)\s*[：:]/u.test(input)) return null;
@@ -696,7 +715,11 @@ export function classifyNonLocationPhrase(value) {
     /^不是(?:已經|已)?(?:寫|給|提供|填)(?:了|好)?(?:嗎|了嗎|的嗎)?$/u.test(text) ||
     /^(?:還要|還需要)(?:我)?(?:再)?(?:提供|給|寫|填|傳)(?:什麼|甚麼|幾次)?$/u.test(text) ||
     /^一直(?:叫我|要我|讓我)(?:再)?(?:提供|重傳|填|寫)(?:地址|地點|資料)?$/u.test(text) ||
-    /^為什麼(?:不行|不能|無法確認|一直不行|還是無法確認)$/u.test(text)
+    /^為什麼(?:不行|不能|無法確認|一直不行|還是無法確認)$/u.test(text) ||
+    // v5.11.41 每日檢討：「叫車系統無法處理喔」被當上車地點報錯。
+    // 系統/網頁/連結故障抱怨整句錨定，歸 complaint 轉真人，不當地點。
+    /^(?:叫車)?(?:系統|網頁|頁面|連結|表單|按鈕)(?:無法處理|無法|不能用|沒辦法|有問題|壞了|打不開|進不去|點不了|沒反應|怪怪的)(?:喔|哦|啊|啦|欸|了)?$/u.test(text) ||
+    /^(?:無法|不能|沒辦法)(?:叫車|下單|填寫|送出|操作)(?:喔|哦|啊|啦|欸|了)?$/u.test(text)
   )) {
     return { kind: "complaint" };
   }

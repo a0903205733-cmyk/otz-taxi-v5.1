@@ -251,6 +251,12 @@ const SIMPLIFIED_TO_TRADITIONAL = Object.fromEntries(
     .split(" ").filter(pair => [...pair].length === 2)
     .map(pair => { const [simp, trad] = [...pair]; return [simp, trad]; }));
 
+// v5.11.41：顯示標籤也轉繁體，避免 Google 回簡體 formatted 直接秀給客人
+// （實例：屏东县新园乡盐埔村…）。只做字元對照，不改地址內容。
+export function toTraditionalLabel(value) {
+  return toTraditional(String(value || ""));
+}
+
 function toTraditional(value) {
   return [...String(value || "")].map(ch => SIMPLIFIED_TO_TRADITIONAL[ch] || ch).join("");
 }

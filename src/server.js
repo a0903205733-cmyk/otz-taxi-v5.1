@@ -14,7 +14,7 @@ import {
 } from "./parser.js";
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
-import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback, isKnownSinglePickupLocation } from "./locations.js";
+import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback, isKnownSinglePickupLocation, toTraditionalLabel } from "./locations.js";
 import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch, extractIntakeText, assessIntakeConfidence, isIntakeFollowUpText, isPlaceLikePickup } from "./group-intake.js";
 import { askAiIntakeParse } from "./intake-ai.js";
 import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
@@ -1807,7 +1807,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.40 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.41 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1868,7 +1868,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.40",
+    version: "5.11.41",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1893,7 +1893,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.40",
+      backendVersion: "5.11.41",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2420,8 +2420,8 @@ async function handleLocationMessage(event) {
       "這個定位不在我們的服務範圍，或我無法確認。\n請提供上車地址（鄉鎮市區＋路名門牌），或傳 Google Maps 連結給我確認。",
       { event, meta: { diagnostics } });
   }
-  const label = String(labelHint || verified.formattedAddress || verified.query || "")
-    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, "");
+  const label = (typeof toTraditionalLabel === "function" ? toTraditionalLabel : (v => v))(String(labelHint || verified.formattedAddress || verified.query || "")
+    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, ""));
   verified = { ...verified, query: label };
   const key = typeof getRideConfirmationKey === "function" ? getRideConfirmationKey(event) : "";
   if (key && typeof pendingMapsPickups !== "undefined") {
@@ -2572,8 +2572,12 @@ async function handleText(event) {
       } catch (error) {
         console.error("Location complaint human handoff failed:", error);
       }
+      const systemComplaint = /(?:系統|網頁|頁面|連結|表單|按鈕|無法叫車|無法下單)/u
+        .test(incomingText);
       return reply(event.replyToken,
-        "不好意思讓您重複提供，已轉真人客服協助確認，請稍等喔，不用再重傳地址了。",
+        systemComplaint
+          ? "不好意思，叫車系統讓您不方便，已轉真人客服協助，請稍等喔。"
+          : "不好意思讓您重複提供，已轉真人客服協助確認，請稍等喔，不用再重傳地址了。",
         { event, meta: { diagnostics: { reason: "location_complaint_escalated" } } });
     }
     const inFormState = Boolean(getPendingMapsPickup(event) ||
@@ -3854,8 +3858,8 @@ async function handleMapsLinkText(event, incomingText, link) {
     );
   }
   // 顯示時去掉郵遞區號與「台灣」前綴，地址較乾淨（例：912屏東縣…→屏東縣…）。
-  const label = String(resolved.placeName || verified.formattedAddress || verified.query || "")
-    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, "");
+  const label = (typeof toTraditionalLabel === "function" ? toTraditionalLabel : (v => v))(String(resolved.placeName || verified.formattedAddress || verified.query || "")
+    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, ""));
   verified = { ...verified, query: label };
   const key = getRideConfirmationKey(event);
   if (key) {
@@ -3913,8 +3917,8 @@ async function handleSingleAddressPickup(event, address, options = {}) {
       { event, meta: { diagnostics } });
   }
   if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
-  const label = String(options.label || verified.formattedAddress || address)
-    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, "");
+  const label = (typeof toTraditionalLabel === "function" ? toTraditionalLabel : (v => v))(String(options.label || verified.formattedAddress || address)
+    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, ""));
   verified = { ...verified, query: label };
   if (options.clearRideForm) clearPendingRideFormReply(event);
   if (options.clearRideConfirmation) clearPendingRideConfirmation(event);
@@ -9163,7 +9167,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.40",
+    version: "5.11.41",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
