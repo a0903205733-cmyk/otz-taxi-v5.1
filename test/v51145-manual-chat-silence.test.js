@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { isRideRequestOnlyText } from "../src/parser.js";
 
-// v5.11.45 手動聊天插話（2026-12-25 台北時間實例）：
+// v5.11.46 手動聊天插話（2026-12-25 台北時間實例）：
 // 14:45 客人問跑腿機器人回（真人同時手動聊天，OA 手動聊天不讓
 // webhook 事件變 standby，機器人無從得知）；14:46 載腳踏車
 // 機器人回＋轉真人；之後靜音；14:53「耶 太感謝了」機器人又
@@ -44,10 +44,10 @@ function handoffContext(extra = {}) {
   return { context, mutedCalls };
 }
 
-test("v5.11.45 version", () => {
+test("v5.11.46 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.45");
+  assert.equal(pkg.version, "5.11.46");
 });
 
 test("handoff silence is 60 minutes, capped at 2 hours (not 3 minutes)", () => {

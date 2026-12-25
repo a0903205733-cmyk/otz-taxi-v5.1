@@ -28,6 +28,12 @@ export const GUEST_RIDE_OPTIONS = {
 };
 function composeGuestLocation(body, side) {
   const detail = cleanText(body[side], 160);
+  // v5.11.46：目前位置是座標標籤不是地址，縣市/行政區下拉殘值
+  // 不可拼成「屏東縣目前位置」，否則會蓋掉座標反查地址顯示。
+  if (/^(?:我的位置|目前位置|所在位置|位置|定位|地點)$/u.test(detail) ||
+      /(?:縣|市)(?:[^縣市]{0,4}(?:鄉|鎮|市|區))?目前位置$/u.test(detail)) {
+    return "目前位置";
+  }
   const county = cleanText(body[`${side}_county`], 20);
   const district = cleanText(body[`${side}_district`], 20);
   const parts = [county, district, detail].filter(Boolean);

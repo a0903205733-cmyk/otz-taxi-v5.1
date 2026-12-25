@@ -1830,7 +1830,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.45 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.46 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1891,7 +1891,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.45",
+    version: "5.11.46",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1916,7 +1916,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.45",
+      backendVersion: "5.11.46",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -5449,7 +5449,7 @@ async function computeGuestQuote(input) {
   const preVerifiedPickup = input.pickup_location
     ? await validateCoordinates(input.pickup_location.latitude,
         input.pickup_location.longitude, process.env.GOOGLE_MAPS_API_KEY,
-        input.pickup && input.pickup !== "目前位置" ? input.pickup : "")
+        input.pickup && !/目前位置$/u.test(input.pickup) ? input.pickup : "")
     : null;
   const verified = await validateRideLocations(
     { pickup: preVerifiedPickup?.query || input.pickup,
@@ -9284,7 +9284,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.45",
+    version: "5.11.46",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10185,7 +10185,7 @@ function compactDispatchDetails(details, passengers = null) {
     } else if ((m = line.match(/^車型需求[：:]\s*(.+)$/u))) {
       push(m[1].replace(/（加價\s*(\d+)\s*元）/u, "+$1"));
     } else if (/^上車方式[：:]\s*使用目前位置$/u.test(line)) {
-      push("目前位置");
+      continue; // v5.11.46：上車已顯示反查地址，需求不再重複「目前位置」
     } else if ((m = line.match(/^備註[：:]\s*(.+)$/u))) {
       push(m[1].trim());
     } else {

@@ -1427,10 +1427,19 @@ export async function validateCoordinates(latitude, longitude, apiKey, label = "
     throw unverified("coordinates outside service area", false, diagnostics);
   }
   const location = { latitude: lat, longitude: lng };
+  // v5.11.46：泛稱標籤（目前位置/屏東縣目前位置等）不是地址，
+  // 不可蓋掉 reverse geocode 反查地址；真地標名才保留。
+  const rawLabel = String(label || "").trim();
+  const displayLabel = /^(?:我的位置|目前位置|所在位置|位置|定位|地點)$/u.test(rawLabel) ||
+      /(?:縣|市)(?:[^縣市]{0,4}(?:鄉|鎮|市|區))?目前位置$/u.test(rawLabel)
+    ? "" : rawLabel;
+  const cleanReverse = value => toTraditionalLabel(
+    String(value || "").replace(/^\d{3,6}\s*/u, "")
+      .replace(/^台灣\s*/u, "").trim());
   const fallback = {
-    query: label || `${lat.toFixed(6)},${lng.toFixed(6)}`,
+    query: displayLabel || `${lat.toFixed(6)},${lng.toFixed(6)}`,
     kind: "coordinates", placeId: null,
-    formattedAddress: label || `${lat.toFixed(6)},${lng.toFixed(6)}`,
+    formattedAddress: displayLabel || `${lat.toFixed(6)},${lng.toFixed(6)}`,
     location
   };
   if (!apiKey) return fallback;
@@ -1440,10 +1449,10 @@ export async function validateCoordinates(latitude, longitude, apiKey, label = "
   const hit = apiCacheEnabled() ? locationCache.get(cacheKey) : undefined;
   if (hit && !hit.failure) {
     return {
-      query: label || hit.result.formattedAddress,
+      query: displayLabel || cleanReverse(hit.result.formattedAddress),
       kind: "coordinates",
       placeId: hit.result.placeId,
-      formattedAddress: hit.result.formattedAddress,
+      formattedAddress: cleanReverse(hit.result.formattedAddress),
       location,
       cached: true
     };
@@ -1465,10 +1474,10 @@ export async function validateCoordinates(latitude, longitude, apiKey, label = "
       throw unverified("coordinates outside service area", false, diagnostics);
     }
     const result = {
-      query: label || first.formatted_address,
+      query: displayLabel || cleanReverse(first.formatted_address),
       kind: "coordinates",
       placeId: first.place_id || null,
-      formattedAddress: first.formatted_address,
+      formattedAddress: cleanReverse(first.formatted_address),
       location
     };
     if (apiCacheEnabled()) locationCache.set(cacheKey, {

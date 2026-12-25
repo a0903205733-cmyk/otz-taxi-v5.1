@@ -9,8 +9,8 @@ test("v5.11.2 muted sources carry expiry, legacy ignored", () => {
   // legacy string entries skipped (typeof entry !== "object")
   assert.match(src, /typeof entry !== "object"\) continue/);
 });
-test("mode active clears only manual-chat handoff mute (v5.11.45)", () => {
+test("mode active clears only manual-chat handoff mute (v5.11.46)", () => {
   // v5.11.2 原行為（active 無條件清靜音）會把 AI/規則轉真人靜音
-  // 一併清掉造成插話，v5.11.45 改為只清 standby/手動聊天來源。
+  // 一併清掉造成插話，v5.11.46 改為只清 standby/手動聊天來源。
   assert.match(src, /event\.mode === "active"[\s\S]{0,700}line-standby-mode[\s\S]{0,200}stopHumanHandoff\(sourceKey\)/u);
 });

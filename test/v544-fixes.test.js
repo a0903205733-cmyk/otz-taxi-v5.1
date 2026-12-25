@@ -168,7 +168,7 @@ test("validateCoordinates reverse-geocodes and rejects outside Taiwan", async t 
   }));
   const verified = await validateCoordinates(22.465, 120.45, "test-key", "東港鎮海宮");
   assert.equal(verified.query, "東港鎮海宮");
-  assert.equal(verified.formattedAddress, "928台灣屏東縣東港鎮鎮海路42號");
+  assert.equal(verified.formattedAddress, "屏東縣東港鎮鎮海路42號"); // v5.11.46 顯示去郵遞區號/台灣前綴
   assert.deepEqual(verified.location, { latitude: 22.465, longitude: 120.45 });
   await assert.rejects(validateCoordinates(35.68, 139.69, "test-key"),
     { code: "LOCATION_UNVERIFIED" });

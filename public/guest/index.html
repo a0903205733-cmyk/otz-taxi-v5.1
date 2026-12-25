@@ -465,8 +465,9 @@ function collectInput() {
     fleet,
     service_type: serviceType,
     pickup: $("pickup").value.trim(),
-    pickup_county: $("pickupCounty").value,
-    pickup_district: $("pickupDistrict").value,
+    // v5.11.46：目前位置靠座標反查，縣市/行政區殘值不送，避免拼成假地址。
+    pickup_county: pickupLocation && $("pickup").value.trim() === "目前位置" ? "" : $("pickupCounty").value,
+    pickup_district: pickupLocation && $("pickup").value.trim() === "目前位置" ? "" : $("pickupDistrict").value,
     pickup_location: pickupLocation,
     destination: $("destination").value.trim(),
     // 下車明細空白＝未提供，縣市/行政區殘值不送，避免拼成假下車點。
