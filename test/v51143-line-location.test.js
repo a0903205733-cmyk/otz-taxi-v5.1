@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const serverSource = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
-assert.match(serverSource, /5\.11\.44/u);
+assert.match(serverSource, /5\.11\.45/u);
 
 function load(context, name) {
   const start = serverSource.search(new RegExp(`^(?:async\\s+)?function ${name}\\(`, "m"));

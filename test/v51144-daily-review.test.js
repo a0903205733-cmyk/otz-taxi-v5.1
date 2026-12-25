@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { classifyNonLocationPhrase } from "../src/parser.js";
 
-// v5.11.44 每日檢討（2026-12-25，依 12-24 去識別化紀錄）：
+// v5.11.45 每日檢討（2026-12-25，依 12-24 去識別化紀錄）：
 // (1) AI 轉真人後客人傳地點，機器人插話回「5 分鐘內已建立派單」
 //     ——mode:"active" 把轉真人靜音清掉，且取消的舊單防重複未解除。
 // (2)「潮麵到烏龍」連續驗證失敗第二次沒轉真人（locationLike 漏計）。
@@ -12,10 +12,10 @@ import { classifyNonLocationPhrase } from "../src/parser.js";
 const server = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 const locations = readFileSync(new URL("../src/locations.js", import.meta.url), "utf8");
 
-test("v5.11.44 version", () => {
+test("v5.11.45 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.44");
+  assert.equal(pkg.version, "5.11.45");
 });
 
 test("mode active only clears manual-chat handoff, not escalation", () => {

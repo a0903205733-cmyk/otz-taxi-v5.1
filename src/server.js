@@ -307,11 +307,17 @@ function withLineTimeout(promise, ms = 10000) {
 const authFailureWindows = new Map(); // key -> [timestamps]
 const pickupEtaCache = new Map();
 const humanHandoffTimers = new Map();
-// v5.11.44：記錄靜音來源。mode:"active" 只代表手動聊天結束，
+// v5.11.45：記錄靜音來源。mode:"active" 只代表手動聊天結束，
 // 只能解除 standby/手動聊天造成的靜音；AI/規則轉真人、關鍵字、
 // 付款通知等靜音不可被下一則 active 事件清掉（否則轉真人後
 // 客人一傳地點機器人就插話，2026-12-25 檢討實例）。
 const humanHandoffReasons = new Map();
+// v5.11.45：靜音起始時間（滑動延長的上限錨點）。客人靜音期間
+// 繼續傳訊代表對話還在進行，可延長靜音，但總長不超過
+// HUMAN_HANDOFF_MAX_SILENCE_MS，避免客人一直傳訊就整天靜音。
+const humanHandoffStartedAt = new Map();
+// 目前靜音到期時間（滑動延長節流：延長不足 5 分鐘不寫 settings）。
+const humanHandoffExpiryAt = new Map();
 // 主題式靜音（v5.4.12）：真人接手期間叫車/FAQ 照常處理，只有需真人主題
 // 與閒聊靜音；連續未回應計數與「已通知真人」提醒（同一靜音期只回一次）。
 const humanHandoffUnanswered = new Map();
@@ -338,7 +344,19 @@ const LINE_MUTED_SOURCES_SETTING = "muted_line_sources";
 const HUMAN_ONLY_CUSTOMERS_SETTING = "human_only_customers";
 const BOT_PAUSED_CUSTOMERS_SETTING = "bot_paused_customers";
 const MANUAL_CHAT_ACTIVE_MS = 2 * 60 * 60 * 1000;
-const HUMAN_HANDOFF_AUTO_RESUME_MS = 3 * 60 * 1000;
+// v5.11.45 手動聊天插話根因：舊值 3 分鐘。2026-12-25 14:46
+// 轉真人靜音約 14:49 到期，真人手動聊天（一次 60 分鐘）還在
+// 進行，14:53 客人「耶 太感謝了」機器人就插話重新評估轉真人。
+// OA 後台手動聊天不會讓 webhook 事件變 mode:"standby"（standby
+// 是 module channel 概念），機器人唯一能靠的就是轉真人靜音，
+// 時長必須涵蓋手動聊天一次的長度，故改 60 分鐘。反方向防護：
+// 靜音只限該客人、settings 存到期時間（重啟不永久靜音）、
+// 客人明確叫車關鍵字或恢復關鍵字可立即解除、到期只解除
+// 不主動發訊，不重演 12-22 整天靜音。
+const HUMAN_HANDOFF_AUTO_RESUME_MS = 60 * 60 * 1000;
+// 滑動延長總上限：靜音期間客人繼續傳訊可延長，但從首次靜音
+// 起算最多 2 小時（與手動聊天旗標有效期一致），到期必恢復。
+const HUMAN_HANDOFF_MAX_SILENCE_MS = 2 * 60 * 60 * 1000;
 const RIDE_CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 const RECENT_RIDE_DISPATCH_TTL_MS = 5 * 60 * 1000;
 const DISPATCH_SEARCH_NOTICE_MS = 10 * 60 * 1000;
@@ -1812,7 +1830,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.44 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.45 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1873,7 +1891,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.44",
+    version: "5.11.45",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1898,7 +1916,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.44",
+      backendVersion: "5.11.45",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2242,10 +2260,14 @@ async function handleLineEventInner(event) {
   const sourceKey = getLineSourceKey(event);
   logIncomingMessage(event);
 
-  // LINE 手動聊天 standby 模式（v5.8.2 根因修復）：真人在 OA 後台
-  // 開手動聊天時，webhook 事件帶 mode:"standby"，機器人不應回覆。
-  // 先前未讀 event.mode，只靠 chatControl 事件/DB 旗標同步，
-  // 旗標沒同步就插話。standby 一律最前靜音並同步旗標；
+  // LINE standby 模式（v5.8.2）：webhook 事件帶 mode:"standby"
+  // （module channel 主導權不在本 channel、事件無 replyToken）
+  // 時機器人不應回覆，一律最前靜音並同步旗標，含 AI 路徑
+  // （AI 只經 handleText，閘門在其之前）。注意（v5.11.45 查證）：
+  // OA 後台「手動聊天」只停 LINE 內建自動回應，不會讓 webhook
+  // 事件變 standby、真人回覆也不經 webhook 通知——手動聊天
+  // 期間客人事件仍是 mode:"active"，機器人只能靠轉真人靜音
+  // （60 分鐘＋滑動延長）與手動聊天旗標不插話。
   // mode:"active" 代表機器人模式，清除殘留手動旗標。
   if (event.source?.type === "user" && event.mode === "standby") {
     await startHumanHandoff(sourceKey, "line-standby-mode").catch(() => {});
@@ -2258,9 +2280,9 @@ async function handleLineEventInner(event) {
   if (event.source?.type === "user" && event.mode === "active") {
     // v5.11.44：active 只代表手動聊天結束。僅當靜音是 standby/
     // 手動聊天造成時才解除；轉真人（AI/規則/關鍵字/付款等）靜音
-    // 保留到 3 分鐘到期或恢復關鍵字。來源不明（重啟後名單殘留）
-    // 不清除——名單帶到期時間（v5.11.2），最多擋 3 分鐘，
-    // 不會重演 12-22 整天靜音事故。
+    // 保留到到期（v5.11.45 起 60 分鐘）或恢復/明確叫車關鍵字。
+    // 來源不明（重啟後名單殘留）不清除——名單帶到期時間
+    // （v5.11.2），最多擋到到期，不會重演 12-22 整天靜音事故。
     const handoffReason = typeof humanHandoffReasons !== "undefined" ? (humanHandoffReasons.get(sourceKey) || "") : "";
     if (/^(?:line-standby-mode|manual-chat-message|chat-control:)/u.test(handoffReason)) {
       await stopHumanHandoff(sourceKey).catch(() => {});
@@ -2291,8 +2313,34 @@ async function handleLineEventInner(event) {
     const isResume = BOT_RESUME_KEYWORDS.has(gateText);
     if (!isResume && typeof isCustomerFullySilenced === "function" &&
         await isCustomerFullySilenced(event)) {
-      console.log(`Fully silenced customer held for human: ${sourceKey}`);
-      return;
+      // v5.11.45：客人明確叫車關鍵字（我要叫車/我想叫車/叫車，
+      // 可帶後續地點）可解除「轉真人靜音名單」，避免真人沒接手
+      // 時客人被鎖 60 分鐘叫不到車。手動聊天旗標進行中或司機
+      // 已接單時不解除——那句話是講給真人/司機聽的，照常靜音。
+      const explicitRideRequest = Boolean(gateText) &&
+        ((typeof isRideRequestOnlyText === "function" &&
+          isRideRequestOnlyText(gateText)) ||
+         /^(?:我要叫車|我想叫車|預約叫車|叫車)[，,、:：\s]/u.test(gateText));
+      const manualChat = typeof isManualChatLineCustomer === "function" &&
+        await isManualChatLineCustomer(event);
+      const acceptedOrder = typeof hasAcceptedOrderForCustomer === "function" &&
+        await hasAcceptedOrderForCustomer(event);
+      const handoffMuted = typeof isLineSourceMuted === "function" &&
+        await isLineSourceMuted(sourceKey).catch(() => false);
+      if (explicitRideRequest && handoffMuted && !manualChat && !acceptedOrder) {
+        await stopHumanHandoff(sourceKey).catch(() => {});
+        console.log(`Explicit ride request released handoff silence: ${sourceKey}`);
+        // 落入下方正常處理（叫車表單/解析），不回傳。
+      } else {
+        // 對話還在進行（客人靜音期間繼續傳訊）：滑動延長靜音，
+        // 總長上限 2 小時（refreshHumanHandoffSilence 內把關）；
+        // 只延長轉真人靜音名單，已接單/手動旗標靜音不另建名單。
+        if (handoffMuted && typeof refreshHumanHandoffSilence === "function") {
+          await refreshHumanHandoffSilence(sourceKey).catch(() => {});
+        }
+        console.log(`Fully silenced customer held for human: ${sourceKey}`);
+        return;
+      }
     }
     if (isResume && typeof hasAcceptedOrderForCustomer === "function" &&
         await hasAcceptedOrderForCustomer(event)) {
@@ -3547,6 +3595,23 @@ async function replyAiCustomerService(event, incomingText, options = {}) {
           : null
       }) : rawAi;
   if (!ai) return false;
+  // v5.11.45 standby/靜音全路徑含 AI：AI 思考期間真人可能已
+  // 接手（standby/轉真人靜音/手動聊天旗標在閘門之後才成立），
+  // 回覆前再查一次，已靜音就整則不送（回 true 擋下歡迎文
+  // fallback 插話）。查詢失敗 fail-open，不誤靜音正常客人。
+  try {
+    const silencedNow =
+      (typeof isLineSourceMuted === "function" &&
+        await isLineSourceMuted(getLineSourceKey(event))) ||
+      (typeof isManualChatLineCustomer === "function" &&
+        await isManualChatLineCustomer(event));
+    if (silencedNow) {
+      console.log(`AI reply suppressed, customer silenced for human: ${getLineSourceKey(event)}`);
+      return true;
+    }
+  } catch (error) {
+    console.error("AI reply silence recheck failed; continuing:", error?.message || error);
+  }
   if (ai.escalate) {
     try {
       await startHumanHandoff(getLineSourceKey(event), "ai-escalate");
@@ -3728,7 +3793,7 @@ async function replyUnverifiedRideGuidance(event, rideConfirmation, parsed) {
   const diagnostics = locationDiagnosticsByEvent.get(event) || null;
   // 只計真的提供了地點/地址的驗證失敗；純時間/問句誤入路線解析
   // （例：一樣20:30左右到嗎）不累積，避免污染下一次表單失敗計數。
-  // v5.11.44：已有驗證診斷＝真的送驗失敗，一律計數。舊 regex
+  // v5.11.45：已有驗證診斷＝真的送驗失敗，一律計數。舊 regex
   // 漏「潮麵到烏龍」這類無路街鄉鎮字的地名，第二次失敗沒轉真人。
   const locationLike = Boolean(diagnostics) ||
     /(?:路|街|大道|巷|弄|號|站|碼頭|機場|醫院|學校|宮|廟|市場|縣|市|鄉|鎮|區|村|里)/u
@@ -4619,7 +4684,7 @@ function getRecentRideDispatch(event) {
   return recent;
 }
 
-// v5.11.44：訂單取消後解除 5 分鐘防重複，客人取消後馬上改
+// v5.11.45：訂單取消後解除 5 分鐘防重複，客人取消後馬上改
 // 預約/重叫不可被已取消的舊單擋下（2026-12-25 檢討實例）。
 function clearRecentRideDispatch(event, orderId) {
   const key = getRideConfirmationKey(event);
@@ -7371,6 +7436,10 @@ app.post("/api/admin/line/resume-all", adminAuth, async (_req, res) => {
   try {
     for (const timer of humanHandoffTimers.values()) clearTimeout(timer);
     humanHandoffTimers.clear();
+    humanHandoffReasons.clear();
+    humanHandoffStartedAt.clear();
+    humanHandoffExpiryAt.clear();
+    humanHandoffUnanswered.clear();
     await updateSetting(LINE_MUTED_SOURCES_SETTING, []);
     await createAuditLog({ actor_type: "admin", action: "line.resume_all", entity_type: "line", details: {} });
     res.json({ ok: true, muted: [] });
@@ -9215,7 +9284,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.44",
+    version: "5.11.45",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -9701,6 +9770,30 @@ function brandMessages(messages, fleet) {
   });
 }
 
+// v5.11.45 使用者定案保險：機器人只要說出轉接真人客服就自動停。
+// 任何回覆（reply/push）含轉真人/轉接客服/已轉真人/真人客服/
+// 人工客服/人工處理等字眼，送出成功後立即靜音該客人（60 分鐘，
+// 滑動延長上限 2 小時，明確叫車/恢復關鍵字可解除），不依賴
+// 各路徑有沒有正確呼叫 startHumanHandoff。只靜音私訊客人，
+// 群組/房間訊息不靜音任何人。
+function replyTextMentionsHumanHandoff(messages) {
+  const pattern = /轉(?:接)?(?:真人|人工)(?:客服)?|轉接客服|真人客服|人工客服|人工處理/u;
+  return (Array.isArray(messages) ? messages : []).some(message =>
+    (typeof message?.text === "string" && pattern.test(message.text)) ||
+    (typeof message?.altText === "string" && pattern.test(message.altText)));
+}
+
+async function muteCustomerAfterHandoffReply(sourceKey) {
+  if (!sourceKey || typeof startHumanHandoff !== "function") return;
+  try {
+    await startHumanHandoff(sourceKey, "handoff-reply-insurance");
+    console.log(`Handoff reply insurance muted customer: ${sourceKey}`);
+  } catch (error) {
+    // 保險靜音失敗不可讓已送出的回覆變成失敗。
+    console.error("Handoff reply insurance mute failed:", error?.message || error);
+  }
+}
+
 async function pushLineMessage(to, messages, options = {}) {
   // 舊單 customer_line_id 可能帶車隊前綴（ntr:Uxxx），LINE API 只認原始 id。
   to = String(to || "").replace(/^(?:otz|ntr|syd)[:：](?=U)/iu, "");
@@ -9713,6 +9806,16 @@ async function pushLineMessage(to, messages, options = {}) {
     ? withLineTimeout(client.pushMessage({ to, messages: branded }))
     : client.pushMessage({ to, messages: branded }));
   await logOutgoingMessages({ to, messages: branded, ...options, fleet });
+  // 保險：push 給客人且含轉真人字眼，送出後立即靜音該客人
+  // （群組 C 開頭、後台測試推播不靜音）。
+  if (/^U/u.test(to) && !options.meta?.admin_test &&
+      typeof replyTextMentionsHumanHandoff === "function" &&
+      replyTextMentionsHumanHandoff(branded) &&
+      typeof muteCustomerAfterHandoffReply === "function") {
+    const base = `user:${to}`;
+    await muteCustomerAfterHandoffReply(
+      typeof fleetScopedKey === "function" ? fleetScopedKey(fleet, base) : base);
+  }
   return result;
 }
 
@@ -9796,6 +9899,15 @@ async function replyMessages(replyToken, messages, options = {}) {
         ? withLineTimeout(account.client.replyMessage({ replyToken, messages }))
         : account.client.replyMessage({ replyToken, messages }));
       await logOutgoingMessages({ messages, ...options, fleet });
+      // 保險：回覆含轉真人字眼，送出後立即靜音該客人
+      // （只限私訊客人；群組/房間不靜音）。
+      if (noteEvent?.source?.type === "user" &&
+          typeof replyTextMentionsHumanHandoff === "function" &&
+          replyTextMentionsHumanHandoff(messages) &&
+          typeof muteCustomerAfterHandoffReply === "function" &&
+          typeof getLineSourceKey === "function") {
+        await muteCustomerAfterHandoffReply(getLineSourceKey(noteEvent));
+      }
       return;
     } catch (error) {
       const details = getLinePushErrorDetails(error);
@@ -10970,13 +11082,32 @@ async function isLineSourceMuted(sourceKey) {
 async function startHumanHandoff(sourceKey, reason) {
   if (!sourceKey) return;
   if (typeof humanHandoffReasons !== "undefined") humanHandoffReasons.set(sourceKey, String(reason || ""));
-  await setLineSourceMuted(sourceKey, true);
+  // v5.11.45：到期 = 現在+60 分鐘，但同一靜音期總長不超過
+  // 2 小時上限（重複觸發 standby/再次轉真人不重置上限錨點）。
+  const nowMs = Date.now();
+  const maxSilenceMs = typeof HUMAN_HANDOFF_MAX_SILENCE_MS === "number"
+    ? HUMAN_HANDOFF_MAX_SILENCE_MS : HUMAN_HANDOFF_AUTO_RESUME_MS * 2;
+  let startedAtMs = nowMs;
+  if (typeof humanHandoffStartedAt !== "undefined") {
+    const existing = humanHandoffStartedAt.get(sourceKey);
+    startedAtMs = Number.isFinite(existing) && nowMs - existing < maxSilenceMs
+      ? existing : nowMs;
+    humanHandoffStartedAt.set(sourceKey, startedAtMs);
+  }
+  const expiryMs = Math.min(
+    nowMs + HUMAN_HANDOFF_AUTO_RESUME_MS, startedAtMs + maxSilenceMs);
+  if (typeof humanHandoffExpiryAt !== "undefined") {
+    humanHandoffExpiryAt.set(sourceKey, expiryMs);
+  }
+  await setLineSourceMuted(sourceKey, true, expiryMs);
   humanHandoffUnanswered.set(sourceKey, { count: 0, reminded: false });
 
   if (humanHandoffTimers.has(sourceKey)) {
     clearTimeout(humanHandoffTimers.get(sourceKey));
   }
 
+  // 到期只解除靜音並記 log，絕不主動發訊息給客人（不插話）；
+  // 客人下一則訊息才由機器人正常回覆。
   const timer = setTimeout(async () => {
     try {
       await setLineSourceMuted(sourceKey, false);
@@ -10987,11 +11118,65 @@ async function startHumanHandoff(sourceKey, reason) {
       humanHandoffTimers.delete(sourceKey);
       humanHandoffUnanswered.delete(sourceKey);
       if (typeof humanHandoffReasons !== "undefined") humanHandoffReasons.delete(sourceKey);
+      if (typeof humanHandoffStartedAt !== "undefined") humanHandoffStartedAt.delete(sourceKey);
+      if (typeof humanHandoffExpiryAt !== "undefined") humanHandoffExpiryAt.delete(sourceKey);
     }
-  }, HUMAN_HANDOFF_AUTO_RESUME_MS);
+  }, Math.max(0, expiryMs - Date.now()));
+  if (typeof timer.unref === "function") timer.unref();
 
   humanHandoffTimers.set(sourceKey, timer);
   console.log(`Human handoff muted ${sourceKey}: ${reason}`);
+}
+
+// v5.11.45 滑動延長：靜音期間客人繼續傳訊（對話還在進行，
+// 真人可能還在手動聊天）時延長到期，避免聊到一半靜音到期
+// 機器人插話。總長上限 2 小時；重啟後錨點遺失的殘留靜音
+// 不延長（settings 到期時間把關，最多擋到原到期）。
+async function refreshHumanHandoffSilence(sourceKey) {
+  if (!sourceKey) return false;
+  if (typeof humanHandoffStartedAt === "undefined") return false;
+  const startedAtMs = humanHandoffStartedAt.get(sourceKey);
+  if (!Number.isFinite(startedAtMs)) return false;
+  const nowMs = Date.now();
+  const maxSilenceMs = typeof HUMAN_HANDOFF_MAX_SILENCE_MS === "number"
+    ? HUMAN_HANDOFF_MAX_SILENCE_MS : HUMAN_HANDOFF_AUTO_RESUME_MS * 2;
+  const expiryMs = Math.min(
+    nowMs + HUMAN_HANDOFF_AUTO_RESUME_MS, startedAtMs + maxSilenceMs);
+  if (expiryMs <= nowMs) return false;
+  // 節流：延長不足 5 分鐘不寫 settings、不重置 timer；但已知
+  // 到期已迫近（5 分鐘內）時不節流，避免對話中靜音先到期。
+  const knownExpiryMs = typeof humanHandoffExpiryAt !== "undefined"
+    ? humanHandoffExpiryAt.get(sourceKey) : null;
+  if (Number.isFinite(knownExpiryMs) &&
+      knownExpiryMs > nowMs + 5 * 60 * 1000 &&
+      expiryMs - knownExpiryMs < 5 * 60 * 1000) {
+    return false;
+  }
+  if (typeof humanHandoffExpiryAt !== "undefined") {
+    humanHandoffExpiryAt.set(sourceKey, expiryMs);
+  }
+  await setLineSourceMuted(sourceKey, true, expiryMs);
+  if (humanHandoffTimers.has(sourceKey)) {
+    clearTimeout(humanHandoffTimers.get(sourceKey));
+  }
+  const timer = setTimeout(async () => {
+    try {
+      await setLineSourceMuted(sourceKey, false);
+      console.log(`Human handoff auto-resumed: ${sourceKey}`);
+    } catch (error) {
+      console.error(`Human handoff auto-resume failed for ${sourceKey}:`, error);
+    } finally {
+      humanHandoffTimers.delete(sourceKey);
+      humanHandoffUnanswered.delete(sourceKey);
+      if (typeof humanHandoffReasons !== "undefined") humanHandoffReasons.delete(sourceKey);
+      if (typeof humanHandoffStartedAt !== "undefined") humanHandoffStartedAt.delete(sourceKey);
+      if (typeof humanHandoffExpiryAt !== "undefined") humanHandoffExpiryAt.delete(sourceKey);
+    }
+  }, Math.max(0, expiryMs - Date.now()));
+  if (typeof timer.unref === "function") timer.unref();
+  humanHandoffTimers.set(sourceKey, timer);
+  console.log(`Human handoff silence refreshed ${sourceKey} until ${new Date(expiryMs).toISOString()}`);
+  return true;
 }
 
 async function stopHumanHandoff(sourceKey) {
@@ -11002,16 +11187,19 @@ async function stopHumanHandoff(sourceKey) {
   }
   humanHandoffUnanswered.delete(sourceKey);
   if (typeof humanHandoffReasons !== "undefined") humanHandoffReasons.delete(sourceKey);
+  if (typeof humanHandoffStartedAt !== "undefined") humanHandoffStartedAt.delete(sourceKey);
+  if (typeof humanHandoffExpiryAt !== "undefined") humanHandoffExpiryAt.delete(sourceKey);
   await setLineSourceMuted(sourceKey, false);
 }
 
-async function setLineSourceMuted(sourceKey, muted) {
+async function setLineSourceMuted(sourceKey, muted, untilMs) {
   if (!sourceKey) return;
   const task = async () => {
     const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
     const mutedMap = parseMutedLineSources(settings[LINE_MUTED_SOURCES_SETTING]);
     if (muted) {
-      mutedMap.set(sourceKey, Date.now() + HUMAN_HANDOFF_AUTO_RESUME_MS);
+      mutedMap.set(sourceKey, Number.isFinite(untilMs)
+        ? untilMs : Date.now() + HUMAN_HANDOFF_AUTO_RESUME_MS);
     } else {
       mutedMap.delete(sourceKey);
     }
