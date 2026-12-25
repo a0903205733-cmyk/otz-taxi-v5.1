@@ -307,6 +307,11 @@ function withLineTimeout(promise, ms = 10000) {
 const authFailureWindows = new Map(); // key -> [timestamps]
 const pickupEtaCache = new Map();
 const humanHandoffTimers = new Map();
+// v5.11.44：記錄靜音來源。mode:"active" 只代表手動聊天結束，
+// 只能解除 standby/手動聊天造成的靜音；AI/規則轉真人、關鍵字、
+// 付款通知等靜音不可被下一則 active 事件清掉（否則轉真人後
+// 客人一傳地點機器人就插話，2026-12-25 檢討實例）。
+const humanHandoffReasons = new Map();
 // 主題式靜音（v5.4.12）：真人接手期間叫車/FAQ 照常處理，只有需真人主題
 // 與閒聊靜音；連續未回應計數與「已通知真人」提醒（同一靜音期只回一次）。
 const humanHandoffUnanswered = new Map();
@@ -1807,7 +1812,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.43 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.44 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1868,7 +1873,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.43",
+    version: "5.11.44",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1893,7 +1898,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.43",
+      backendVersion: "5.11.44",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2251,9 +2256,15 @@ async function handleLineEventInner(event) {
     return;
   }
   if (event.source?.type === "user" && event.mode === "active") {
-    // v5.11.2：active 代表機器人模式，連同轉真人靜音名單一起清除，
-    // 否則旗標清了仍被 muted_line_sources 擋下不回覆。
-    await stopHumanHandoff(sourceKey).catch(() => {});
+    // v5.11.44：active 只代表手動聊天結束。僅當靜音是 standby/
+    // 手動聊天造成時才解除；轉真人（AI/規則/關鍵字/付款等）靜音
+    // 保留到 3 分鐘到期或恢復關鍵字。來源不明（重啟後名單殘留）
+    // 不清除——名單帶到期時間（v5.11.2），最多擋 3 分鐘，
+    // 不會重演 12-22 整天靜音事故。
+    const handoffReason = typeof humanHandoffReasons !== "undefined" ? (humanHandoffReasons.get(sourceKey) || "") : "";
+    if (/^(?:line-standby-mode|manual-chat-message|chat-control:)/u.test(handoffReason)) {
+      await stopHumanHandoff(sourceKey).catch(() => {});
+    }
     if (typeof syncManualChatFlag === "function") {
       await syncManualChatFlag(event, false).catch(() => {});
     }
@@ -2505,6 +2516,7 @@ async function handleCustomerCancelIntent(event) {
       .catch(error => console.error("Driver reset after cancel failed:", error?.message || error));
   }
   if (typeof clearPendingQuoteOrder === "function") clearPendingQuoteOrder(event);
+  if (typeof clearRecentRideDispatch === "function") clearRecentRideDispatch(event, updated.id);
   if (typeof createAuditLog === "function") {
     await createAuditLog({
       actor_type: "customer", action: "order.cancel_by_text",
@@ -3716,7 +3728,10 @@ async function replyUnverifiedRideGuidance(event, rideConfirmation, parsed) {
   const diagnostics = locationDiagnosticsByEvent.get(event) || null;
   // 只計真的提供了地點/地址的驗證失敗；純時間/問句誤入路線解析
   // （例：一樣20:30左右到嗎）不累積，避免污染下一次表單失敗計數。
-  const locationLike = /(?:路|街|大道|巷|弄|號|站|碼頭|機場|醫院|學校|宮|廟|市場|鄉|鎮|區|村|里)/u
+  // v5.11.44：已有驗證診斷＝真的送驗失敗，一律計數。舊 regex
+  // 漏「潮麵到烏龍」這類無路街鄉鎮字的地名，第二次失敗沒轉真人。
+  const locationLike = Boolean(diagnostics) ||
+    /(?:路|街|大道|巷|弄|號|站|碼頭|機場|醫院|學校|宮|廟|市場|縣|市|鄉|鎮|區|村|里)/u
     .test(`${parsed?.pickup || ""}${parsed?.destination || ""}`);
   const failures = locationLike &&
       typeof noteLocationValidationFailure === "function"
@@ -4604,6 +4619,17 @@ function getRecentRideDispatch(event) {
   return recent;
 }
 
+// v5.11.44：訂單取消後解除 5 分鐘防重複，客人取消後馬上改
+// 預約/重叫不可被已取消的舊單擋下（2026-12-25 檢討實例）。
+function clearRecentRideDispatch(event, orderId) {
+  const key = getRideConfirmationKey(event);
+  if (!key) return;
+  const recent = recentRideDispatches.get(key);
+  if (recent && Number(recent.orderId) === Number(orderId)) {
+    recentRideDispatches.delete(key);
+  }
+}
+
 function cleanupRecentRideDispatches() {
   const now = Date.now();
   for (const [key, recent] of recentRideDispatches.entries()) {
@@ -4768,6 +4794,7 @@ async function cancelDispatchSearch(event, pending) {
     if (!cancelledOrder) {
       return reply(event.replyToken, `訂單 ${orderNo(order)} 已處理。`);
     }
+    if (typeof clearRecentRideDispatch === "function") clearRecentRideDispatch(event, order.id);
     await createAuditLog({
       actor_type: "customer",
       action: "order.cancel_dispatch_search",
@@ -4868,6 +4895,7 @@ async function handlePostback(event) {
         : await updateOrder(id, {
             status: "cancelled", cancelled_at: new Date().toISOString() });
       if (!cancelledOrder) return reply(event.replyToken, "這筆訂單已處理。");
+      if (typeof clearRecentRideDispatch === "function") clearRecentRideDispatch(event, id);
       if (typeof createAuditLog === "function") {
         await createAuditLog({
           actor_type: "customer",
@@ -9187,7 +9215,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.43",
+    version: "5.11.44",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10941,6 +10969,7 @@ async function isLineSourceMuted(sourceKey) {
 
 async function startHumanHandoff(sourceKey, reason) {
   if (!sourceKey) return;
+  if (typeof humanHandoffReasons !== "undefined") humanHandoffReasons.set(sourceKey, String(reason || ""));
   await setLineSourceMuted(sourceKey, true);
   humanHandoffUnanswered.set(sourceKey, { count: 0, reminded: false });
 
@@ -10957,6 +10986,7 @@ async function startHumanHandoff(sourceKey, reason) {
     } finally {
       humanHandoffTimers.delete(sourceKey);
       humanHandoffUnanswered.delete(sourceKey);
+      if (typeof humanHandoffReasons !== "undefined") humanHandoffReasons.delete(sourceKey);
     }
   }, HUMAN_HANDOFF_AUTO_RESUME_MS);
 
@@ -10971,6 +11001,7 @@ async function stopHumanHandoff(sourceKey) {
     humanHandoffTimers.delete(sourceKey);
   }
   humanHandoffUnanswered.delete(sourceKey);
+  if (typeof humanHandoffReasons !== "undefined") humanHandoffReasons.delete(sourceKey);
   await setLineSourceMuted(sourceKey, false);
 }
 

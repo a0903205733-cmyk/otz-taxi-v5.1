@@ -142,6 +142,13 @@ const LANDMARK_ALIASES = [
     names: ["東港夜市"]
   },
   {
+    // v5.11.44 每日檢討：客人寫「屏東菸廠」驗證失敗轉真人，
+    // 改寫全名「屏菸1936文化基地」才成功。舊稱收進別名。
+    name: "屏菸1936文化基地", city: "屏東縣", district: "屏東市",
+    types: ["museum", "tourist_attraction", "point_of_interest", "cultural_landmark", "historical_landmark"],
+    names: ["屏東菸廠", "屏菸", "屏菸1936", "屏菸1936文化基地", "屏東菸葉廠"]
+  },
+  {
     name: "輔英科技大學附設醫院", city: "屏東縣", district: "東港鎮", types: ["hospital"],
     names: ["輔英醫院", "東港輔英醫院", "輔英科技大學附設醫院", "東港輔英"]
   },
