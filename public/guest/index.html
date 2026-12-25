@@ -465,7 +465,7 @@ function collectInput() {
     fleet,
     service_type: serviceType,
     pickup: $("pickup").value.trim(),
-    // v5.11.46：目前位置靠座標反查，縣市/行政區殘值不送，避免拼成假地址。
+    // v5.11.47：目前位置靠座標反查，縣市/行政區殘值不送，避免拼成假地址。
     pickup_county: pickupLocation && $("pickup").value.trim() === "目前位置" ? "" : $("pickupCounty").value,
     pickup_district: pickupLocation && $("pickup").value.trim() === "目前位置" ? "" : $("pickupDistrict").value,
     pickup_location: pickupLocation,

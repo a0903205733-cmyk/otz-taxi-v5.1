@@ -1830,7 +1830,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.46 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.47 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1891,7 +1891,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.46",
+    version: "5.11.47",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1916,7 +1916,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.46",
+      backendVersion: "5.11.47",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -4399,6 +4399,7 @@ async function handleMapsPickupDestination(event, incomingText) {
       rideTime: pending.seed?.rideTime || "",
       rideDetails: [pending.seed?.rideDetails,
         pending.source === "address" || pending.source === "single-pickup" ? ""
+        : pending.source === "line-location" ? "上車地點由 LINE 定位提供"
         : "上車地點由 Google Maps 連結提供"].filter(Boolean).join("\n"),
       verifiedLocations: { pickup: pending.verified }
     };
@@ -4504,6 +4505,7 @@ async function handleMapsPickupDestination(event, incomingText) {
     rideDetails: [pending.seed?.rideDetails,
       pending.source === "address" || pending.source === "single-pickup" ? ""
       : pending.source === "reservation-single-location" ? "預約地點由客人補齊確認"
+      : pending.source === "line-location" ? "上車地點由 LINE 定位提供"
       : "上車地點由 Google Maps 連結提供"].filter(Boolean).join("\n"),
     verifiedLocations: { pickup: pending.verified, destination: destinationVerified }
   };
@@ -9284,7 +9286,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.46",
+    version: "5.11.47",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10184,8 +10186,8 @@ function compactDispatchDetails(details, passengers = null) {
       push(`行李${m[1].replace(/\s+/gu, "")}`);
     } else if ((m = line.match(/^車型需求[：:]\s*(.+)$/u))) {
       push(m[1].replace(/（加價\s*(\d+)\s*元）/u, "+$1"));
-    } else if (/^上車方式[：:]\s*使用目前位置$/u.test(line)) {
-      continue; // v5.11.46：上車已顯示反查地址，需求不再重複「目前位置」
+    } else if (/^(?:備註[：:])?(?:上車方式[：:]\s*使用目前位置|上車地點由 LINE 定位提供)$/u.test(line)) {
+      continue; // v5.11.47：座標併入上車行，需求不重複來源標記
     } else if ((m = line.match(/^備註[：:]\s*(.+)$/u))) {
       push(m[1].trim());
     } else {
@@ -10197,6 +10199,30 @@ function compactDispatchDetails(details, passengers = null) {
   const filtered = parts.filter((part, i) =>
     !(part === "跑腿" && parts.some(x => /^跑腿\+\d+$/u.test(x))));
   return filtered.length ? `需求:${filtered.join("、")}` : "";
+}
+
+// v5.11.47：目前位置/LINE 定位訂單，派單上車行附經緯度，
+// 司機可直接複製座標導航；一般地址單不加，避免派單變長。
+function dispatchPickupText(order) {
+  const pickup = typeof sanitizeDispatchField === "function"
+    ? sanitizeDispatchField(order?.pickup) : String(order?.pickup ?? "").trim();
+  const details = String(order?.ride_details || "");
+  const coordinatePickup =
+    /(?:^|\n)\s*(?:上車方式[：:]\s*使用目前位置|上車地點由 LINE 定位提供)\s*(?:\n|$)/u
+      .test(details);
+  if (!coordinatePickup) return pickup;
+  const latitude = Number(order?.pickup_latitude);
+  const longitude = Number(order?.pickup_longitude);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      latitude < 21.75 || latitude > 25.35 ||
+      longitude < 120 || longitude > 122) return pickup;
+  const coordinates = `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
+  // 反查不到地址時 pickup 本身就是座標，只顯示一次。
+  if (!pickup || /^-?\d{1,3}(?:\.\d+)?\s*,\s*-?\d{1,3}(?:\.\d+)?$/u.test(pickup)) {
+    return coordinates;
+  }
+  if (pickup.includes(coordinates)) return pickup;
+  return `${pickup}（${coordinates}）`;
 }
 
 function formatDispatchOrderText(order, options = {}) {
@@ -10212,7 +10238,7 @@ function formatDispatchOrderText(order, options = {}) {
     ? sanitizeDispatchField(value) : String(value ?? "");
   return normalizeLineText([
     [sourceLine, orderNo(order), timeText, dispatchRateLine(order)].filter(Boolean).join(" "),
-    `上車:${field(order.pickup) || "尚未提供"}`,
+    `上車:${(typeof dispatchPickupText === "function" ? dispatchPickupText(order) : field(order.pickup)) || "尚未提供"}`,
     `下車:${field(order.destination) || "尚未提供"}`,
     typeof compactDispatchDetails === "function"
       ? compactDispatchDetails(order.ride_details, order.passengers)
@@ -10234,7 +10260,7 @@ function formatDispatchGroupOrderText(order, groupId, defaultText, options = {})
     [dispatchFleetHeader(order, options), number, timeText,
       dispatchRateLine(order, true), `+${dispatchSettings(order).return_bonus}回`]
       .filter(Boolean).join(" "),
-    `上車:${field(order.pickup) || "尚未提供"}`,
+    `上車:${(typeof dispatchPickupText === "function" ? dispatchPickupText(order) : field(order.pickup)) || "尚未提供"}`,
     `下車:${field(order.destination) || "尚未提供"}`,
     (() => {
       const details = String(order.ride_details || "").split(/\r?\n/u)

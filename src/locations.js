@@ -1427,7 +1427,7 @@ export async function validateCoordinates(latitude, longitude, apiKey, label = "
     throw unverified("coordinates outside service area", false, diagnostics);
   }
   const location = { latitude: lat, longitude: lng };
-  // v5.11.46：泛稱標籤（目前位置/屏東縣目前位置等）不是地址，
+  // v5.11.47：泛稱標籤（目前位置/屏東縣目前位置等）不是地址，
   // 不可蓋掉 reverse geocode 反查地址；真地標名才保留。
   const rawLabel = String(label || "").trim();
   const displayLabel = /^(?:我的位置|目前位置|所在位置|位置|定位|地點)$/u.test(rawLabel) ||
@@ -1436,10 +1436,12 @@ export async function validateCoordinates(latitude, longitude, apiKey, label = "
   const cleanReverse = value => toTraditionalLabel(
     String(value || "").replace(/^\d{3,6}\s*/u, "")
       .replace(/^台灣\s*/u, "").trim());
+  // v5.11.47 使用者定案：目前位置/LINE 定位反查不到地址不要擋單，
+  // 直接以經緯度當上車點派單（ZERO_RESULTS/API 失敗/無 key 都走此路）。
   const fallback = {
-    query: displayLabel || `${lat.toFixed(6)},${lng.toFixed(6)}`,
+    query: displayLabel || `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
     kind: "coordinates", placeId: null,
-    formattedAddress: displayLabel || `${lat.toFixed(6)},${lng.toFixed(6)}`,
+    formattedAddress: displayLabel || `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
     location
   };
   if (!apiKey) return fallback;
