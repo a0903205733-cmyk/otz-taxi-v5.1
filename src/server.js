@@ -1830,7 +1830,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.48 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.49 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1891,7 +1891,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.48",
+    version: "5.11.49",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1916,7 +1916,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.48",
+      backendVersion: "5.11.49",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -9292,7 +9292,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.48",
+    version: "5.11.49",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10193,7 +10193,7 @@ function compactDispatchDetails(details, passengers = null) {
     } else if ((m = line.match(/^車型需求[：:]\s*(.+)$/u))) {
       push(m[1].replace(/（加價\s*(\d+)\s*元）/u, "+$1"));
     } else if (/^(?:備註[：:])?(?:上車方式[：:]\s*使用目前位置|上車地點由 LINE 定位提供)$/u.test(line)) {
-      continue; // v5.11.48：座標併入上車行，需求不重複來源標記
+      continue; // v5.11.49：座標併入上車行，需求不重複來源標記
     } else if ((m = line.match(/^備註[：:]\s*(.+)$/u))) {
       push(m[1].trim());
     } else {
@@ -10207,7 +10207,7 @@ function compactDispatchDetails(details, passengers = null) {
   return filtered.length ? `需求:${filtered.join("、")}` : "";
 }
 
-// v5.11.48：目前位置/LINE 定位訂單，派單上車行附經緯度，
+// v5.11.49：目前位置/LINE 定位訂單，派單上車行附經緯度，
 // 司機可直接複製座標導航；一般地址單不加，避免派單變長。
 function dispatchPickupText(order) {
   const pickup = typeof sanitizeDispatchField === "function"

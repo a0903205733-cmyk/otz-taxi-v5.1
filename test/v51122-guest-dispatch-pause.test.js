@@ -7,17 +7,17 @@ const server = fs.readFileSync(new URL("../src/server.js", import.meta.url), "ut
 const admin = fs.readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("v5.11.25 version", () => assert.equal(pkg.version, "5.11.48"));
+test("v5.11.25 version", () => assert.equal(pkg.version, "5.11.49"));
 
 test("guest dispatch to group defaults paused", () => {
-  assert.equal(parseGuestConfig({}, {}).dispatch_to_group, true);
-  assert.equal(parseGuestConfig({ guest_web_v590: { enabled: true } }, {}).dispatch_to_group, true);
+  assert.equal(parseGuestConfig({}, {}).dispatch_to_group, false);
+  assert.equal(parseGuestConfig({ guest_web_v590: { enabled: true } }, {}).dispatch_to_group, false);
   assert.equal(parseGuestConfig({ guest_web_v590: { enabled: true, dispatch_to_group: true } }, {}).dispatch_to_group, true);
   assert.equal(parseGuestConfig({ guest_web_v590: { enabled: true, dispatch_to_group: false } }, {}).dispatch_to_group, false);
 });
 
 test("normalize guest config keeps toggle, rejects non-boolean", () => {
-  assert.equal(normalizeGuestConfigInput({ enabled: true }).value.dispatch_to_group, true);
+  assert.equal(normalizeGuestConfigInput({ enabled: true }).value.dispatch_to_group, false);
   assert.equal(normalizeGuestConfigInput({ enabled: true, dispatch_to_group: true }).value.dispatch_to_group, true);
   assert.ok(normalizeGuestConfigInput({ enabled: true, dispatch_to_group: "yes" }).error);
 });
@@ -35,5 +35,5 @@ test("guest order gates group dispatch, LINE chat dispatch untouched", () => {
 test("admin toggle present and saved", () => {
   assert.ok(admin.includes('id="sGuestDispatchGroup"'));
   assert.ok(admin.includes("dispatch_to_group:sGuestDispatchGroup.checked"));
-  assert.ok(admin.includes("sGuestDispatchGroup.checked=guest.dispatch_to_group!==false"));
+  assert.ok(admin.includes("sGuestDispatchGroup.checked=guest.dispatch_to_group===true"));
 });
