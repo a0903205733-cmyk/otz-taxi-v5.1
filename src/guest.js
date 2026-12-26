@@ -144,7 +144,7 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
   const fleet = String(body.fleet || "otz").trim().toLowerCase();
   if (!FLEETS.has(fleet)) return { error: "叫車連結不正確，請聯絡客服取得正確連結" };
 
-  // v5.11.59：先解析座標——有目前位置座標時上車文字可空，
+  // v5.11.60：先解析座標——有目前位置座標時上車文字可空，
   // 座標本身就是上車點，不因前端沒回填文字被擋。
   let earlyPickupLocation = null;
   if (body.pickup_location && typeof body.pickup_location === "object") {

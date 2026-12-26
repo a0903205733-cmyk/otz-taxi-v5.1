@@ -80,14 +80,17 @@ export function stripFleetPrefixFromLineId(lineId) {
   return id;
 }
 
-export function buildArrivalMessage({ fleetBrand, orderNoText, plate, color } = {}) {
+export function buildArrivalMessage({ fleetBrand, orderNoText, plate, color, vehicle } = {}) {
   // 車牌/顏色來自司機資料，去除換行防偽造推播訊息行。
   const clean = value => String(value || "").replace(/[\r\n]+/gu, " ").trim();
   const safePlate = clean(plate);
   const safeColor = clean(color);
+  const safeVehicle = clean(vehicle);
   const lines = [
     "🚖 車輛已抵達",
     orderNoText ? `訂單：${clean(orderNoText)}` : null,
+    safeVehicle ? `車型：${safeVehicle}` : null,
+    safeColor ? `車輛顏色：${safeColor}` : null,
     safePlate || safeColor
       ? `車牌/顏色：${safePlate || "-"}/${safeColor || "-"}`
       : null,

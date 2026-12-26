@@ -111,11 +111,11 @@ test("接單車訊：只讀帳號車牌/顏色，ETA 後端自動算（v5.6.9）
   const ctx = loadFunctions(baseContext(), HELPERS);
   const driver = { plate: "ABC-1234" };
   assert.deepEqual({ ...ctx.parseDriverClaimInfo({}, driver, "白色") },
-    { plate: "ABC-1234", color: "白色", eta_minutes: null });
+    { plate: "ABC-1234", color: "白色", vehicle: null, eta_minutes: null });
   // 手填一律忽略
   assert.deepEqual({ ...ctx.parseDriverClaimInfo(
     { plate: "xyz-9876", color: "黑", eta_minutes: 3 }, driver, "白色", 12) },
-    { plate: "ABC-1234", color: "白色", eta_minutes: 12 });
+    { plate: "ABC-1234", color: "白色", vehicle: null, eta_minutes: 12 });
   assert.equal(ctx.parseDriverClaimInfo({}, driver, null, "準時").eta_minutes, "準時");
   assert.ok(ctx.parseDriverClaimInfo({}, { plate: "!!" }, null, 5).error);
   assert.ok(ctx.parseDriverClaimInfo({}, driver, "白2", 5).error);
@@ -155,7 +155,7 @@ function makeRaceWorld() {
       pickup: "東港鎮海宮", destination: "左營高鐵",
       customer_line_id: "ntr:Ucustomer", customer_phone: "0912345678" },
     broadcasts: [], groupNotices: [], customerNotices: [], replies: [],
-    // v5.11.59：即時單派給司機 7（15 秒期限內），接單先鎖定派單
+    // v5.11.60：即時單派給司機 7（15 秒期限內），接單先鎖定派單
     offers: { "374": { current_driver_id: 7, status: "offering",
       offered_at: new Date().toISOString(),
       deadline_at: new Date(Date.now() + 15000).toISOString(),
@@ -360,7 +360,7 @@ test("派單：ETA 快取命中不重打 API；失敗短快取", async () => {
   assert.equal(calls.eta, 1);
 
   const failing = dispatchContext(new Error("Routes API 500"));
-  // v5.11.59：ETA API 失敗改直線估算，近距仍派（不再整單不跳）
+  // v5.11.60：ETA API 失敗改直線估算，近距仍派（不再整單不跳）
   assert.equal((await failing.ctx.filterNearbyPickupOrders(
     DRIVER_NEAR, [NEAR_ORDER])).length, 1);
   assert.equal((await failing.ctx.filterNearbyPickupOrders(

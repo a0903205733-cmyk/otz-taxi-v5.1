@@ -19,7 +19,7 @@ function loadFunctions(context, names) {
   return context;
 }
 
-test("version 5.7.5", () => assert.equal(pkg.version, "5.11.59"));
+test("version 5.7.5", () => assert.equal(pkg.version, "5.11.60"));
 
 test("isFutureReservation：30 分鐘後預約才進專區", () => {
   const ctx = loadFunctions(vm.createContext({ console }), ["isFutureReservation"]);
@@ -44,9 +44,9 @@ test("接單車訊只讀帳號：手填車牌/顏色/分鐘一律忽略，ETA �
   const driver = { plate: "ABC-1234" };
   assert.deepEqual({ ...ctx.parseDriverClaimInfo(
     { plate: "XYZ-9876", color: "黑", eta_minutes: 3 }, driver, "白色", 12) },
-    { plate: "ABC-1234", color: "白色", eta_minutes: 12 });
+    { plate: "ABC-1234", color: "白色", vehicle: null, eta_minutes: 12 });
   assert.deepEqual({ ...ctx.parseDriverClaimInfo({}, driver, "白色", "準時") },
-    { plate: "ABC-1234", color: "白色", eta_minutes: "準時" });
+    { plate: "ABC-1234", color: "白色", vehicle: null, eta_minutes: "準時" });
   assert.equal(ctx.parseDriverClaimInfo({}, driver, null, 12.2).eta_minutes, 13);
   assert.equal(ctx.parseDriverClaimInfo({}, driver, null).eta_minutes, null);
   assert.ok(ctx.parseDriverClaimInfo({}, { plate: "!!" }, null, 5).error);
@@ -65,6 +65,6 @@ test("預約單專區 API 與分流接線", () => {
   // 預約拒絕不計次
   assert.match(serverSource, /預約單不計未接次數/);
   // 預約提前接跳過車程、ETA 準時；即時單 ETA 用後端 pickup_eta_minutes
-  assert.match(serverSource, /parseDriverClaimInfo\(req\.body, driver, vehicleColor, "準時"\)/);
+  assert.match(serverSource, /parseDriverClaimInfo\(req\.body, driver, vehicleColor, "準時", vehicleModel\)/);
   assert.match(serverSource, /nearby\[0\]\.pickup_eta_minutes/);
 });

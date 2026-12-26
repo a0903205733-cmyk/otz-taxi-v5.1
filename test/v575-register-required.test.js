@@ -7,18 +7,18 @@ const driverHtml = readFileSync(new URL("../public/driver/index.html", import.me
 
 test("v5.7.5 註冊暱稱/車牌/車型必填（後端驗證）", () => {
   assert.match(server, /!name \|\| !username \|\| !phone \|\| !plate \|\| !vehicle/);
-  assert.match(server, /暱稱、手機、帳號、車牌、車型必填/);
+  assert.match(server, /暱稱、手機、帳號、車牌、車型、車輛顏色必填/);
 });
 
 test("v5.7.5 網頁註冊表單暱稱/車牌/車型必填", () => {
   assert.match(driverHtml, /暱稱（必填）/);
   assert.match(driverHtml, /車牌（必填）/);
   assert.match(driverHtml, /車型（必填）/);
-  assert.match(driverHtml, /暱稱、車牌、車型必填/);
+  assert.match(driverHtml, /暱稱、車牌、車型、車輛顏色必填/);
 });
 
 test("v5.7.5 版號", () => {
-  assert.match(server, /version: "5\.11\.59"/);
+  assert.match(server, /version: "5\.11\.60"/);
 });
 
 test("v5.7.5 認帳號儲值 lookup＋確認加值", () => {

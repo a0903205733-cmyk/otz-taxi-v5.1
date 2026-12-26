@@ -29,5 +29,5 @@ test("v5.7.5 司機狀態卡有快速加值輸入", () => {
 });
 
 test("v5.7.5 版號", () => {
-  assert.match(adminHtml, /OTZ 車隊管理後台 V5\.11\.59/);
+  assert.match(adminHtml, /OTZ 車隊管理後台 V5\.11\.60/);
 });

@@ -579,9 +579,10 @@ function broadcastOrderTaken(order, source) {
 // App 接單車訊（v5.6.9）：車牌/顏色只讀司機帳號與預設車輛，
 // 不接受 App 手填覆寫；抵達分鐘由後端依司機定位 ETA 自動計算
 // （backendEtaMinutes），預約單提前接顯示「準時」。
-function parseDriverClaimInfo(body, driver, vehicleColor, backendEtaMinutes = null) {
+function parseDriverClaimInfo(body, driver, vehicleColor, backendEtaMinutes = null, vehicleModel = null) {
   const plate = String(driver?.plate ?? "").trim().toUpperCase();
   const color = String(vehicleColor ?? "").trim();
+  const vehicle = String(vehicleModel || driver?.vehicle || "").replace(/[\r\n]+/gu, " ").trim().slice(0, 80);
   let eta = null;
   if (backendEtaMinutes === "準時") {
     eta = "準時";
@@ -595,7 +596,7 @@ function parseDriverClaimInfo(body, driver, vehicleColor, backendEtaMinutes = nu
   if (color && (color.length > 8 || /[\d/]/u.test(color))) {
     return { error: "帳號車輛顏色格式不正確，請聯絡車隊後台修正" };
   }
-  return { plate: plate || null, color: color || null, eta_minutes: eta };
+  return { plate: plate || null, color: color || null, vehicle: vehicle || null, eta_minutes: eta };
 }
 
 // 預約單分流（v5.6.9）：預約時間在 30 分鐘後者進「預約單專區」，
@@ -1876,7 +1877,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.59 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.60 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1937,7 +1938,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.59",
+    version: "5.11.60",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1962,7 +1963,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.59",
+      backendVersion: "5.11.60",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -5678,6 +5679,7 @@ async function recordGuestClaim(order, claim) {
       source: claim.source,
       plate: claim.plate || null,
       color: claim.color || null,
+      vehicle: claim.vehicle || null,
       eta_minutes: claim.eta_minutes ?? null,
       at: new Date().toISOString()
     };
@@ -5696,12 +5698,15 @@ async function guestDriverInfo(order, extras) {
   const claim = extras?.guest_claim || {};
   let plate = claim.plate || order.driver_plate || null;
   let color = claim.color || null;
-  if (order.assigned_driver_id && (!plate || !color)) {
+  let vehicle = claim.vehicle || null;
+  if (order.assigned_driver_id && (!plate || !color || !vehicle)) {
     const driver = await getDriverById(order.assigned_driver_id).catch(() => null);
     plate = plate || driver?.plate || null;
-    if (!color && driver?.vehicle_id) {
-      color = (await getVehicleById(driver.vehicle_id).catch(() => null))
-        ?.color || null;
+    vehicle = vehicle || driver?.vehicle || null;
+    if ((!color || !vehicle) && driver?.vehicle_id) {
+      const veh = await getVehicleById(driver.vehicle_id).catch(() => null);
+      color = color || veh?.color || null;
+      vehicle = vehicle || veh?.model || veh?.brand || null;
     }
   }
   let etaMinutes = claim.eta_minutes ?? null;
@@ -5713,6 +5718,7 @@ async function guestDriverInfo(order, extras) {
   return {
     plate: plate || null,
     color: color || null,
+    vehicle: vehicle || null,
     eta_minutes: etaMinutes,
     claimed_at: claim.at || null
   };
@@ -5724,7 +5730,7 @@ async function buildGuestOrderStatus(order, config) {
   const fleet = orderFleet(order);
   const driver = ["accepted", "arrived", "boarded", "completed"].includes(phase)
     ? await guestDriverInfo(order, extras)
-    : { plate: null, color: null, eta_minutes: null, claimed_at: null };
+    : { plate: null, color: null, vehicle: null, eta_minutes: null, claimed_at: null };
   return {
     order_no: orderNo(order),
     fleet,
@@ -6646,16 +6652,20 @@ app.post("/api/driver/register", async (req, res) => {
     const plate = String(req.body.plate || "").trim().toUpperCase();
     const vehicle = String(req.body.vehicle || req.body.vehicleModel || "").trim();
     const vehicleName = String(req.body.vehicleName || "").trim();
+    // v5.11.60：車輛顏色必填（客人接單通知要顯示車型/顏色，
+    // 舊版寫死 color:null，客人永遠收不到顏色）。
+    const vehicleColor = String(req.body.vehicle_color || req.body.vehicleColor || req.body.color || "").trim();
     // v5.7.2：自助註冊選車隊（未給預設 otz，不合法回 400）。
     const fleet = parseFleetSelection(req.body.fleet);
     if (!fleet) return invalidFleetResponse(res);
 
     // v5.7.5：暱稱（name）、車牌、車型必填。
-    if (!name || !username || !phone || !plate || !vehicle ||
+    if (!name || !username || !phone || !plate || !vehicle || !vehicleColor ||
         password.length < 8 || password.length > 200 ||
         name.length > 50 || username.length > 64 || phone.length > 20 ||
-        plate.length > 20 || vehicle.length > 80 || vehicleName.length > 80) {
-      return res.status(400).json({ error: "暱稱、手機、帳號、車牌、車型必填，密碼至少 8 個字元" });
+        plate.length > 20 || vehicle.length > 80 || vehicleName.length > 80 ||
+        vehicleColor.length > 8 || /[\d/\r\n]/u.test(vehicleColor)) {
+      return res.status(400).json({ error: "暱稱、手機、帳號、車牌、車型、車輛顏色必填，密碼至少 8 個字元" });
     }
     // 註冊限流：同 IP 每小時 10 次嘗試（防大量假帳號/車牌佔用）。
     const rateKey = clientIpKey(req, "driver-register");
@@ -6689,7 +6699,7 @@ app.post("/api/driver/register", async (req, res) => {
           plate,
           brand: vehicleName || null,
           model: vehicle,
-          color: null,
+          color: vehicleColor,
           seats: 4,
           is_active: true
         });
@@ -6723,7 +6733,7 @@ app.post("/api/driver/register", async (req, res) => {
       entity_type: "driver",
       entity_id: String(driver.id),
       details: { username, phone, plate, vehicle,
-        vehicle_name: vehicleName, fleet }
+        vehicle_name: vehicleName, vehicle_color: vehicleColor, fleet }
     });
 
     res.status(201).json({
@@ -6733,6 +6743,7 @@ app.post("/api/driver/register", async (req, res) => {
       phone: driver.phone,
       plate: driver.plate,
       vehicle: driver.vehicle,
+      vehicle_color: vehicleColor,
       status: driver.status,
       is_active: driver.is_active,
       fleet,
@@ -7254,21 +7265,24 @@ app.post("/api/admin/orders/:id/assign", adminAuth, async (req, res) => {
     }
     const updated = await claimOrder(order.id, driver.id, finalFare);
     await clearDispatchOffer(order.id).catch(() => {});
-    await (typeof recordGuestClaim === "function" ? recordGuestClaim(updated, {
+    const assignVehicle = driver.vehicle_id
+      ? await getVehicleById(driver.vehicle_id).catch(() => null) : null;
+    const assignClaim = {
       source: "admin_assign",
       plate: driver.plate || null,
-      color: driver.vehicle_id
-        ? (await getVehicleById(driver.vehicle_id).catch(() => null))?.color || null
-        : null,
+      color: assignVehicle?.color || null,
+      vehicle: driver.vehicle || assignVehicle?.model || assignVehicle?.brand || null,
       eta_minutes: null
-    }) : null);
+    };
+    await (typeof recordGuestClaim === "function"
+      ? recordGuestClaim(updated, assignClaim) : null);
 
     await createAuditLog({ actor_type: "admin", action: "order.assign", entity_type: "order", entity_id: String(order.id), details: { driver_id: driver.id, final_fare: updated.final_fare, order_fleet: orderFleet(order), driver_fleet: driverFleetId, cross_fleet: crossFleet, fleet_override: false } });
 
     // 派單已成功寫入 DB：LINE 通知失敗不可回 500 假裝派單失敗
     // （後台重試會撞已接單），改回成功＋notification_failed 供人工確認。
     let notificationFailed = false;
-    await notifyCustomer(updated, "accept").catch(error => {
+    await notifyCustomer(updated, "accept", { driverClaim: assignClaim }).catch(error => {
       notificationFailed = true;
       logLinePushError("Admin assign customer notification failed", error);
     });
@@ -8111,6 +8125,24 @@ async function handleDriverRejectOrder(req, res) {
   }
 }
 
+// v5.11.60：舊司機補填/修改車輛顏色（註冊時沒填、客人收不到顏色）。
+app.post("/api/driver/vehicle-color", driverJwtAuth, async (req, res) => {
+  try {
+    const color = String(req.body.vehicle_color || req.body.color || "").trim();
+    if (!color || color.length > 8 || /[\d/\r\n]/u.test(color)) {
+      return res.status(400).json({ error: "車輛顏色必填（例：白色）" });
+    }
+    const driver = await getDriverById(req.driver.driverId);
+    if (!driver?.vehicle_id) {
+      return res.status(409).json({ error: "帳號尚無車輛資料，請聯絡車隊後台" });
+    }
+    await updateVehicle(driver.vehicle_id, { color });
+    res.json({ ok: true, vehicle_color: color, vehicle: driver.vehicle || null });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 app.post("/api/driver/orders/:id/claim", driverJwtAuth, handleDriverClaimOrder);
 
 // App 接單同步標記 LINE 派單群組（v5.6.6）：無 @All、best-effort，
@@ -8123,7 +8155,7 @@ async function notifyDispatchGroupsOrderTaken(order) {
       { orderId: order.id, fleet: "otz" })));
 }
 
-// v5.11.59 接單鎖定：司機在 15 秒期限內按下接單後，先原子延長
+// v5.11.60 接單鎖定：司機在 15 秒期限內按下接單後，先原子延長
 // 派單期限 30 秒再做 ETA 等慢檢查。舊版先重打 Google ETA（最久
 // 8 秒）才驗派單歸屬，檢查期間期限到期、計時器把單遞補給下一位，
 // 司機明明按了接單卻被回「未派給您」，畫面看起來就是按了沒用。
@@ -8200,7 +8232,7 @@ async function handleDriverClaimOrder(req, res) {
       }
     }
 
-    // v5.11.59 單人遞補硬規則前移：即時單先鎖定派單（延長期限）
+    // v5.11.60 單人遞補硬規則前移：即時單先鎖定派單（延長期限）
     // 再做 ETA 慢檢查；未派給我立即回覆，不等 ETA 打完才拒絕。
     // 預約專區提前接不受此限。
     if (!isFutureReservation(order) &&
@@ -8213,16 +8245,20 @@ async function handleDriverClaimOrder(req, res) {
 
     // v5.6.6：一鍵接單可帶車牌/顏色/分鐘，未帶用預設車輛。
     let vehicleColor = null;
+    let vehicleModel = driver.vehicle || null;
     if (driver.vehicle_id && typeof getVehicleById === "function") {
-      try { vehicleColor = (await getVehicleById(driver.vehicle_id))?.color || null; }
-      catch { /* 查不到顏色時以手填/空值處理 */ }
+      try {
+        const veh = await getVehicleById(driver.vehicle_id);
+        vehicleColor = veh?.color || null;
+        vehicleModel = vehicleModel || veh?.model || veh?.brand || null;
+      } catch { /* 查不到車輛時以司機帳號車型處理 */ }
     }
     let claimInfo;
     if (isFutureReservation(order)) {
       // 預約單提前接：不受 20 分鐘車程限制，抵達時間顯示準時。
-      claimInfo = parseDriverClaimInfo(req.body, driver, vehicleColor, "準時");
+      claimInfo = parseDriverClaimInfo(req.body, driver, vehicleColor, "準時", vehicleModel);
     } else {
-      // v5.11.59 不再 bypassCache：派單當下已驗證 ETA 並快取
+      // v5.11.60 不再 bypassCache：派單當下已驗證 ETA 並快取
       // （同 1.1km 桶 5 分鐘），接單重打 Google 只會拖慢、且 API
       // 暫時失敗時直線估算可能把已派的單誤擋。司機移動跨桶仍重算。
       const nearby = await filterNearbyPickupOrders(driver, [order]);
@@ -8234,7 +8270,7 @@ async function handleDriverClaimOrder(req, res) {
       }
       // 抵達分鐘由後端依司機當下定位到上車點 ETA 自動計算。
       claimInfo = parseDriverClaimInfo(req.body, driver, vehicleColor,
-        nearby[0].pickup_eta_minutes);
+        nearby[0].pickup_eta_minutes, vehicleModel);
     }
     if (claimInfo.error) {
       return res.status(400).json({ error: claimInfo.error });
@@ -8247,6 +8283,7 @@ async function handleDriverClaimOrder(req, res) {
       source: "driver_app",
       plate: claimInfo.plate,
       color: claimInfo.color,
+      vehicle: claimInfo.vehicle,
       eta_minutes: claimInfo.eta_minutes
     }) : null);
 
@@ -8349,15 +8386,19 @@ app.post("/api/driver/orders/:id/action", driverJwtAuth, async (req, res) => {
           const driver = await getDriverById(req.driver.driverId)
             .catch(() => null);
           let vehicleColor = null;
+          let vehicleModel = driver?.vehicle || null;
           if (driver?.vehicle_id) {
-            vehicleColor = (await getVehicleById(driver.vehicle_id)
-              .catch(() => null))?.color || null;
+            const veh = await getVehicleById(driver.vehicle_id)
+              .catch(() => null);
+            vehicleColor = veh?.color || null;
+            vehicleModel = vehicleModel || veh?.model || veh?.brand || null;
           }
           const text = buildArrivalMessage({
             fleetBrand: fleetBrand(fleet),
             orderNoText: orderNo(order),
             plate: order.driver_plate || driver?.plate || null,
-            color: vehicleColor
+            color: vehicleColor,
+            vehicle: vehicleModel
           });
           try {
             await pushLineMessage(customerLineId,
@@ -9430,7 +9471,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.59",
+    version: "5.11.60",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -9661,7 +9702,11 @@ app.post("/api/admin/orders/:id/chat", adminAuth, async (req, res) => {
       driverId: order.assigned_driver_id ?? null, body: req.body
     });
     if (result.error) return res.status(result.status).json({ error: result.error });
-    res.status(201).json({ message: result.message });
+    // v5.11.60：未指派司機時訊息先存訂單聊天串，司機接單後才看得到，
+    // 明確回報避免後台以為司機已收到。
+    res.status(201).json({ message: result.message,
+      driver_assigned: Boolean(order.assigned_driver_id),
+      driver_notified: Boolean(order.assigned_driver_id) });
   } catch (error) {
     if (error.message === "ORDER_NOT_FOUND") {
       return res.status(404).json({ error: "找不到訂單" });
@@ -9787,9 +9832,14 @@ async function notifyCustomer(order, action, options = {}) {
 
   if (action === "accept") {
     const driverClaim = options.driverClaim;
+    const cleanClaim = v => String(v || "").replace(/[\r\n]+/gu, " ").trim();
     const claimLine = driverClaim &&
-      (driverClaim.plate || driverClaim.color || driverClaim.eta_minutes)
-      ? `車牌/顏色/抵達時間：${driverClaim.plate || "-"}/${driverClaim.color || "-"}/${driverClaim.eta_minutes ?? "-"}\n`
+      (driverClaim.plate || driverClaim.color || driverClaim.vehicle || driverClaim.eta_minutes)
+      ? [
+          driverClaim.vehicle ? `車型：${cleanClaim(driverClaim.vehicle)}` : null,
+          driverClaim.color ? `車輛顏色：${cleanClaim(driverClaim.color)}` : null,
+          `車牌/顏色/抵達時間：${driverClaim.plate || "-"}/${driverClaim.color || "-"}/${driverClaim.eta_minutes ?? "-"}`
+        ].filter(Boolean).join("\n") + "\n"
       : "";
     text =
       `✅ 司機已接單\n訂單：${orderNo(order)}\n` +
