@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.11.55</title>
+<title>OTZ 車隊管理後台 V5.11.56</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -174,13 +174,68 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);bo
 @media(max-width:900px){.driver-summary{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:560px){.driver-summary{grid-template-columns:repeat(2,1fr)}.driver-grid{grid-template-columns:1fr 1fr}.stat b{font-size:30px}.driver-actions button{flex:1}.driver-actions input{flex:1}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+
+/* ===== v5.11.56 車隊後台排列模式（版面重排，功能不變） ===== */
+/* 重要資訊優先：KPI 置頂；桌面主欄=即時處置/訂單/客人，側欄=司機/錢包/監控；
+   月費/回金統計全寬；管理工具雙欄卡片；手機單欄依重要度排序 */
+main{max-width:1320px}
+.quicknav .nav-tools{display:grid;grid-template-columns:minmax(0,1fr) 230px;gap:8px;margin-top:8px;align-items:center}
+.quicknav .nav-tools input{margin-top:0}
+.fleet-filter{display:flex;align-items:center;gap:8px}
+.fleet-filter label{flex:0 0 auto;color:var(--muted);font-size:14px;font-weight:700}
+.fleet-filter select{flex:1;min-width:0;min-height:46px}
+#loginPanel>summary{padding:10px 16px;font-size:16px}
+#summaryPanel .summary{margin:0}
+.dash{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:16px;align-items:start}
+.dash-main,.dash-side{display:flex;flex-direction:column;min-width:0}
+/* 側欄視覺順序：司機狀態先、錢包次之（DOM 順序不變） */
+.dash-side #group-drivers{order:0}
+.dash-side #driversPanel{order:1}
+.dash-side #walletPanel{order:2}
+.dash-side #group-system{order:3}
+.dash-side #monitorPanel{order:4}
+.dash .group-title{margin-top:2px}
+.tools-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+.tools-grid .panel{margin-bottom:0}
+/* 卡片依欄寬自動排：側欄窄自動單欄、全寬自動多欄，不擠壓 */
+.driver-list,.vehicle-list,.customer-list{grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
+.driver-summary{grid-template-columns:repeat(auto-fit,minmax(86px,1fr))}
+.grid{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
+#completedOrders{grid-template-columns:repeat(auto-fill,minmax(350px,1fr))}
+body.searching .dash,body.searching .tools-grid{grid-template-columns:1fr}
+@media(max-width:1023px){
+  /* 手機單欄：攤平雙欄容器，依重要度排序（訂單→司機→錢包→監控→客人→月費…） */
+  main{display:flex;flex-direction:column}
+  .dash,.dash-main,.dash-side,.tools-grid{display:contents}
+  .quicknav{order:0}
+  #group-overview{order:1}#loginPanel{order:2}#summaryPanel{order:3}
+  #group-orders{order:4}#eventsPanel{order:5}#ordersPanel{order:6}
+  #chatPanel{order:7}#trackPanel{order:8}#completedPanel{order:9}
+  #group-drivers{order:10}#driversPanel{order:11}#walletPanel{order:12}
+  #group-system{order:13}#monitorPanel{order:14}
+  #group-customers{order:15}#customersPanel{order:16}
+  #monthlyFeePanel{order:17}#fleetStatsPanel{order:18}
+  #group-tools{order:19}#vehiclesPanel{order:20}#addDriverPanel{order:21}
+  #settingsPanel{order:22}#auditPanel{order:23}
+  .tools-grid .panel{margin-bottom:14px}
+}
+@media(max-width:560px){
+  .quicknav .nav-tools{grid-template-columns:1fr}
+  .driver-list,.vehicle-list,.customer-list{grid-template-columns:1fr}
+  #completedOrders{grid-template-columns:1fr}
+}
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.11.55</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.11.56</span><span id="msg"></span></header>
 <main>
-<nav class="quicknav" aria-label="快速跳轉"><div class="chips"><a href="#group-overview">📊 總覽</a><a href="#group-orders">🚕 訂單派單</a><a href="#group-customers">💬 客人客服</a><a href="#group-drivers">🧑‍✈️ 司機／錢包／月費</a><a href="#group-system">⚙️ 系統設定／監控</a></div><input id="panelSearch" type="search" placeholder="搜尋功能：訂單、儲值、月費、客人、設定…" oninput="filterPanels(this.value)"></nav>
-<h2 class="group-title" id="group-overview">📊 總覽</h2>
+<nav class="quicknav" aria-label="快速跳轉"><div class="chips"><a href="#group-overview">📊 總覽</a><a href="#group-orders">🚕 訂單派單</a><a href="#group-customers">💬 客人客服</a><a href="#group-drivers">🧑‍✈️ 司機／錢包／月費</a><a href="#group-system">⚙️ 系統設定／監控</a><a href="#group-tools">🛠️ 管理工具</a></div><div class="nav-tools"><input id="panelSearch" type="search" placeholder="搜尋功能：訂單、儲值、月費、客人、設定…" oninput="filterPanels(this.value)"><div class="fleet-filter"><label for="fleetFilter">車隊篩選</label><select id="fleetFilter" onchange="renderFleetFiltered()">
+    <option value="all">全部車隊</option>
+    <option value="otz">OTZ車隊</option>
+    <option value="syd">SYD車隊</option>
+    <option value="ntr">NTR車隊</option>
+  </select></div></div></nav>
+<h2 class="group-title" id="group-overview" data-title-group="overview">📊 總覽</h2>
 <details class="panel" id="loginPanel"><summary>管理登入</summary><div class="details-body"><div class="toolbar">
   <input id="adminToken" type="password" placeholder="管理密碼">
   <button onclick="login()">登入／更新</button>
@@ -191,19 +246,13 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);bo
   <a class="stat" id="statHumanCard" href="#customersPanel"><b id="statHuman">–</b><span>🙋 真人待處理</span></a>
   <a class="stat" href="#driversPanel"><b id="statDrivers">–</b><span>🧑‍✈️ 啟用司機</span></a>
 </nav>
-<div class="form" style="margin-top:12px">
-  <label class="meta">車隊篩選（訂單／司機／回金統計）</label>
-  <select id="fleetFilter" onchange="renderFleetFiltered()">
-    <option value="all">全部車隊</option>
-    <option value="otz">OTZ車隊</option>
-    <option value="syd">SYD車隊</option>
-    <option value="ntr">NTR車隊</option>
-  </select>
-</div></div></details>
+</div></details>
+<div class="dash">
+<div class="dash-main">
+<h2 class="group-title" id="group-orders" data-title-group="orders">🚕 訂單派單</h2>
 <details class="panel" id="eventsPanel" open><summary>🚨 即時處置（司機聊天／催客／低餘額／抵達完成） <span class="badge alert" id="eventCount">0</span></summary><div class="details-body">
   <div id="adminEvents" class="event-list"><div class="meta">尚無事件</div></div>
 </div></details>
-<h2 class="group-title" id="group-orders">🚕 訂單派單</h2>
 <details class="panel" id="ordersPanel" open><summary>🚕 訂單（待處理／尋車中優先） <span class="badge alert" id="activeOrderCount">0</span></summary><div class="details-body">
   <div class="actions" style="margin-bottom:12px"><button class="red" onclick="deletePendingOrders()">刪除全部未處理訂單</button></div>
   <div id="activeOrders" class="orders"></div>
@@ -226,12 +275,14 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);bo
 <div id="completedOrders" class="orders"></div>
 
 </div></details>
-<h2 class="group-title" id="group-customers">💬 客人客服</h2>
+<h2 class="group-title" id="group-customers" data-title-group="customers">💬 客人客服</h2>
 <details class="panel" id="customersPanel" open><summary>💬 客人訊息／真人待處理 <span class="badge alert" id="humanCount">0</span></summary><div class="details-body">
 <div class="meta" style="margin-bottom:10px">客戶管理：真人專屬／機器人暫停的客人排最前</div>
 <div class="form" style="margin-bottom:12px"><input id="customerSearch" placeholder="搜尋顯示名稱／最近訊息關鍵字" oninput="renderCustomers()" style="flex:1"><span id="customerCount" class="meta"></span></div>
 <div id="customers" class="customer-list"></div></div></details>
-<h2 class="group-title" id="group-drivers">🧑‍✈️ 司機／錢包／月費</h2>
+</div>
+<div class="dash-side">
+<h2 class="group-title" id="group-drivers" data-title-group="drivers">🧑‍✈️ 司機／錢包／月費</h2>
 <details class="panel" id="walletPanel" open><summary>💰 儲值／回金（司機錢包加值） <span class="badge alert" id="walletLowCount">0</span></summary><div class="details-body">
   <div class="meta" style="margin-bottom:10px">司機餘額不足不可接單、不派單；低於 100 元會提醒。選司機輸入金額按「儲值加值」，或用快速金額。回金依訂單車隊扣：OTZ 百位數×10、SYD 百位數×10＋40、NTR 百位數×10＋50。</div>
   <div class="card" style="margin-bottom:12px">
@@ -257,6 +308,14 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);bo
   <div id="driverSummary" class="driver-summary"></div>
   <div id="drivers" class="driver-list"></div>
 </div></details>
+<h2 class="group-title" id="group-system" data-title-group="system">⚙️ 系統設定／監控</h2>
+<details class="panel" id="monitorPanel"><summary>🤖 監控機器人（查錯／自動派單檢查） <span class="badge alert" id="monitorBadge">-</span></summary><div class="details-body">
+  <div id="monitorStatus" class="meta">載入中…</div>
+  <div class="actions" style="margin:10px 0"><button onclick="runMonitorNow()">立即掃描</button></div>
+  <div id="monitorActions" class="event-list"><div class="meta">尚無自動處置紀錄</div></div>
+</div></details>
+</div>
+</div>
 <details class="panel" id="monthlyFeePanel" open><summary>🗓️ 月費管理（開通／未開通鎖定） <span class="badge alert" id="monthlyFeeBadge">0</span></summary><div class="details-body">
   <div class="meta" style="margin-bottom:10px">依帳號控制司機月費開通狀態（無金額）：<b>開通自當下起算一個月到期</b>，未到期續繳自原到期時間順延一個月；<b>未開通或到期未續繳自動鎖定</b>（禁止登入、已登入者被踢出、不派單）。尚未設定過的司機不鎖定，請逐一開通後即開始計算。</div>
   <div id="monthlyFeeSummary" class="meta" style="margin-bottom:10px">載入中…</div>
@@ -298,10 +357,12 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);bo
   <h3 style="margin:12px 0 8px">全部司機月費狀態</h3>
   <div id="monthlyFeeAll" class="driver-list"></div>
 </div></details>
-<details class="panel" id="fleetStatsPanel" open><summary>📈 各車隊回金統計</summary><div class="details-body">
+<details class="panel" id="fleetStatsPanel"><summary>📈 各車隊回金統計</summary><div class="details-body">
   <div id="fleetStats" class="grid"></div>
   <div id="fleetStatsNote" class="meta" style="margin-top:8px"></div>
 </div></details>
+<h2 class="group-title" id="group-tools" data-title-group="tools">🛠️ 管理工具</h2>
+<div class="tools-grid">
 <details class="panel" id="vehiclesPanel"><summary>🚗 車輛管理</summary><div class="details-body">
 <div class="form">
     <input id="vPlate" placeholder="車牌">
@@ -326,12 +387,6 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);bo
     <button onclick="addDriver()">建立司機</button>
   </div>
 
-</div></details>
-<h2 class="group-title" id="group-system">⚙️ 系統設定／監控</h2>
-<details class="panel" id="monitorPanel" open><summary>🤖 監控機器人（查錯／自動派單檢查） <span class="badge alert" id="monitorBadge">-</span></summary><div class="details-body">
-  <div id="monitorStatus" class="meta">載入中…</div>
-  <div class="actions" style="margin:10px 0"><button onclick="runMonitorNow()">立即掃描</button></div>
-  <div id="monitorActions" class="event-list"><div class="meta">尚無自動處置紀錄</div></div>
 </div></details>
 <details class="panel" id="settingsPanel"><summary>⚙️ 系統設定</summary><div class="details-body">
 <div class="form">
@@ -361,6 +416,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);bo
 <details class="panel" id="auditPanel"><summary>操作紀錄（稽核）</summary><div class="details-body">
 <div id="auditLogs" class="meta"></div>
 </div></details>
+</div>
 </main>
 
 <script>
@@ -971,7 +1027,7 @@ function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&l
 setInterval(()=>{document.querySelectorAll("[data-deadline]").forEach(el=>{const left=Math.max(0,Math.ceil((Date.parse(el.dataset.deadline)-Date.now())/1000));el.textContent=left})},1000);
 if(token)refresh();
 
-function filterPanels(q){q=String(q||"").trim().toLowerCase();document.querySelectorAll("details.panel[id]").forEach(p=>{if(!q){p.style.display="";return}const t=(p.querySelector("summary")?.textContent||"")+" "+p.id;p.style.display=t.toLowerCase().includes(q)?"":"none";if(p.style.display!=="none")p.open=true});document.querySelectorAll(".group-title").forEach(h=>{let n=h.nextElementSibling,show=false;while(n&&!n.classList.contains("group-title")){if(n.style.display!=="none")show=true;n=n.nextElementSibling}h.style.display=show?"":"none"})}
+function filterPanels(q){q=String(q||"").trim().toLowerCase();document.body.classList.toggle("searching",!!q);const GROUP={loginPanel:"overview",summaryPanel:"overview",eventsPanel:"orders",ordersPanel:"orders",chatPanel:"orders",trackPanel:"orders",completedPanel:"orders",customersPanel:"customers",walletPanel:"drivers",driversPanel:"drivers",monthlyFeePanel:"drivers",fleetStatsPanel:"drivers",monitorPanel:"system",vehiclesPanel:"tools",addDriverPanel:"tools",settingsPanel:"tools",auditPanel:"tools"};const visibleGroups=new Set();document.querySelectorAll("details.panel[id]").forEach(p=>{if(!q){p.style.display="";visibleGroups.add(GROUP[p.id]);return}const t=(p.querySelector("summary")?.textContent||"")+" "+p.id;p.style.display=t.toLowerCase().includes(q)?"":"none";if(p.style.display!=="none"){p.open=true;visibleGroups.add(GROUP[p.id])}});document.querySelectorAll(".group-title[data-title-group]").forEach(h=>{h.style.display=visibleGroups.has(h.dataset.titleGroup)?"":"none"})}
 </script>
 </body>
 </html>

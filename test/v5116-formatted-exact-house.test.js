@@ -37,7 +37,7 @@ function stubGeocode(t, results) {
 
 test("v5.11.10 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.55");
+  assert.equal(pkg.version, "5.11.56");
 });
 
 test("formatted exact house accepted despite street_number sub conflict", async t => {
