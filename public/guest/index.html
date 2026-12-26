@@ -440,19 +440,61 @@ for (const [group, items] of Object.entries(CHECK_GROUPS)) {
     box.append(wrap);
   }
 }
+// v5.11.59 目前位置修復：舊版只試高精度 10 秒，室內/LINE 內建瀏覽器
+// 常逾時就整筆失敗；成功時上車欄已有舊文字也不覆寫，看起來像沒作用。
+// 改兩段式（高精度→一般定位備援）＋看門狗（webview 不回呼也不卡死）
+// ＋成功強制回填「目前位置」並顯示座標，失敗分原因給開權限指引。
 $("currentLocationButton").onclick = () => {
   const status = $("currentLocationStatus");
-  if (!navigator.geolocation) { status.textContent = "此瀏覽器不支援定位，請填上車地址。"; return; }
-  status.textContent = "定位中…";
-  navigator.geolocation.getCurrentPosition(pos => {
+  const button = $("currentLocationButton");
+  if (!window.isSecureContext || !navigator.geolocation) {
+    status.textContent = "此瀏覽器無法定位，請改填上車地址，或用手機瀏覽器開啟本頁再試。";
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "📍 定位中…";
+  status.textContent = "定位中，請允許定位權限…";
+  let settled = false;
+  const finish = () => { button.disabled = false; };
+  const watchdog = setTimeout(() => {
+    if (settled) return;
+    settled = true; finish();
+    button.textContent = "📍 使用目前位置叫車";
+    status.textContent = "定位逾時：請確認手機定位已開啟、LINE／瀏覽器已允許定位，再按一次；或直接填上車地址。";
+  }, 26000);
+  const onSuccess = pos => {
+    if (settled) return;
+    settled = true; clearTimeout(watchdog); finish();
     pickupLocation = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
-    if (!$("pickup").value.trim()) $("pickup").value = "目前位置";
-    status.textContent = "已取得目前位置，估價時會反查地址。";
+    // 明確按了目前位置就以座標為準：強制回填，縣市/行政區殘值清空。
+    $("pickup").value = "目前位置";
+    $("pickupCounty").value = "";
+    fillDistricts("pickupCounty", "pickupDistrict");
+    const acc = Number.isFinite(pos.coords.accuracy)
+      ? `（誤差約 ${Math.round(pos.coords.accuracy)} 公尺）` : "";
+    status.textContent =
+      `✅ 已取得目前位置 ${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}${acc}，下單時會反查地址派車。`;
+    button.textContent = "✅ 已使用目前位置（點此重新定位）";
     invalidateQuote();
-  }, () => {
-    pickupLocation = null;
-    status.textContent = "定位失敗或未授權，請填上車地址。";
-  }, { enableHighAccuracy: true, timeout: 10000 });
+  };
+  const onFinalError = error => {
+    if (settled) return;
+    settled = true; clearTimeout(watchdog); finish();
+    button.textContent = pickupLocation
+      ? "✅ 已使用目前位置（點此重新定位）" : "📍 使用目前位置叫車";
+    // 重新定位失敗不丟掉先前已取得的座標。
+    status.textContent = error && error.code === 1
+      ? "定位權限被拒絕：請到手機設定開啟 LINE／瀏覽器的定位權限後再按一次，或直接填上車地址。"
+      : "定位失敗：請確認手機定位已開啟、到空曠處再按一次，或直接填上車地址。";
+  };
+  navigator.geolocation.getCurrentPosition(onSuccess, error => {
+    if (settled) return;
+    if (error && error.code === 1) return onFinalError(error);
+    // 高精度逾時/無訊號 → 一般定位備援（可用近 5 分鐘快取座標）。
+    status.textContent = "高精度定位較慢，改用一般定位中…";
+    navigator.geolocation.getCurrentPosition(onSuccess, onFinalError,
+      { enableHighAccuracy: false, timeout: 15000, maximumAge: 300000 });
+  }, { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 });
 };
 $("pickup").addEventListener("input", () => {
   if ($("pickup").value.trim() !== "目前位置") pickupLocation = null;
@@ -464,10 +506,11 @@ function collectInput() {
   return {
     fleet,
     service_type: serviceType,
-    pickup: $("pickup").value.trim(),
-    // v5.11.47：目前位置靠座標反查，縣市/行政區殘值不送，避免拼成假地址。
-    pickup_county: pickupLocation && $("pickup").value.trim() === "目前位置" ? "" : $("pickupCounty").value,
-    pickup_district: pickupLocation && $("pickup").value.trim() === "目前位置" ? "" : $("pickupDistrict").value,
+    // v5.11.59：有座標就以座標為準，上車標籤固定「目前位置」，
+    // 不受上車欄舊文字/縣市殘值影響（手動改上車欄會先清掉座標）。
+    pickup: pickupLocation ? "目前位置" : $("pickup").value.trim(),
+    pickup_county: pickupLocation ? "" : $("pickupCounty").value,
+    pickup_district: pickupLocation ? "" : $("pickupDistrict").value,
     pickup_location: pickupLocation,
     destination: $("destination").value.trim(),
     // 下車明細空白＝未提供，縣市/行政區殘值不送，避免拼成假下車點。
@@ -553,7 +596,7 @@ function renderAccount() {
     for (const [label, target] of [["上車", "pickup"], ["下車", "destination"]]) {
       const btn = document.createElement("button");
       btn.type = "button"; btn.textContent = label;
-      btn.onclick = () => { $(target).value = fav.address; invalidateQuote();
+      btn.onclick = () => { $(target).value = fav.address; if (target === "pickup") pickupLocation = null; invalidateQuote();
         setNav("navHome"); showView("home"); };
       row.append(btn);
     }
@@ -634,7 +677,7 @@ $("historyButton").onclick = async () => {
       const rebook = document.createElement("button");
       rebook.type = "button"; rebook.textContent = "再叫一次";
       rebook.onclick = () => {
-        $("pickup").value = order.pickup;
+        $("pickup").value = order.pickup; pickupLocation = null;
         $("destination").value =
           order.destination === "尚未提供" ? "" : order.destination;
         invalidateQuote();

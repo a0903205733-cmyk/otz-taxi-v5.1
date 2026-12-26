@@ -144,7 +144,23 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
   const fleet = String(body.fleet || "otz").trim().toLowerCase();
   if (!FLEETS.has(fleet)) return { error: "叫車連結不正確，請聯絡客服取得正確連結" };
 
-  const pickup = composeGuestLocation(body, "pickup");
+  // v5.11.59：先解析座標——有目前位置座標時上車文字可空，
+  // 座標本身就是上車點，不因前端沒回填文字被擋。
+  let earlyPickupLocation = null;
+  if (body.pickup_location && typeof body.pickup_location === "object") {
+    const lat = Number(body.pickup_location.latitude);
+    const lng = Number(body.pickup_location.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lng) &&
+        lat >= 21.75 && lat <= 25.35 && lng >= 120 && lng <= 122) {
+      earlyPickupLocation = { latitude: lat, longitude: lng };
+    }
+  }
+  const pickupDetail = cleanText(body.pickup, 160);
+  const pickup = earlyPickupLocation &&
+      (!pickupDetail || /^(?:我的位置|目前位置|所在位置|位置|定位|地點)$/u.test(pickupDetail))
+    ? "目前位置"
+    : composeGuestLocation(body, "pickup") ||
+      (earlyPickupLocation ? "目前位置" : "");
   // v5.11.27：下車點非必填（使用者定案）。明細空白即視為未提供，
   // 縣市/行政區下拉殘值不拼成假下車點；有填才驗完整度與同點。
   const destination = cleanText(body.destination, 160)

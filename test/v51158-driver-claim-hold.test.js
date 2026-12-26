@@ -5,7 +5,7 @@ const server = fs.readFileSync(new URL("../src/server.js", import.meta.url), "ut
 const page = fs.readFileSync(new URL("../public/driver/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("version 5.11.58", () => assert.equal(pkg.version, "5.11.58"));
+test("version 5.11.59", () => assert.equal(pkg.version, "5.11.59"));
 
 test("接單先鎖定派單再做 ETA 慢檢查", () => {
   const claimStart = server.indexOf("async function handleDriverClaimOrder");

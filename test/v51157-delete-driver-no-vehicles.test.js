@@ -7,7 +7,7 @@ const db = readFileSync(new URL("../src/db.js", import.meta.url), "utf8");
 const admin = readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("version 5.11.58", () => assert.equal(pkg.version, "5.11.58"));
+test("version 5.11.59", () => assert.equal(pkg.version, "5.11.59"));
 
 test("刪除單一司機 API：adminAuth＋確認文字＋audit，/all 在前", () => {
   assert.ok(server.indexOf('app.delete("/api/admin/drivers/all"') <

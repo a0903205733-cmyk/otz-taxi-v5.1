@@ -66,7 +66,7 @@ test("server auth endpoints, lockout, internal setting, version", () => {
   assert.ok(server.includes("guestSession.account.phone"));
   const internal = server.slice(server.indexOf("INTERNAL_SETTINGS_KEYS"));
   assert.ok(internal.slice(0, 600).includes("GUEST_ACCOUNTS_SETTING"));
-  assert.ok(server.includes('version: "5.11.58"'));
+  assert.ok(server.includes('version: "5.11.59"'));
   const page = fs.readFileSync(
     new URL("../public/guest/index.html", import.meta.url), "utf8");
   for (const id of ["accountCard", "loginButton", "registerButton",

@@ -1876,7 +1876,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.58 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.59 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1937,7 +1937,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.58",
+    version: "5.11.59",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1962,7 +1962,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.58",
+      backendVersion: "5.11.59",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -8123,7 +8123,7 @@ async function notifyDispatchGroupsOrderTaken(order) {
       { orderId: order.id, fleet: "otz" })));
 }
 
-// v5.11.58 接單鎖定：司機在 15 秒期限內按下接單後，先原子延長
+// v5.11.59 接單鎖定：司機在 15 秒期限內按下接單後，先原子延長
 // 派單期限 30 秒再做 ETA 等慢檢查。舊版先重打 Google ETA（最久
 // 8 秒）才驗派單歸屬，檢查期間期限到期、計時器把單遞補給下一位，
 // 司機明明按了接單卻被回「未派給您」，畫面看起來就是按了沒用。
@@ -8200,7 +8200,7 @@ async function handleDriverClaimOrder(req, res) {
       }
     }
 
-    // v5.11.58 單人遞補硬規則前移：即時單先鎖定派單（延長期限）
+    // v5.11.59 單人遞補硬規則前移：即時單先鎖定派單（延長期限）
     // 再做 ETA 慢檢查；未派給我立即回覆，不等 ETA 打完才拒絕。
     // 預約專區提前接不受此限。
     if (!isFutureReservation(order) &&
@@ -8222,7 +8222,7 @@ async function handleDriverClaimOrder(req, res) {
       // 預約單提前接：不受 20 分鐘車程限制，抵達時間顯示準時。
       claimInfo = parseDriverClaimInfo(req.body, driver, vehicleColor, "準時");
     } else {
-      // v5.11.58 不再 bypassCache：派單當下已驗證 ETA 並快取
+      // v5.11.59 不再 bypassCache：派單當下已驗證 ETA 並快取
       // （同 1.1km 桶 5 分鐘），接單重打 Google 只會拖慢、且 API
       // 暫時失敗時直線估算可能把已派的單誤擋。司機移動跨桶仍重算。
       const nearby = await filterNearbyPickupOrders(driver, [order]);
@@ -9430,7 +9430,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.58",
+    version: "5.11.59",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
