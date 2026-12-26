@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.11.56</title>
+<title>OTZ 車隊管理後台 V5.11.57</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -175,7 +175,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);bo
 @media(max-width:560px){.driver-summary{grid-template-columns:repeat(2,1fr)}.driver-grid{grid-template-columns:1fr 1fr}.stat b{font-size:30px}.driver-actions button{flex:1}.driver-actions input{flex:1}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
 
-/* ===== v5.11.56 車隊後台排列模式（版面重排，功能不變） ===== */
+/* ===== v5.11.57 車隊後台排列模式（版面重排，功能不變） ===== */
 /* 重要資訊優先：KPI 置頂；桌面主欄=即時處置/訂單/客人，側欄=司機/錢包/監控；
    月費/回金統計全寬；管理工具雙欄卡片；手機單欄依重要度排序 */
 main{max-width:1320px}
@@ -215,7 +215,7 @@ body.searching .dash,body.searching .tools-grid{grid-template-columns:1fr}
   #group-system{order:13}#monitorPanel{order:14}
   #group-customers{order:15}#customersPanel{order:16}
   #monthlyFeePanel{order:17}#fleetStatsPanel{order:18}
-  #group-tools{order:19}#vehiclesPanel{order:20}#addDriverPanel{order:21}
+  #group-tools{order:19}#addDriverPanel{order:20}
   #settingsPanel{order:22}#auditPanel{order:23}
   .tools-grid .panel{margin-bottom:14px}
 }
@@ -227,7 +227,7 @@ body.searching .dash,body.searching .tools-grid{grid-template-columns:1fr}
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.11.56</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.11.57</span><span id="msg"></span></header>
 <main>
 <nav class="quicknav" aria-label="快速跳轉"><div class="chips"><a href="#group-overview">📊 總覽</a><a href="#group-orders">🚕 訂單派單</a><a href="#group-customers">💬 客人客服</a><a href="#group-drivers">🧑‍✈️ 司機／錢包／月費</a><a href="#group-system">⚙️ 系統設定／監控</a><a href="#group-tools">🛠️ 管理工具</a></div><div class="nav-tools"><input id="panelSearch" type="search" placeholder="搜尋功能：訂單、儲值、月費、客人、設定…" oninput="filterPanels(this.value)"><div class="fleet-filter"><label for="fleetFilter">車隊篩選</label><select id="fleetFilter" onchange="renderFleetFiltered()">
     <option value="all">全部車隊</option>
@@ -363,18 +363,6 @@ body.searching .dash,body.searching .tools-grid{grid-template-columns:1fr}
 </div></details>
 <h2 class="group-title" id="group-tools" data-title-group="tools">🛠️ 管理工具</h2>
 <div class="tools-grid">
-<details class="panel" id="vehiclesPanel"><summary>🚗 車輛管理</summary><div class="details-body">
-<div class="form">
-    <input id="vPlate" placeholder="車牌">
-    <input id="vBrand" placeholder="廠牌">
-    <input id="vModel" placeholder="車型">
-    <input id="vColor" placeholder="顏色">
-    <input id="vSeats" type="number" min="1" max="20" value="4" placeholder="座位">
-    <button onclick="addVehicle()">新增車輛</button>
-  </div>
-  <div id="vehicles" class="vehicle-list" style="margin-top:12px"></div>
-
-</div></details>
 <details class="panel" id="addDriverPanel"><summary>➕ 新增司機帳號</summary><div class="details-body">
 <div class="form">
     <input id="dName" placeholder="姓名">
@@ -383,7 +371,6 @@ body.searching .dash,body.searching .tools-grid{grid-template-columns:1fr}
     <input id="dPhone" placeholder="電話">
     <select id="dRole"><option value="driver">司機</option><option value="dispatcher">調度</option><option value="manager">管理員</option></select>
     <select id="dFleet"><option value="otz">OTZ車隊</option><option value="syd">SYD車隊</option><option value="ntr">NTR車隊</option></select>
-    <select id="dVehicleId"><option value="">未指派車輛</option></select>
     <button onclick="addDriver()">建立司機</button>
   </div>
 
@@ -421,7 +408,7 @@ body.searching .dash,body.searching .tools-grid{grid-template-columns:1fr}
 
 <script>
 let token=localStorage.getItem("otzAdmin")||"";
-let driverData=[],orderData=[],vehicleData=[],customerData=[],auditData=[],settingsData={},fleetStatsData=null,monthlyFeeData=null;
+let driverData=[],orderData=[],customerData=[],auditData=[],settingsData={},fleetStatsData=null,monthlyFeeData=null;
 const FLEET_LABEL={otz:"OTZ車隊",syd:"SYD車隊",ntr:"NTR車隊"};
 function fleetOfRow(row){const f=String((row&&row.fleet)||"otz").toLowerCase();return FLEET_LABEL[f]?f:"otz"}
 function fleetFilterValue(){const el=document.getElementById("fleetFilter");return el&&FLEET_LABEL[el.value]?el.value:"all"}
@@ -467,10 +454,9 @@ async function login(){
 async function refresh(){
   try{
     msg.textContent="更新中…";
-    [driverData,orderData,vehicleData,customerData,auditData,settingsData,fleetStatsData,monthlyFeeData]=await Promise.all([
+    [driverData,orderData,customerData,auditData,settingsData,fleetStatsData,monthlyFeeData]=await Promise.all([
       api("/api/admin/drivers"),
       api("/api/admin/orders"),
-      api("/api/admin/vehicles"),
       api("/api/admin/customers"),
       api("/api/admin/audit-logs"),
       api("/api/admin/settings"),
@@ -478,7 +464,6 @@ async function refresh(){
       api("/api/admin/monthly-fee").catch(()=>null)
     ]);
     notifyNewOrders();
-    renderVehicles();
     renderDrivers();
     renderOrders();
     renderCustomers();
@@ -507,7 +492,6 @@ async function addDriver(){
         phone:dPhone.value.trim(),
         memberRole:dRole.value,
         fleet:dFleet.value,
-        vehicleId:dVehicleId.value?Number(dVehicleId.value):null
       })
     });
     dName.value=dUsername.value=dPassword.value=dPhone.value="";
@@ -515,23 +499,22 @@ async function addDriver(){
   }catch(e){alert(e.message)}
 }
 
-async function addVehicle(){
-  try{
-    await api("/api/admin/vehicles",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({plate:vPlate.value,brand:vBrand.value,model:vModel.value,color:vColor.value,seats:Number(vSeats.value)})});
-    vPlate.value=vBrand.value=vModel.value=vColor.value="";vSeats.value=4;await refresh();
-  }catch(e){alert(e.message)}
-}
-
-async function toggleVehicle(id){await api(`/api/admin/vehicles/${id}/toggle`,{method:"POST"});await refresh()}
-
-function renderVehicles(){
-  vehicles.innerHTML=vehicleData.length?vehicleData.map(v=>`<div class="card driver-card ${v.is_active?"st-available":"st-inactive"}"><div class="driver-name">🚗 ${esc(v.plate)}</div>${esc([v.brand,v.model].filter(Boolean).join(" "))}<br>顏色：${esc(v.color||"—")}｜座位：${Number(v.seats)||0}<br>狀態：${v.is_active?"啟用":"停用"}<br><br><button class="${v.is_active?"red":"green"}" onclick="toggleVehicle(${Number(v.id)||0})">${v.is_active?"停用":"啟用"}</button></div>`).join(""):`<div class="empty-state">🚗 尚未建立車輛</div>`;
-  dVehicleId.innerHTML='<option value="">未指派車輛</option>'+vehicleData.filter(v=>v.is_active).map(v=>`<option value="${Number(v.id)||0}">${esc(v.plate)}｜${esc(v.model)}</option>`).join("");
-}
 
 async function toggleDriver(id){
   try{
     await api(`/api/admin/drivers/${id}/toggle`,{method:"POST"});
+    await refresh();
+  }catch(e){alert(e.message)}
+}
+
+async function deleteDriver(id){
+  const username=(driverData.find(d=>Number(d.id)===Number(id))||{}).username||"";
+  const confirmText=prompt(`警告：將永久刪除司機帳號「${username||id}」，訂單紀錄保留但解除指派，錢包與月費紀錄一併清除，此操作不可逆。\n請輸入「刪除司機帳號」確認：`);
+  if(confirmText===null) return;
+  if(confirmText.trim()!=="刪除司機帳號"){alert("確認文字不正確，已取消");return}
+  try{
+    await api(`/api/admin/drivers/${id}`,{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:confirmText.trim()})});
+    alert("司機帳號已刪除");
     await refresh();
   }catch(e){alert(e.message)}
 }
@@ -614,6 +597,7 @@ function renderDrivers(){
         <input id="topup-amount-${Number(d.id)||0}" type="number" min="1" step="10" value="500" aria-label="加值金額">
         <button onclick="topupWallet(${Number(d.id)||0},'topup-amount-${Number(d.id)||0}')">💰 儲值加值</button>
         <button class="gray" onclick="showWallet(${Number(d.id)||0})">回金明細</button>
+        <button class="red" onclick="deleteDriver(${Number(d.id)||0})">🗑️ 刪除帳號</button>
       </div>
       <div id="wallet-${Number(d.id)||0}" class="meta"></div>
     </div>`}).join(""):`<div class="empty-state">${driverData.length?"🚕 此車隊尚無司機":"🧑‍✈️ 尚未建立司機"}</div>`;
@@ -1027,7 +1011,7 @@ function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&l
 setInterval(()=>{document.querySelectorAll("[data-deadline]").forEach(el=>{const left=Math.max(0,Math.ceil((Date.parse(el.dataset.deadline)-Date.now())/1000));el.textContent=left})},1000);
 if(token)refresh();
 
-function filterPanels(q){q=String(q||"").trim().toLowerCase();document.body.classList.toggle("searching",!!q);const GROUP={loginPanel:"overview",summaryPanel:"overview",eventsPanel:"orders",ordersPanel:"orders",chatPanel:"orders",trackPanel:"orders",completedPanel:"orders",customersPanel:"customers",walletPanel:"drivers",driversPanel:"drivers",monthlyFeePanel:"drivers",fleetStatsPanel:"drivers",monitorPanel:"system",vehiclesPanel:"tools",addDriverPanel:"tools",settingsPanel:"tools",auditPanel:"tools"};const visibleGroups=new Set();document.querySelectorAll("details.panel[id]").forEach(p=>{if(!q){p.style.display="";visibleGroups.add(GROUP[p.id]);return}const t=(p.querySelector("summary")?.textContent||"")+" "+p.id;p.style.display=t.toLowerCase().includes(q)?"":"none";if(p.style.display!=="none"){p.open=true;visibleGroups.add(GROUP[p.id])}});document.querySelectorAll(".group-title[data-title-group]").forEach(h=>{h.style.display=visibleGroups.has(h.dataset.titleGroup)?"":"none"})}
+function filterPanels(q){q=String(q||"").trim().toLowerCase();document.body.classList.toggle("searching",!!q);const GROUP={loginPanel:"overview",summaryPanel:"overview",eventsPanel:"orders",ordersPanel:"orders",chatPanel:"orders",trackPanel:"orders",completedPanel:"orders",customersPanel:"customers",walletPanel:"drivers",driversPanel:"drivers",monthlyFeePanel:"drivers",fleetStatsPanel:"drivers",monitorPanel:"system",addDriverPanel:"tools",settingsPanel:"tools",auditPanel:"tools"};const visibleGroups=new Set();document.querySelectorAll("details.panel[id]").forEach(p=>{if(!q){p.style.display="";visibleGroups.add(GROUP[p.id]);return}const t=(p.querySelector("summary")?.textContent||"")+" "+p.id;p.style.display=t.toLowerCase().includes(q)?"":"none";if(p.style.display!=="none"){p.open=true;visibleGroups.add(GROUP[p.id])}});document.querySelectorAll(".group-title[data-title-group]").forEach(h=>{h.style.display=visibleGroups.has(h.dataset.titleGroup)?"":"none"})}
 </script>
 </body>
 </html>

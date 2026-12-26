@@ -7,7 +7,7 @@ const server = fs.readFileSync(new URL("../src/server.js", import.meta.url), "ut
 const admin = fs.readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("v5.11.56 version", () => assert.equal(pkg.version, "5.11.56"));
+test("v5.11.57 version", () => assert.equal(pkg.version, "5.11.57"));
 
 test("force off: any stored dispatch_to_group value parses false", () => {
   for (const v of [true, false, "true", 1, undefined, null]) {

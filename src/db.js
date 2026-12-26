@@ -237,6 +237,25 @@ export async function deleteAllDrivers() {
   };
 }
 
+// v5.11.57：刪除單一司機帳號。訂單保留（assigned_driver_id 設 null），
+// 只刪該司機列；查無此司機回 deleted_drivers:0 由路由回 404。
+export async function deleteDriver(id) {
+  const { data: unassigned, error: orderError } = await db.from("orders")
+    .update({ assigned_driver_id: null })
+    .eq("assigned_driver_id", id)
+    .select("id");
+  if (orderError) throw orderError;
+  const { data: deleted, error } = await db.from("drivers")
+    .delete()
+    .eq("id", id)
+    .select("id");
+  if (error) throw error;
+  return {
+    deleted_drivers: (deleted || []).length,
+    orders_unassigned: (unassigned || []).length
+  };
+}
+
 export async function getDriverByUsername(username) {
   // ilike pattern 跳脫：%/_ 不得當萬用字元匹配他人帳號（登入/註冊查重）。
   const pattern = String(username || "").replace(/[\\%_]/gu, "\\$&");

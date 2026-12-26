@@ -17,7 +17,6 @@ test("v5.6.6 後台版面順序：摘要→訂單→客人/真人→司機→低
     'id="completedPanel"',    // 已完成訂單（收合）
     'id="customersPanel"',    // 客人訊息／真人待處理
     'id="driversPanel"',      // 司機狀態
-    'id="vehiclesPanel"',     // 車輛管理（收合）
     'id="addDriverPanel"',    // 新增司機（收合）
     'id="settingsPanel"',     // 系統設定（收合）
     'id="auditPanel"',        // 操作紀錄／稽核（收合）
@@ -29,7 +28,7 @@ test("v5.6.6 後台版面順序：摘要→訂單→客人/真人→司機→低
 });
 
 test("v5.7.1 全部區塊可收合（details），重要區塊預設展開、次要預設收起", () => {
-  for (const id of ["completedPanel", "vehiclesPanel", "addDriverPanel", "settingsPanel", "auditPanel", "loginPanel"]) {
+  for (const id of ["completedPanel", "addDriverPanel", "settingsPanel", "auditPanel", "loginPanel"]) {
     assert.match(adminHtml, new RegExp(`<details class="panel[^"]*" id="${id}">`), `${id} 應為預設收起區塊`);
   }
   for (const id of ["summaryPanel", "eventsPanel", "ordersPanel", "customersPanel", "driversPanel"]) {
@@ -60,23 +59,22 @@ test("v5.6.6 關鍵功能元素保留：登入、客戶管理、真人專屬/暫
   assert.match(adminHtml, /function editCustomer\(/);
 });
 
-test("v5.6.6 既有功能與 API 相容：訂單/司機/車輛/設定/付款/SSE 全保留", () => {
+test("v5.6.6 既有功能與 API 相容：訂單/司機/設定/付款/SSE 全保留", () => {
   for (const id of [
     "activeOrders", "completedOrders", "customers", "customerCount", "drivers",
-    "showInactiveDrivers", "vehicles", "auditLogs", "msg",
-    "vPlate", "vBrand", "vModel", "vColor", "vSeats",
-    "dName", "dUsername", "dPassword", "dPhone", "dRole", "dVehicleId",
+    "showInactiveDrivers", "auditLogs", "msg",
+    "dName", "dUsername", "dPassword", "dPhone", "dRole",
     "sFleetName", "sBaseFare", "sPerKm", "sPerMinute", "sNight", "sToll", "sWelcome", "sIgnored",
   ]) at(`id="${id}"`);
   for (const fn of [
-    "login", "refresh", "addDriver", "addVehicle", "toggleVehicle", "renderVehicles",
+    "login", "refresh", "addDriver", "deleteDriver",
     "toggleDriver", "renderDrivers", "renderOrders", "rebook", "recordPayment",
     "editFare", "renderSettings", "saveSettings", "customerMatchesSearch",
     "renderCustomers", "renderAudit", "connectRealtime", "notifyNewOrders",
     "assign", "orderAction", "esc",
   ]) assert.match(adminHtml, new RegExp(`function ${fn}\\(`), `遺失函式 ${fn}`);
   for (const api of [
-    "/api/admin/drivers", "/api/admin/orders", "/api/admin/vehicles",
+    "/api/admin/drivers", "/api/admin/orders",
     "/api/admin/customers", "/api/admin/audit-logs", "/api/admin/settings",
     "/api/admin/events-ticket", "/api/events?ticket=",
   ]) assert.ok(adminHtml.includes(api), `遺失 API ${api}`);

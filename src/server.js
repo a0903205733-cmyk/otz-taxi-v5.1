@@ -62,7 +62,7 @@ import {
 } from "./vehicle-surcharge.js";
 import {
   createOrder, listOrders, listPendingOrders, listAcceptedOrdersForCustomer, getOrder, updateOrder, updateOrderIfStatus, updateOrderIfUnpaid, updateOrderFareIfUnpaid, claimOrder,
-  listDrivers, createDriver, updateDriver, deleteAllDrivers, deletePendingOrders, cleanupExpiredOrders,
+  listDrivers, createDriver, updateDriver, deleteAllDrivers, deleteDriver, deletePendingOrders, cleanupExpiredOrders,
   getDriverByUsername, getDriverById,
   listVehicles, getVehicleById, createVehicle, updateVehicle,
   subscribeToFleetChanges, listSettings, updateSetting, getSettingsByKeys,
@@ -1876,7 +1876,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.56 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.57 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1937,7 +1937,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.56",
+    version: "5.11.57",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1962,7 +1962,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.56",
+      backendVersion: "5.11.57",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -7104,6 +7104,62 @@ app.post("/api/admin/drivers/:id/toggle", adminAuth, async (req, res) => {
   }
 });
 
+
+// v5.11.57：刪除單一司機帳號（不可逆）。adminAuth＋確認文字
+// 「刪除司機帳號」；訂單保留解除指派，錢包/未接/車隊/月費紀錄一併
+// 清除避免新帳號沿用，寫 audit log。/all 路由在前，不會被 :id 吃掉。
+app.delete("/api/admin/drivers/:id", adminAuth, async (req, res) => {
+  try {
+    const driverId = parsePositiveId(req.params.id);
+    if (!driverId) {
+      return res.status(400).json({ error: "司機編號不正確" });
+    }
+    if (String(req.body?.confirm || "") !== "刪除司機帳號") {
+      return res.status(400).json({ error: "請輸入確認文字「刪除司機帳號」" });
+    }
+    const driver = await getDriverById(driverId);
+    const result = await deleteDriver(driver.id);
+    if (!result.deleted_drivers) {
+      return res.status(404).json({ error: "找不到司機" });
+    }
+    const key = String(driver.id);
+    await withSettingsWriteLock(async () => {
+      const settings = await loadSettings();
+      const parse = raw => {
+        let v = raw;
+        if (typeof v === "string") { try { v = JSON.parse(v); } catch { return {}; } }
+        return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+      };
+      for (const settingKey of [DRIVER_MISS_STATE_SETTING,
+        DRIVER_WALLETS_SETTING, DRIVER_FLEETS_SETTING,
+        MONTHLY_FEE_RECORDS_SETTING]) {
+        const map = parse(settings[settingKey]);
+        if (key in map) {
+          delete map[key];
+          await updateSetting(settingKey, map);
+          if (typeof cachedSettings === "object" && cachedSettings) {
+            cachedSettings = { ...cachedSettings, [settingKey]: map };
+          }
+        }
+      }
+    }).catch(error => console.error("Driver delete settings cleanup failed:",
+      error?.message || error));
+    await createAuditLog({
+      actor_type: "admin",
+      action: "driver.delete",
+      entity_type: "driver",
+      entity_id: key,
+      details: { username: driver.username || null, ...result }
+    });
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    if (error.message === "DRIVER_NOT_FOUND") {
+      return res.status(404).json({ error: "找不到司機" });
+    }
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // v5.7.2 後台改司機歸屬車隊：寫 settings 對照表（權威）並鏡像
 // drivers.fleet（欄位未建時 db.js 自動退回）。v5.7.5 共用司機池：
 // 歸屬僅顯示/統計，改車隊不釋放目前派單、不影響接單資格。
@@ -9344,7 +9400,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.56",
+    version: "5.11.57",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
