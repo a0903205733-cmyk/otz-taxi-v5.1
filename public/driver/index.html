@@ -40,15 +40,15 @@ button.big{width:100%;font-size:22px;padding:18px;border-radius:14px}
 <div id="offerModal"><div id="offerBox">
 <div style="text-align:center;font-size:24px;font-weight:900">🚕 新訂單</div>
 <div id="countdown">15</div><div id="offerBody"></div>
-<div class="actions"><button class="green" onclick="claimOffer()">接單</button>
-<button class="red" onclick="rejectOffer()">拒絕</button></div></div></div>
+<div class="actions"><button id="claimBtn" class="green" onclick="claimOffer()">接單</button>
+<button id="rejectBtn" class="red" onclick="rejectOffer()">拒絕</button></div><div id="offerMsg" class="meta" style="text-align:center"></div></div></div>
 <script>
 let authToken=localStorage.getItem("otzDriverJwt")||"",me=null,registerMode=false,eventSource=null;
-let gpsWatchId=null,lastPosition=null,lastSentAt=0,currentOffer=null,countdownTimer=null,seen=new Set();
+let gpsWatchId=null,lastPosition=null,lastSentAt=0,currentOffer=null,countdownTimer=null,seen=new Set(),claiming=false;
 async function api(url,opt={}){opt.headers={...(opt.headers||{})};
  if(authToken)opt.headers.Authorization=`Bearer ${authToken}`;
  const r=await fetch(url,opt),data=await r.json().catch(()=>({}));
- if(!r.ok)throw new Error(data.error||"操作失敗");return data}
+ if(!r.ok){const e=new Error(data.error||"操作失敗");e.code=data.code||"";e.status=r.status;throw e}return data}
 async function login(){if(registerMode)return registerDriver();
  try{const d=await api("/api/driver/login",{method:"POST",headers:{"Content-Type":"application/json"},
  body:JSON.stringify({username:username.value.trim(),password:password.value})});
@@ -99,7 +99,7 @@ async function refresh(){if(!authToken)return;
  try{const orders=await api("/api/driver/orders");
  const offer=orders.find(o=>o.status==="pending");
  if(offer&&(!currentOffer||currentOffer.id!==offer.id))showOffer(offer);
- if(!offer&&currentOffer)hideOffer();
+ if(!offer&&currentOffer&&!claiming)hideOffer();
  list.innerHTML=orders.length?orders.map(card).join(""):"<div class='card meta'>目前沒有訂單，上線後新單會跳出</div>"}
  catch(e){list.innerHTML=`<div class='card'>${esc(e.message)}</div>`}}
 function orderText(o){return `<div class="route">${esc(o.pickup)}<br>→ ${esc(o.destination)}</div>
@@ -113,16 +113,24 @@ function card(o){const mine=Number(o.assigned_driver_id)===Number(me.id);
  ${mine&&o.status==="accepted"?`<button class="green" data-action="complete" data-id="${Number(o.id)}">完成訂單</button>`:""}
  <button class="gray" data-nav="${esc(o.pickup)}">導航上車</button></div></section>`}
 function showOffer(o){currentOffer=o;offerBody.innerHTML=orderText(o);offerModal.style.display="block";
+ claimBtn.disabled=false;claimBtn.textContent="接單";rejectBtn.disabled=false;offerMsg.textContent="";
  if(!seen.has(o.id)){seen.add(o.id);beep();if(navigator.vibrate)navigator.vibrate([300,100,300])}
  clearInterval(countdownTimer);
  const tick=()=>{const dl=o.miss_deadline_at?new Date(o.miss_deadline_at).getTime():Date.now()+15000;
  const left=Math.max(0,Math.ceil((dl-Date.now())/1000));countdown.textContent=left;
- if(left<=0){hideOffer();refresh()}};tick();countdownTimer=setInterval(tick,500)}
+ if(left<=0&&!claiming){hideOffer();refresh()}};tick();countdownTimer=setInterval(tick,500)}
 function hideOffer(){currentOffer=null;offerModal.style.display="none";clearInterval(countdownTimer)}
-async function claimOffer(){if(currentOffer)await claim(currentOffer.id);hideOffer()}
-async function rejectOffer(){if(currentOffer)await reject(currentOffer.id);hideOffer()}
-async function claim(id){try{await api(`/api/driver/orders/${id}/claim`,{method:"POST"});await refresh()}
- catch(e){alert(e.message);await refresh()}}
+async function claimOffer(){if(!currentOffer||claiming)return;
+ if(await claim(currentOffer.id))hideOffer()}
+async function rejectOffer(){if(currentOffer&&!claiming){await reject(currentOffer.id);hideOffer()}}
+async function claim(id){if(claiming)return false;claiming=true;
+ claimBtn.disabled=true;claimBtn.textContent="接單中…";rejectBtn.disabled=true;
+ offerMsg.textContent="接單中，請稍等…";
+ try{await api(`/api/driver/orders/${id}/claim`,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+ offerMsg.textContent="接單成功";await refresh();return true}
+ catch(e){offerMsg.textContent="接單失敗："+e.message;alert("接單失敗："+e.message);
+ await refresh();return false}
+ finally{claiming=false;claimBtn.disabled=false;claimBtn.textContent="接單";rejectBtn.disabled=false}}
 async function reject(id){try{await api(`/api/driver/orders/${id}/reject`,{method:"POST"});await refresh()}
  catch(e){alert(e.message)}}
 async function orderAction(id,a){if(a==="complete"&&!confirm("確定完成訂單？"))return;

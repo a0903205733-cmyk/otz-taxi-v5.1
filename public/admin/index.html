@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.11.57</title>
+<title>OTZ 車隊管理後台 V5.11.58</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -175,7 +175,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);bo
 @media(max-width:560px){.driver-summary{grid-template-columns:repeat(2,1fr)}.driver-grid{grid-template-columns:1fr 1fr}.stat b{font-size:30px}.driver-actions button{flex:1}.driver-actions input{flex:1}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
 
-/* ===== v5.11.57 車隊後台排列模式（版面重排，功能不變） ===== */
+/* ===== v5.11.58 車隊後台排列模式（版面重排，功能不變） ===== */
 /* 重要資訊優先：KPI 置頂；桌面主欄=即時處置/訂單/客人，側欄=司機/錢包/監控；
    月費/回金統計全寬；管理工具雙欄卡片；手機單欄依重要度排序 */
 main{max-width:1320px}
@@ -227,7 +227,7 @@ body.searching .dash,body.searching .tools-grid{grid-template-columns:1fr}
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.11.57</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.11.58</span><span id="msg"></span></header>
 <main>
 <nav class="quicknav" aria-label="快速跳轉"><div class="chips"><a href="#group-overview">📊 總覽</a><a href="#group-orders">🚕 訂單派單</a><a href="#group-customers">💬 客人客服</a><a href="#group-drivers">🧑‍✈️ 司機／錢包／月費</a><a href="#group-system">⚙️ 系統設定／監控</a><a href="#group-tools">🛠️ 管理工具</a></div><div class="nav-tools"><input id="panelSearch" type="search" placeholder="搜尋功能：訂單、儲值、月費、客人、設定…" oninput="filterPanels(this.value)"><div class="fleet-filter"><label for="fleetFilter">車隊篩選</label><select id="fleetFilter" onchange="renderFleetFiltered()">
     <option value="all">全部車隊</option>

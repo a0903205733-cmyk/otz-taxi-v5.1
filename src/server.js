@@ -1876,7 +1876,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.57 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.58 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1937,7 +1937,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.57",
+    version: "5.11.58",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1962,7 +1962,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.57",
+      backendVersion: "5.11.58",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -8123,6 +8123,42 @@ async function notifyDispatchGroupsOrderTaken(order) {
       { orderId: order.id, fleet: "otz" })));
 }
 
+// v5.11.58 接單鎖定：司機在 15 秒期限內按下接單後，先原子延長
+// 派單期限 30 秒再做 ETA 等慢檢查。舊版先重打 Google ETA（最久
+// 8 秒）才驗派單歸屬，檢查期間期限到期、計時器把單遞補給下一位，
+// 司機明明按了接單卻被回「未派給您」，畫面看起來就是按了沒用。
+// 網路延遲讓請求晚到幾秒（期限剛過、尚未遞補）也給 10 秒寬限。
+async function holdDispatchOfferForClaim(order, driverId) {
+  const tryHold = async () => {
+    let held = null;
+    await withDispatchOffers(async fresh => {
+      const current = fresh[String(order.id)];
+      const deadlineMs = Date.parse(current?.deadline_at || "");
+      const mine = current?.status === "offering" &&
+        Number(current.current_driver_id) === Number(driverId) &&
+        !current.tried?.[String(driverId)];
+      if (mine && Number.isFinite(deadlineMs) &&
+          deadlineMs > Date.now() - 10000) {
+        const nowIso = new Date().toISOString();
+        current.deadline_at =
+          new Date(Date.now() + 30000).toISOString();
+        current.claiming_at = nowIso;
+        current.updated_at = nowIso;
+        held = { ...current };
+      }
+    }).catch(() => {});
+    if (held) scheduleDispatchTimeout(order, held);
+    return held;
+  };
+  if (await tryHold()) return true;
+  const offers = await readDispatchOffers().catch(() => ({}));
+  if (!offerIsActive(offers[String(order.id)])) {
+    await ensureDispatchOffer(order).catch(() => {});
+    if (await tryHold()) return true;
+  }
+  return false;
+}
+
 async function handleDriverClaimOrder(req, res) {
   try {
     const order = await getOrder(Number(req.params.id));
@@ -8164,6 +8200,17 @@ async function handleDriverClaimOrder(req, res) {
       }
     }
 
+    // v5.11.58 單人遞補硬規則前移：即時單先鎖定派單（延長期限）
+    // 再做 ETA 慢檢查；未派給我立即回覆，不等 ETA 打完才拒絕。
+    // 預約專區提前接不受此限。
+    if (!isFutureReservation(order) &&
+        !(await holdDispatchOfferForClaim(order, driver.id))) {
+      return res.status(409).json({
+        error: "此訂單目前未派給您（單人遞補派單中）",
+        code: "NOT_OFFERED"
+      });
+    }
+
     // v5.6.6：一鍵接單可帶車牌/顏色/分鐘，未帶用預設車輛。
     let vehicleColor = null;
     if (driver.vehicle_id && typeof getVehicleById === "function") {
@@ -8175,10 +8222,14 @@ async function handleDriverClaimOrder(req, res) {
       // 預約單提前接：不受 20 分鐘車程限制，抵達時間顯示準時。
       claimInfo = parseDriverClaimInfo(req.body, driver, vehicleColor, "準時");
     } else {
-      const nearby = await filterNearbyPickupOrders(driver, [order], { bypassCache: true });
+      // v5.11.58 不再 bypassCache：派單當下已驗證 ETA 並快取
+      // （同 1.1km 桶 5 分鐘），接單重打 Google 只會拖慢、且 API
+      // 暫時失敗時直線估算可能把已派的單誤擋。司機移動跨桶仍重算。
+      const nearby = await filterNearbyPickupOrders(driver, [order]);
       if (!nearby.length) {
         return res.status(409).json({
-          error: "此訂單距離目前位置超過 20 分鐘車程，或尚無定位，無法接單"
+          error: "此訂單距離目前位置超過 20 分鐘車程，或尚無定位，無法接單",
+          code: "ETA_TOO_FAR"
         });
       }
       // 抵達分鐘由後端依司機當下定位到上車點 ETA 自動計算。
@@ -8187,27 +8238,6 @@ async function handleDriverClaimOrder(req, res) {
     }
     if (claimInfo.error) {
       return res.status(400).json({ error: claimInfo.error });
-    }
-
-    // 單人遞補硬規則：即時單只有目前被派的司機（15 秒倒計時內）可接；
-    // 預約專區提前接不受此限。無派單時先觸發派單再驗證。
-    if (!isFutureReservation(order) &&
-        typeof ensureDispatchOffer === "function" &&
-        typeof readDispatchOffers === "function") {
-      let offers = await readDispatchOffers().catch(() => ({}));
-      if (!offerIsActive(offers[String(order.id)])) {
-        await ensureDispatchOffer(order).catch(() => {});
-        offers = await readDispatchOffers().catch(() => offers);
-      }
-      const offer = offers[String(order.id)];
-      if (!offerIsActive(offer) ||
-          Number(offer.current_driver_id) !== Number(driver.id)) {
-        return res.status(409).json({
-          error: "此訂單目前未派給您（單人遞補派單中）",
-          code: "NOT_OFFERED",
-          dispatch_attempt: offer?.attempt ?? null
-        });
-      }
     }
 
     // 競態先接先得：claimOrder 為條件更新（pending 才成功），
@@ -9400,7 +9430,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.57",
+    version: "5.11.58",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
