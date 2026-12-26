@@ -1830,7 +1830,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.47 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.48 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1891,7 +1891,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.47",
+    version: "5.11.48",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1916,7 +1916,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.47",
+      backendVersion: "5.11.48",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -3647,7 +3647,7 @@ async function replyAiOrWelcome(event, incomingText, settings) {
 function isGeneralQuestionText(text) {
   const input = String(text || "").trim();
   if (!input || input.length > 60) return false;
-  return /[?？]|嗎|請問|怎麼|如何|可以|有沒有|是不是|營業|24\s*小時|付款|支付|取消|保證|寵物|輪椅|兒童座椅|抽煙|抽菸|禁菸|服務範圍|有車|多久|出口|集合|行李|司機電話|改時間|等待|等候|取消費|小琉球|船班|接機|哪裡等|哪邊等|哪裡上車|哪邊上車/u
+  return /[?？]|嗎|請問|怎麼|如何|可以|有沒有|是不是|營業|24\s*小時|付款|支付|取消|保證|寵物|輪椅|兒童座椅|抽煙|抽菸|禁菸|服務範圍|跑腿|有車|多久|出口|集合|行李|司機電話|改時間|等待|等候|取消費|小琉球|船班|接機|哪裡等|哪邊等|哪裡上車|哪邊上車/u
     .test(input);
 }
 
@@ -3733,6 +3733,12 @@ function generalFaqReplyText(text) {
   // 抽煙/禁菸（歷史 4 則）：有抽煙需求先告知；要禁菸車可排除抽菸司機。
   if (/抽煙|抽菸|禁菸/u.test(input)) {
     return "有抽煙需求請先告知喔；如果要禁菸車也跟我們說，我們會幫您排除抽菸的司機。";
+  }
+  // 跑腿（2026-12-26 每日檢討）：「有跑腿服務嗎」曾被下方 /跑.*嗎/
+  // 服務範圍規則攔走、答非所問。跑腿費用 +100 為使用者 2026-12-23
+  // 確認規則（叫車頁 errand 同額），先於服務範圍回答。
+  if (/跑腿/u.test(input)) {
+    return "有跑腿服務喔，車資依取件與送達地點里程試算，再加跑腿費用 100 元。您提供取件和送達地點，我幫您試算喔。";
   }
   if (/服務範圍|有到|跑.*嗎/u.test(input)) {
     return "我們以東港、潮州、林邊、佳冬、枋寮及南高屏接送為主，您提供上下車地點我幫您確認。";
@@ -9286,7 +9292,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.47",
+    version: "5.11.48",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10187,7 +10193,7 @@ function compactDispatchDetails(details, passengers = null) {
     } else if ((m = line.match(/^車型需求[：:]\s*(.+)$/u))) {
       push(m[1].replace(/（加價\s*(\d+)\s*元）/u, "+$1"));
     } else if (/^(?:備註[：:])?(?:上車方式[：:]\s*使用目前位置|上車地點由 LINE 定位提供)$/u.test(line)) {
-      continue; // v5.11.47：座標併入上車行，需求不重複來源標記
+      continue; // v5.11.48：座標併入上車行，需求不重複來源標記
     } else if ((m = line.match(/^備註[：:]\s*(.+)$/u))) {
       push(m[1].trim());
     } else {
@@ -10201,7 +10207,7 @@ function compactDispatchDetails(details, passengers = null) {
   return filtered.length ? `需求:${filtered.join("、")}` : "";
 }
 
-// v5.11.47：目前位置/LINE 定位訂單，派單上車行附經緯度，
+// v5.11.48：目前位置/LINE 定位訂單，派單上車行附經緯度，
 // 司機可直接複製座標導航；一般地址單不加，避免派單變長。
 function dispatchPickupText(order) {
   const pickup = typeof sanitizeDispatchField === "function"

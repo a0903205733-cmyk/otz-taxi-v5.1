@@ -33,7 +33,7 @@ function makeContext() {
 }
 
 test("v5.11.47 version + LINE 定位來源標記", () => {
-  assert.equal(pkg.version, "5.11.47");
+  assert.equal(pkg.version, "5.11.48");
   assert.equal(serverSource.split("上車地點由 LINE 定位提供").length - 1 >= 3, true);
 });
 

@@ -703,7 +703,8 @@ export function hasExplicitRideSignal(value, parsed, options = {}) {
 // 回傳 {kind: ack|progress|notice|dispatch|complaint} 或 null（可能是地點）。
 export function classifyNonLocationPhrase(value) {
   const text = String(value || "").normalize("NFKC").trim()
-    .replace(/[。!！?？~～、,，\s]+$/u, "");
+    // v5.11.48 每日檢討：句尾 emoji（有嗎有嗎🥹）也要剝除，否則短語漏網。
+    .replace(/[。!！?？~～、,，\s\p{Extended_Pictographic}\uFE0F]+$/u, "");
   // v5.11.3 抱怨短語：客人已給完整地址卻被反覆要求重傳時的回應
   // （我已經提供完整的了／上面有寫／不是寫了嗎）。整句錨定、不含
   // 路名門牌，絕不可當上下車地點；server 收到即轉真人，不再迴圈。
@@ -734,7 +735,12 @@ export function classifyNonLocationPhrase(value) {
   if (/^(?:上車通知|下車通知|通知我|通知一下|記得通知|到了通知|通知)$/u.test(text)) {
     return { kind: "notice" };
   }
-  if (/^(?:有嗎|有車嗎|好了嗎|派車了嗎|找到車了嗎|找到車嗎|司機呢|車呢|還要多久|等多久|多久|進度|現在呢|然後呢|人呢|還要多久到|多久到|幾分鐘到|幾分到|幾分鐘後到|還要幾分|還要幾分鐘|什麼時候到|到哪了|出發了嗎|司機到了嗎|車到了嗎|已經到了嗎|到了嗎|到了沒|司機到了沒|車到了沒|快到了嗎|到底\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?|\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?)$/u.test(text)) {
+  const progressPhrase = /^(?:有嗎|有車嗎|好了嗎|派車了嗎|找到車了嗎|找到車嗎|司機呢|車呢|還要多久|等多久|多久|進度|現在呢|然後呢|人呢|還要多久到|多久到|幾分鐘到|幾分到|幾分鐘後到|還要幾分|還要幾分鐘|什麼時候到|到哪了|出發了嗎|司機到了嗎|車到了嗎|已經到了嗎|到了嗎|到了沒|司機到了沒|車到了沒|快到了嗎|到底\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?|\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?)$/u;
+  // v5.11.48 每日檢討：客人連打兩次「有嗎有嗎🥹」漏網走 AI＋轉真人；
+  // 整句恰為同一進度短語重複兩次也歸 progress（與單則靜默設計一致）。
+  const half = text.length % 2 === 0 ? text.slice(0, text.length / 2) : "";
+  if (progressPhrase.test(text) ||
+      (half && half + half === text && progressPhrase.test(half))) {
     return { kind: "progress" };
   }
   // v5.11.45 每日檢討：客人「車上了」是跟真人回報已上車，

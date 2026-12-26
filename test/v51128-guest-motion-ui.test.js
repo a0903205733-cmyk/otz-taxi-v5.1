@@ -5,7 +5,7 @@ import fs from "node:fs";
 const html = fs.readFileSync("public/guest/index.html", "utf8");
 const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
 
-test("v5.11.38 version", () => assert.equal(pkg.version, "5.11.47"));
+test("v5.11.38 version", () => assert.equal(pkg.version, "5.11.48"));
 
 test("叫車頁動效：光暈背景/流光/微動畫/彈窗進場，純 CSS/JS 無 React", () => {
   for (const marker of ["@keyframes aurora", "@keyframes flow",
