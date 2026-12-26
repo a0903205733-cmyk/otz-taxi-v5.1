@@ -36,7 +36,7 @@ function stub(t, results) {
 
 test("v5.11.40 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.60");
+  assert.equal(pkg.version, "5.11.61");
 });
 
 test("simplified Google result matches traditional input (strict)", async t => {

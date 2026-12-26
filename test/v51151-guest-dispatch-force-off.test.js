@@ -7,28 +7,36 @@ const server = fs.readFileSync(new URL("../src/server.js", import.meta.url), "ut
 const admin = fs.readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("v5.11.60 version", () => assert.equal(pkg.version, "5.11.60"));
+test("v5.11.61 version", () => assert.equal(pkg.version, "5.11.61"));
 
-test("force off: any stored dispatch_to_group value parses false", () => {
+test("reopened: legacy stored values parse dispatch on", () => {
   for (const v of [true, false, "true", 1, undefined, null]) {
     assert.equal(
       parseGuestConfig({ guest_web_v590: { enabled: true, dispatch_to_group: v } }, {})
-        .dispatch_to_group, false, `stored=${String(v)}`);
+        .dispatch_to_group, true, `stored=${String(v)}`);
   }
-  // settings 存成 JSON 字串（舊 true）也一樣
   assert.equal(parseGuestConfig(
-    { guest_web_v590: JSON.stringify({ enabled: true, dispatch_to_group: true }) }, {})
+    { guest_web_v590: JSON.stringify({ enabled: true, dispatch_to_group: false }) }, {})
+    .dispatch_to_group, true);
+  // 只有重開後後台手動關閉（admin_set 標記）才關
+  assert.equal(parseGuestConfig(
+    { guest_web_v590: { enabled: true, dispatch_to_group: false, dispatch_to_group_admin_set: true } }, {})
     .dispatch_to_group, false);
 });
 
-test("force off: admin save normalizes to false", () => {
-  assert.equal(normalizeGuestConfigInput(
-    { enabled: true, dispatch_to_group: true }).value.dispatch_to_group, false);
+test("reopened: admin save keeps chosen toggle with marker", () => {
+  const on = normalizeGuestConfigInput({ enabled: true, dispatch_to_group: true }).value;
+  assert.equal(on.dispatch_to_group, true);
+  assert.equal(on.dispatch_to_group_admin_set, true);
+  const off = normalizeGuestConfigInput({ enabled: true, dispatch_to_group: false }).value;
+  assert.equal(off.dispatch_to_group, false);
+  assert.equal(off.dispatch_to_group_admin_set, true);
 });
 
-test("force off: guest order path hard-coded false, LINE chat untouched", () => {
-  assert.ok(server.includes("const guestDispatchToGroup = false;"));
-  assert.ok(!server.includes("config.dispatch_to_group === true"));
+test("reopened: guest order path follows config, LINE chat untouched", () => {
+  assert.ok(server.includes("const guestDispatchToGroup = config.dispatch_to_group === true;"));
+  assert.ok(!server.includes("const guestDispatchToGroup = false;"));
   assert.ok(server.includes("Confirmed order dispatch group push failed"));
-  assert.ok(admin.includes('id="sGuestDispatchGroup" type="checkbox" disabled'));
+  assert.ok(admin.includes('id="sGuestDispatchGroup" type="checkbox">'));
+  assert.ok(!admin.includes('id="sGuestDispatchGroup" type="checkbox" disabled'));
 });

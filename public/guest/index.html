@@ -440,7 +440,7 @@ for (const [group, items] of Object.entries(CHECK_GROUPS)) {
     box.append(wrap);
   }
 }
-// v5.11.60 目前位置修復：舊版只試高精度 10 秒，室內/LINE 內建瀏覽器
+// v5.11.61 目前位置修復：舊版只試高精度 10 秒，室內/LINE 內建瀏覽器
 // 常逾時就整筆失敗；成功時上車欄已有舊文字也不覆寫，看起來像沒作用。
 // 改兩段式（高精度→一般定位備援）＋看門狗（webview 不回呼也不卡死）
 // ＋成功強制回填「目前位置」並顯示座標，失敗分原因給開權限指引。
@@ -506,7 +506,7 @@ function collectInput() {
   return {
     fleet,
     service_type: serviceType,
-    // v5.11.60：有座標就以座標為準，上車標籤固定「目前位置」，
+    // v5.11.61：有座標就以座標為準，上車標籤固定「目前位置」，
     // 不受上車欄舊文字/縣市殘值影響（手動改上車欄會先清掉座標）。
     pickup: pickupLocation ? "目前位置" : $("pickup").value.trim(),
     pickup_county: pickupLocation ? "" : $("pickupCounty").value,

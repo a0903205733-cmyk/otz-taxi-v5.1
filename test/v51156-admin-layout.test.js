@@ -10,9 +10,9 @@ const at = (needle) => {
   return i;
 };
 
-test("v5.11.60 版號", () => assert.equal(pkg.version, "5.11.60"));
+test("v5.11.61 版號", () => assert.equal(pkg.version, "5.11.61"));
 
-test("v5.11.60 排列模式：桌面雙欄儀表板＋管理工具雙欄", () => {
+test("v5.11.61 排列模式：桌面雙欄儀表板＋管理工具雙欄", () => {
   for (const s of [
     "車隊後台排列模式", 'class="dash"', 'class="dash-main"', 'class="dash-side"',
     'class="tools-grid"', 'id="group-tools"', "grid-template-columns:minmax(0,7fr) minmax(0,5fr)",
@@ -31,7 +31,7 @@ test("v5.11.60 排列模式：桌面雙欄儀表板＋管理工具雙欄", () =>
   assert.ok(at('id="walletPanel"') < at('id="driversPanel"'));
 });
 
-test("v5.11.60 重要優先：KPI 置頂、車隊篩選進導覽列、次要預設收起", () => {
+test("v5.11.61 重要優先：KPI 置頂、車隊篩選進導覽列、次要預設收起", () => {
   // 車隊篩選在導覽列（總覽標題之前），且只有一個
   assert.equal(adminHtml.split('id="fleetFilter"').length - 1, 1);
   assert.ok(at('id="fleetFilter"') < at('id="group-overview"'));
@@ -45,7 +45,7 @@ test("v5.11.60 重要優先：KPI 置頂、車隊篩選進導覽列、次要預�
     assert.match(adminHtml, new RegExp(`<details class="panel[^"]*" id="${id}" open>`), `${id} 應預設展開`);
 });
 
-test("v5.11.60 手機單欄依重要度排序＋搜尋切單欄", () => {
+test("v5.11.61 手機單欄依重要度排序＋搜尋切單欄", () => {
   assert.match(adminHtml, /@media\(max-width:1023px\)/);
   assert.match(adminHtml, /\.dash,\.dash-main,\.dash-side,\.tools-grid\{display:contents\}/);
   const mobileCss = adminHtml.slice(adminHtml.indexOf("@media(max-width:1023px)"));
@@ -62,7 +62,7 @@ test("v5.11.60 手機單欄依重要度排序＋搜尋切單欄", () => {
   assert.match(adminHtml, /data-title-group/);
 });
 
-test("v5.11.60 功能不變：全部面板/API/按鈕保留", () => {
+test("v5.11.61 功能不變：全部面板/API/按鈕保留", () => {
   for (const id of ["loginPanel", "summaryPanel", "eventsPanel", "ordersPanel", "chatPanel", "trackPanel",
     "completedPanel", "customersPanel", "walletPanel", "driversPanel", "monthlyFeePanel", "fleetStatsPanel",
     "addDriverPanel", "monitorPanel", "settingsPanel", "auditPanel"])

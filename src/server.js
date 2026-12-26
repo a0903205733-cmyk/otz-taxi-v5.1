@@ -1877,7 +1877,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.60 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.61 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1938,7 +1938,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.60",
+    version: "5.11.61",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1963,7 +1963,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.60",
+      backendVersion: "5.11.61",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -6299,10 +6299,10 @@ app.post("/api/guest/orders", async (req, res) => {
   }
 
   const order = created.order;
-  // v5.11.55：使用者定案強制暫停叫車頁派群組，不管 settings 存
-  // 什麼都不派（舊 true 也不派）。建單/摘要/後台/司機 App 照常；
-  // 旗標存 extras 供取消時判斷不需通知群組。重開需改程式。
-  const guestDispatchToGroup = false;
+  // v5.11.61：使用者定案重開叫車頁派群組。依後台開關派進群組
+  // （預設開，強制暫停留下的舊 false 不算手動關閉，見 guest.js）；
+  // 旗標存 extras 供取消時判斷是否需通知群組。
+  const guestDispatchToGroup = config.dispatch_to_group === true;
   await withV570State(async state => {
     const extras = orderExtrasEntry(state, order.id);
     extras.guest = {
@@ -6652,7 +6652,7 @@ app.post("/api/driver/register", async (req, res) => {
     const plate = String(req.body.plate || "").trim().toUpperCase();
     const vehicle = String(req.body.vehicle || req.body.vehicleModel || "").trim();
     const vehicleName = String(req.body.vehicleName || "").trim();
-    // v5.11.60：車輛顏色必填（客人接單通知要顯示車型/顏色，
+    // v5.11.61：車輛顏色必填（客人接單通知要顯示車型/顏色，
     // 舊版寫死 color:null，客人永遠收不到顏色）。
     const vehicleColor = String(req.body.vehicle_color || req.body.vehicleColor || req.body.color || "").trim();
     // v5.7.2：自助註冊選車隊（未給預設 otz，不合法回 400）。
@@ -8125,7 +8125,7 @@ async function handleDriverRejectOrder(req, res) {
   }
 }
 
-// v5.11.60：舊司機補填/修改車輛顏色（註冊時沒填、客人收不到顏色）。
+// v5.11.61：舊司機補填/修改車輛顏色（註冊時沒填、客人收不到顏色）。
 app.post("/api/driver/vehicle-color", driverJwtAuth, async (req, res) => {
   try {
     const color = String(req.body.vehicle_color || req.body.color || "").trim();
@@ -8155,7 +8155,7 @@ async function notifyDispatchGroupsOrderTaken(order) {
       { orderId: order.id, fleet: "otz" })));
 }
 
-// v5.11.60 接單鎖定：司機在 15 秒期限內按下接單後，先原子延長
+// v5.11.61 接單鎖定：司機在 15 秒期限內按下接單後，先原子延長
 // 派單期限 30 秒再做 ETA 等慢檢查。舊版先重打 Google ETA（最久
 // 8 秒）才驗派單歸屬，檢查期間期限到期、計時器把單遞補給下一位，
 // 司機明明按了接單卻被回「未派給您」，畫面看起來就是按了沒用。
@@ -8232,7 +8232,7 @@ async function handleDriverClaimOrder(req, res) {
       }
     }
 
-    // v5.11.60 單人遞補硬規則前移：即時單先鎖定派單（延長期限）
+    // v5.11.61 單人遞補硬規則前移：即時單先鎖定派單（延長期限）
     // 再做 ETA 慢檢查；未派給我立即回覆，不等 ETA 打完才拒絕。
     // 預約專區提前接不受此限。
     if (!isFutureReservation(order) &&
@@ -8258,7 +8258,7 @@ async function handleDriverClaimOrder(req, res) {
       // 預約單提前接：不受 20 分鐘車程限制，抵達時間顯示準時。
       claimInfo = parseDriverClaimInfo(req.body, driver, vehicleColor, "準時", vehicleModel);
     } else {
-      // v5.11.60 不再 bypassCache：派單當下已驗證 ETA 並快取
+      // v5.11.61 不再 bypassCache：派單當下已驗證 ETA 並快取
       // （同 1.1km 桶 5 分鐘），接單重打 Google 只會拖慢、且 API
       // 暫時失敗時直線估算可能把已派的單誤擋。司機移動跨桶仍重算。
       const nearby = await filterNearbyPickupOrders(driver, [order]);
@@ -9471,7 +9471,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.60",
+    version: "5.11.61",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -9702,7 +9702,7 @@ app.post("/api/admin/orders/:id/chat", adminAuth, async (req, res) => {
       driverId: order.assigned_driver_id ?? null, body: req.body
     });
     if (result.error) return res.status(result.status).json({ error: result.error });
-    // v5.11.60：未指派司機時訊息先存訂單聊天串，司機接單後才看得到，
+    // v5.11.61：未指派司機時訊息先存訂單聊天串，司機接單後才看得到，
     // 明確回報避免後台以為司機已收到。
     res.status(201).json({ message: result.message,
       driver_assigned: Boolean(order.assigned_driver_id),

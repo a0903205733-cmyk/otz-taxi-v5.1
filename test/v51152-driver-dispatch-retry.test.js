@@ -13,7 +13,7 @@ test("exhausted diagnostics recorded", () => {
   assert.match(server, /exhausted_reason = diagnostics/);
   assert.match(server, /wallet_or_distance_filtered/);
 });
-test("guest group pause does not stop driver offer", () => {
-  assert.match(server, /guestDispatchToGroup = false/);
+test("guest group dispatch reopened, driver offer still runs", () => {
+  assert.match(server, /guestDispatchToGroup = config\.dispatch_to_group === true/);
   assert.match(server, /await ensureDispatchOffer\(order\)/);
 });

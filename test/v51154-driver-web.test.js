@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 const page = fs.readFileSync(new URL("../public/driver/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-test("version 5.11.60", () => assert.equal(pkg.version, "5.11.60"));
+test("version 5.11.61", () => assert.equal(pkg.version, "5.11.61"));
 test("driver web login online location offer claim", () => {
   assert.match(page, /\/api\/driver\/login/);
   assert.match(page, /\/api\/driver\/status/);

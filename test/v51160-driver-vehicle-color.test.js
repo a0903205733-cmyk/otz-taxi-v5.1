@@ -6,7 +6,7 @@ const server=readFileSync(new URL("../src/server.js",import.meta.url),"utf8");
 const driver=readFileSync(new URL("../public/driver/index.html",import.meta.url),"utf8");
 const guest=readFileSync(new URL("../public/guest/index.html",import.meta.url),"utf8");
 const pkg=JSON.parse(readFileSync(new URL("../package.json",import.meta.url),"utf8"));
-test("version 5.11.60",()=>assert.equal(pkg.version,"5.11.60"));
+test("version 5.11.61",()=>assert.equal(pkg.version,"5.11.61"));
 test("註冊車輛顏色必填且寫入 vehicles.color（不再 null）",()=>{
   assert.match(server,/vehicle_color \|\| req\.body\.vehicleColor/);
   assert.match(server,/!vehicle \|\| !vehicleColor/);

@@ -18,7 +18,7 @@ test("v5.7.5 網頁註冊表單暱稱/車牌/車型必填", () => {
 });
 
 test("v5.7.5 版號", () => {
-  assert.match(server, /version: "5\.11\.60"/);
+  assert.match(server, /version: "5\.11\.61"/);
 });
 
 test("v5.7.5 認帳號儲值 lookup＋確認加值", () => {

@@ -70,7 +70,7 @@ test("v5.11.2 接單群組百回格式同樣遮罩客人資訊", () => {
 });
 
 test("v5.11.2 版號", () => {
-  assert.match(serverSource, /version: "5\.11\.60"/);
+  assert.match(serverSource, /version: "5\.11\.61"/);
 });
 
 test("v5.11.2 客人頁刪除聯絡姓名欄位，後端不要求不顯示", () => {

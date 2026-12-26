@@ -93,10 +93,13 @@ export function parseGuestConfig(settings = {}, env = process.env) {
   }
   return {
     enabled: envEnabled || raw.enabled === true,
-    // v5.11.55：使用者定案強制暫停叫車頁派群組——不管 settings
-    // 存什麼（含舊版存下的 true）一律 false。建單/摘要 push/後台
-    // 照常，LINE 聊天叫車不受影響；重開需改程式，不靠後台勾選。
-    dispatch_to_group: false,
+    // v5.11.61：使用者定案重開叫車頁派群組，移除強制暫停。
+    // 強制暫停期間後台儲存一律寫 false，該舊 false 不代表後台
+    // 手動關閉，故只有帶 admin_set 標記（重開後後台存的）才
+    // 尊重 false；其餘（含舊 false/未設定）預設派進群組。
+    dispatch_to_group: raw.dispatch_to_group_admin_set === true
+      ? raw.dispatch_to_group === true
+      : true,
     contact_url: cleanHttpsUrl(raw.contact_url),
     contact_urls: contactUrls
   };
@@ -126,8 +129,10 @@ export function normalizeGuestConfigInput(value) {
   return {
     value: {
       enabled: raw.enabled,
-      // v5.11.55 強制暫停：後台儲存也一律寫 false，清除舊 true。
-      dispatch_to_group: false,
+      // v5.11.61 重開：後台開關恢復，儲存值即生效；未帶值預設
+      // 開。admin_set 標記區分手動關閉與強制暫停留下的舊 false。
+      dispatch_to_group: raw.dispatch_to_group !== false,
+      dispatch_to_group_admin_set: true,
       contact_url: contactUrl,
       contact_urls: contactUrls
     }
@@ -144,7 +149,7 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
   const fleet = String(body.fleet || "otz").trim().toLowerCase();
   if (!FLEETS.has(fleet)) return { error: "叫車連結不正確，請聯絡客服取得正確連結" };
 
-  // v5.11.60：先解析座標——有目前位置座標時上車文字可空，
+  // v5.11.61：先解析座標——有目前位置座標時上車文字可空，
   // 座標本身就是上車點，不因前端沒回填文字被擋。
   let earlyPickupLocation = null;
   if (body.pickup_location && typeof body.pickup_location === "object") {

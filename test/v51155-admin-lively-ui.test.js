@@ -5,9 +5,9 @@ import { readFileSync } from "node:fs";
 const adminHtml = readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("v5.11.60 版號", () => assert.equal(pkg.version, "5.11.60"));
+test("v5.11.61 版號", () => assert.equal(pkg.version, "5.11.61"));
 
-test("v5.11.60 後台生動版：統計卡/分區/司機狀態卡樣式存在", () => {
+test("v5.11.61 後台生動版：統計卡/分區/司機狀態卡樣式存在", () => {
   for (const s of [
     "車隊後台生動版", "driver-summary", "driver-card", "driver-avatar",
     "status-dot", "empty-state", "fleet-otz", "fleet-syd", "fleet-ntr",
@@ -15,7 +15,7 @@ test("v5.11.60 後台生動版：統計卡/分區/司機狀態卡樣式存在", 
   ]) assert.ok(adminHtml.includes(s), `缺少樣式 ${s}`);
 });
 
-test("v5.11.60 司機卡：中文狀態、上線優先排序、統計條", () => {
+test("v5.11.61 司機卡：中文狀態、上線優先排序、統計條", () => {
   assert.match(adminHtml, /available:"上線接單中"/);
   assert.match(adminHtml, /busy:"載客中"/);
   assert.match(adminHtml, /offline:"離線"/);
@@ -25,7 +25,7 @@ test("v5.11.60 司機卡：中文狀態、上線優先排序、統計條", () =>
   assert.match(adminHtml, /💸 餘額不足/);
 });
 
-test("v5.11.60 功能不變：司機卡按鈕/輸入/API 全保留", () => {
+test("v5.11.61 功能不變：司機卡按鈕/輸入/API 全保留", () => {
   for (const s of [
     "toggleDriver(${Number(d.id)||0})",
     "topup-amount-${Number(d.id)||0}",
