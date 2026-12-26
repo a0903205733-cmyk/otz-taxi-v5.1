@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 車隊管理後台 V5.11.54</title>
+<title>OTZ 車隊管理後台 V5.11.55</title>
 <style>
 :root{--bg:#101114;--panel:#1a1b1f;--panel2:#232429;--gold:#d8b64f;--text:#f4f4f5;--muted:#a7a7ad;--line:#33343b;--green:#1fc76a;--red:#e45151;--blue:#4b89ff;--amber:#f0a13c}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -61,10 +61,123 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
 .quicknav a:active,.quicknav a:hover{border-color:var(--gold);color:var(--gold)}
 .quicknav input{width:100%;margin-top:8px}
 @media(max-width:560px){header{font-size:17px;padding:10px 12px}.quicknav{top:46px}.panel{scroll-margin-top:150px}.group-title{scroll-margin-top:150px}details.panel>summary{padding:14px;font-size:17px}.grid{grid-template-columns:repeat(2,1fr)}.stat b{font-size:26px}}
+
+/* ===== v5.11.55 車隊後台生動版（純視覺，功能不變） ===== */
+:root{--purple:#9b7bff;--cyan:#2fd4c4;--pink:#ff7aa8}
+body{background:
+ radial-gradient(900px 420px at 85% -80px,rgba(216,182,79,.20),transparent 60%),
+ radial-gradient(760px 420px at -10% 22%,rgba(75,137,255,.16),transparent 60%),
+ radial-gradient(760px 520px at 110% 78%,rgba(31,199,106,.10),transparent 60%),
+ linear-gradient(180deg,#101114,#0c0d10 55%,#101114)}
+header{background:linear-gradient(90deg,rgba(20,18,10,.94),rgba(20,21,25,.92) 55%,rgba(16,24,20,.94));backdrop-filter:blur(10px);border-bottom:1px solid rgba(216,182,79,.45);box-shadow:0 8px 28px rgba(0,0,0,.45)}
+header>span:first-child{background:linear-gradient(92deg,#f6dd8a,#d8b64f 45%,#fff0bd 70%,#c9a13d);-webkit-background-clip:text;background-clip:text;color:transparent;letter-spacing:.02em}
+header #msg{background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:999px;padding:4px 12px;white-space:nowrap}
+main{max-width:1180px}
+.quicknav{background:rgba(22,23,28,.88);backdrop-filter:blur(10px);border-color:rgba(216,182,79,.35);box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.quicknav a{transition:transform .15s,border-color .15s,color .15s,background .15s}
+.quicknav a:nth-child(1){background:linear-gradient(135deg,rgba(216,182,79,.25),rgba(216,182,79,.06))}
+.quicknav a:nth-child(2){background:linear-gradient(135deg,rgba(228,81,81,.28),rgba(228,81,81,.06))}
+.quicknav a:nth-child(3){background:linear-gradient(135deg,rgba(75,137,255,.28),rgba(75,137,255,.06))}
+.quicknav a:nth-child(4){background:linear-gradient(135deg,rgba(31,199,106,.28),rgba(31,199,106,.06))}
+.quicknav a:nth-child(5){background:linear-gradient(135deg,rgba(155,123,255,.28),rgba(155,123,255,.06))}
+.quicknav a:hover{transform:translateY(-2px)}
+.group-title{display:flex;align-items:center;gap:12px;font-size:17px;letter-spacing:.08em}
+.group-title::after{content:"";flex:1;height:2px;border-radius:2px;background:linear-gradient(90deg,rgba(216,182,79,.75),rgba(216,182,79,0))}
+.panel{background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,0) 42%),var(--panel);border-radius:18px;box-shadow:0 12px 32px rgba(0,0,0,.32)}
+details.panel>summary{font-size:19px;border-radius:18px;transition:background .15s}
+details.panel>summary:hover{background:rgba(216,182,79,.07)}
+details.panel[open]>summary{border-bottom:1px dashed rgba(216,182,79,.35);margin-bottom:2px}
+details.panel>.details-body{padding-top:14px}
+.badge{background:linear-gradient(135deg,#34353d,#232429)}
+.badge.alert{background:linear-gradient(135deg,#ff6b6b,#d63a3a);box-shadow:0 0 0 3px rgba(228,81,81,.18);animation:badgePulse 1.6s ease-in-out infinite}
+@keyframes badgePulse{0%,100%{box-shadow:0 0 0 2px rgba(228,81,81,.16)}50%{box-shadow:0 0 0 6px rgba(228,81,81,.05)}}
+.summary{gap:12px}
+.stat{position:relative;overflow:hidden;border-radius:18px;padding:18px 10px 14px;transition:transform .15s,box-shadow .15s}
+.stat:hover{transform:translateY(-3px)}
+.stat::before{content:"";position:absolute;inset:0 0 auto;height:5px;background:var(--gold)}
+.stat b{font-size:38px}
+.stat span{font-size:15px;font-weight:700}
+#statPendingCard{background:linear-gradient(160deg,rgba(228,81,81,.30),rgba(228,81,81,.05) 65%),var(--panel)}
+#statPendingCard::before{background:linear-gradient(90deg,#ff6b6b,#f0a13c)}
+#statPendingCard b{color:#ff8a8a}
+.summary .stat:nth-child(2){background:linear-gradient(160deg,rgba(75,137,255,.30),rgba(75,137,255,.05) 65%),var(--panel)}
+.summary .stat:nth-child(2)::before{background:linear-gradient(90deg,#4b89ff,#2fd4c4)}
+.summary .stat:nth-child(2) b{color:#8ab4ff}
+#statHumanCard{background:linear-gradient(160deg,rgba(240,161,60,.32),rgba(240,161,60,.05) 65%),var(--panel)}
+#statHumanCard::before{background:linear-gradient(90deg,#f0a13c,#ff7aa8)}
+#statHumanCard b{color:#ffc06e}
+.summary .stat:nth-child(4){background:linear-gradient(160deg,rgba(31,199,106,.30),rgba(31,199,106,.05) 65%),var(--panel)}
+.summary .stat:nth-child(4)::before{background:linear-gradient(90deg,#1fc76a,#d8b64f)}
+.summary .stat:nth-child(4) b{color:#5fe39a}
+.stat.alert{border-color:rgba(255,107,107,.8)}
+button{background:linear-gradient(135deg,#f0d47c,#d8b64f 55%,#b98f2e);border-color:rgba(216,182,79,.6);box-shadow:0 6px 16px rgba(0,0,0,.30);transition:transform .12s,filter .12s}
+button:hover{filter:brightness(1.08)}button:active{transform:scale(.97)}
+button.red{background:linear-gradient(135deg,#ff7373,#d63a3a);border-color:rgba(255,115,115,.6)}
+button.green{background:linear-gradient(135deg,#3ee08a,#149a4e);border-color:rgba(62,224,138,.55)}
+button.blue{background:linear-gradient(135deg,#6ea3ff,#3568d8);border-color:rgba(110,163,255,.55)}
+button.gray{background:linear-gradient(135deg,#4a4a52,#333338)}
+input,select,textarea{transition:border-color .15s,box-shadow .15s}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);box-shadow:0 0 0 3px rgba(216,182,79,.22)}
+.card{background:linear-gradient(165deg,rgba(255,255,255,.045),rgba(255,255,255,0) 55%),var(--panel2);border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 22px rgba(0,0,0,.26)}
+.card.human{border-color:var(--amber);box-shadow:0 0 0 3px rgba(240,161,60,.14),0 8px 22px rgba(0,0,0,.26)}
+.order{border:1px solid var(--line);border-left:6px solid var(--line);border-radius:16px;background:linear-gradient(165deg,rgba(255,255,255,.045),rgba(255,255,255,0) 55%),var(--panel2);box-shadow:0 8px 22px rgba(0,0,0,.26)}
+.order.pending{border-left-color:var(--red);box-shadow:0 0 0 3px rgba(228,81,81,.12),0 8px 22px rgba(0,0,0,.26)}
+.order.accepted{border-left-color:var(--green)}
+.route{font-size:20px}
+.event{border:1px solid var(--line);border-left:6px solid var(--blue);border-radius:14px}
+.pill{padding:2px 11px}
+.pill.fleet-otz{background:linear-gradient(135deg,#f0d47c,#c9a13d);color:#211806}
+.pill.fleet-syd{background:linear-gradient(135deg,#6ea3ff,#3568d8);color:#fff}
+.pill.fleet-ntr{background:linear-gradient(135deg,#b79cff,#7a55e0);color:#fff}
+/* 司機卡 */
+.driver-summary{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:12px 0}
+.driver-summary .ds{border:1px solid var(--line);border-radius:14px;padding:10px 6px;text-align:center;background:var(--panel2)}
+.driver-summary .ds b{display:block;font-size:26px;line-height:1.15}
+.driver-summary .ds span{color:var(--muted);font-size:14px;font-weight:700}
+.ds-on b{color:#5fe39a}.ds-busy b{color:#ffc06e}.ds-off b{color:#b9b9c2}.ds-inactive b{color:#ff8a8a}.ds-low b{color:#ff8a8a}
+.driver-card{position:relative;border-left:6px solid #55565f}
+.driver-card.st-available{border-left-color:var(--green);box-shadow:0 0 0 3px rgba(31,199,106,.12),0 8px 22px rgba(0,0,0,.26)}
+.driver-card.st-busy{border-left-color:var(--amber)}
+.driver-card.st-offline{opacity:.82}
+.driver-card.st-inactive{border-left-color:var(--red);opacity:.68}
+.driver-head{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.driver-avatar{flex:0 0 auto;width:52px;height:52px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:23px;font-weight:900;color:#211806;background:linear-gradient(140deg,#f6dd8a,#c9a13d);box-shadow:0 6px 16px rgba(0,0,0,.35)}
+.st-available .driver-avatar{background:linear-gradient(140deg,#7bf0ae,#149a4e);color:#06280f}
+.st-busy .driver-avatar{background:linear-gradient(140deg,#ffd08a,#d97f16);color:#2b1700}
+.st-offline .driver-avatar,.st-inactive .driver-avatar{background:linear-gradient(140deg,#8a8a94,#55565f);color:#fff}
+.driver-name{font-size:22px;font-weight:900;line-height:1.25;overflow-wrap:anywhere}
+.driver-sub{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.status-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#8a8a94;margin-right:5px;vertical-align:1px}
+.st-available .status-dot{background:#1fc76a;animation:dotPulse 1.4s ease-in-out infinite}
+.st-busy .status-dot{background:#f0a13c}
+@keyframes dotPulse{0%,100%{box-shadow:0 0 0 2px rgba(31,199,106,.35)}50%{box-shadow:0 0 0 6px rgba(31,199,106,.06)}}
+.pill.st-available{background:linear-gradient(135deg,#3ee08a,#149a4e);color:#06280f}
+.pill.st-busy{background:linear-gradient(135deg,#ffc06e,#d97f16);color:#2b1700}
+.pill.st-offline{background:#3b3b40;color:#d8d8de}
+.pill.st-inactive{background:linear-gradient(135deg,#ff7373,#d63a3a);color:#fff}
+.driver-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+.driver-grid .tile{background:rgba(0,0,0,.24);border:1px solid rgba(255,255,255,.06);border-radius:12px;padding:8px 10px;overflow-wrap:anywhere}
+.driver-grid .tile span{display:block;color:var(--muted);font-size:13px;font-weight:700}
+.driver-grid .tile b{font-size:16px}
+.driver-wallet{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;background:linear-gradient(120deg,rgba(216,182,79,.20),rgba(216,182,79,.04));border:1px solid rgba(216,182,79,.4);border-radius:12px;padding:9px 12px;margin:10px 0}
+.driver-wallet .amt{font-size:27px;font-weight:900;color:#f6dd8a}
+.driver-wallet.low{background:linear-gradient(120deg,rgba(228,81,81,.24),rgba(228,81,81,.05));border-color:rgba(255,115,115,.55)}
+.driver-wallet.low .amt{color:#ff9a9a}
+.driver-line{margin:7px 0;line-height:1.65}
+.driver-line .lbl{color:var(--muted);font-weight:700}
+.driver-card select{min-height:40px;padding:6px 10px}
+.loc-link{display:inline-block;background:linear-gradient(135deg,#6ea3ff,#3568d8);color:#fff;text-decoration:none;font-weight:800;border-radius:999px;padding:3px 13px}
+.loc-none{color:#ff9a9a;font-weight:800}
+.driver-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.driver-actions input{width:104px}
+.empty-state{grid-column:1/-1;text-align:center;color:var(--muted);border:1.5px dashed var(--line);border-radius:16px;padding:26px 14px;font-size:17px;background:rgba(255,255,255,.02)}
+@media(max-width:900px){.driver-summary{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:560px){.driver-summary{grid-template-columns:repeat(2,1fr)}.driver-grid{grid-template-columns:1fr 1fr}.stat b{font-size:30px}.driver-actions button{flex:1}.driver-actions input{flex:1}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
 </style>
 </head>
 <body>
-<header><span>OTZ 車隊管理後台 V5.11.54</span><span id="msg"></span></header>
+<header><span>OTZ 車隊管理後台 V5.11.55</span><span id="msg"></span></header>
 <main>
 <nav class="quicknav" aria-label="快速跳轉"><div class="chips"><a href="#group-overview">📊 總覽</a><a href="#group-orders">🚕 訂單派單</a><a href="#group-customers">💬 客人客服</a><a href="#group-drivers">🧑‍✈️ 司機／錢包／月費</a><a href="#group-system">⚙️ 系統設定／監控</a></div><input id="panelSearch" type="search" placeholder="搜尋功能：訂單、儲值、月費、客人、設定…" oninput="filterPanels(this.value)"></nav>
 <h2 class="group-title" id="group-overview">📊 總覽</h2>
@@ -72,11 +185,11 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   <input id="adminToken" type="password" placeholder="管理密碼">
   <button onclick="login()">登入／更新</button>
 </div></div></details>
-<details class="panel summary-wrap" id="summaryPanel" open><summary>重要數字</summary><div class="details-body"><nav class="summary" aria-label="重要數字摘要">
-  <a class="stat" id="statPendingCard" href="#ordersPanel"><b id="statPending">–</b><span>待處理／尋車中</span></a>
-  <a class="stat" href="#ordersPanel"><b id="statActive">–</b><span>進行中訂單</span></a>
-  <a class="stat" id="statHumanCard" href="#customersPanel"><b id="statHuman">–</b><span>真人待處理</span></a>
-  <a class="stat" href="#driversPanel"><b id="statDrivers">–</b><span>啟用司機</span></a>
+<details class="panel summary-wrap" id="summaryPanel" open><summary>📊 重要數字</summary><div class="details-body"><nav class="summary" aria-label="重要數字摘要">
+  <a class="stat" id="statPendingCard" href="#ordersPanel"><b id="statPending">–</b><span>🔥 待處理／尋車中</span></a>
+  <a class="stat" href="#ordersPanel"><b id="statActive">–</b><span>🚕 進行中訂單</span></a>
+  <a class="stat" id="statHumanCard" href="#customersPanel"><b id="statHuman">–</b><span>🙋 真人待處理</span></a>
+  <a class="stat" href="#driversPanel"><b id="statDrivers">–</b><span>🧑‍✈️ 啟用司機</span></a>
 </nav>
 <div class="form" style="margin-top:12px">
   <label class="meta">車隊篩選（訂單／司機／回金統計）</label>
@@ -87,11 +200,11 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
     <option value="ntr">NTR車隊</option>
   </select>
 </div></div></details>
-<details class="panel" id="eventsPanel" open><summary>即時處置（司機聊天／催客／低餘額／抵達完成） <span class="badge alert" id="eventCount">0</span></summary><div class="details-body">
+<details class="panel" id="eventsPanel" open><summary>🚨 即時處置（司機聊天／催客／低餘額／抵達完成） <span class="badge alert" id="eventCount">0</span></summary><div class="details-body">
   <div id="adminEvents" class="event-list"><div class="meta">尚無事件</div></div>
 </div></details>
 <h2 class="group-title" id="group-orders">🚕 訂單派單</h2>
-<details class="panel" id="ordersPanel" open><summary>訂單（待處理／尋車中優先） <span class="badge alert" id="activeOrderCount">0</span></summary><div class="details-body">
+<details class="panel" id="ordersPanel" open><summary>🚕 訂單（待處理／尋車中優先） <span class="badge alert" id="activeOrderCount">0</span></summary><div class="details-body">
   <div class="actions" style="margin-bottom:12px"><button class="red" onclick="deletePendingOrders()">刪除全部未處理訂單</button></div>
   <div id="activeOrders" class="orders"></div>
 </div></details>
@@ -109,12 +222,12 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   <canvas id="trackCanvas" width="900" height="480" style="width:100%;background:#141519;border:1px solid var(--line);border-radius:12px"></canvas>
   <div class="actions"><button class="gray" onclick="trackPanel.hidden=true">關閉路線圖</button></div>
 </div></details>
-<details class="panel" id="completedPanel"><summary>已完成訂單 <span class="badge" id="completedOrderCount">0</span></summary><div class="details-body">
+<details class="panel" id="completedPanel"><summary>✅ 已完成訂單 <span class="badge" id="completedOrderCount">0</span></summary><div class="details-body">
 <div id="completedOrders" class="orders"></div>
 
 </div></details>
 <h2 class="group-title" id="group-customers">💬 客人客服</h2>
-<details class="panel" id="customersPanel" open><summary>客人訊息／真人待處理 <span class="badge alert" id="humanCount">0</span></summary><div class="details-body">
+<details class="panel" id="customersPanel" open><summary>💬 客人訊息／真人待處理 <span class="badge alert" id="humanCount">0</span></summary><div class="details-body">
 <div class="meta" style="margin-bottom:10px">客戶管理：真人專屬／機器人暫停的客人排最前</div>
 <div class="form" style="margin-bottom:12px"><input id="customerSearch" placeholder="搜尋顯示名稱／最近訊息關鍵字" oninput="renderCustomers()" style="flex:1"><span id="customerCount" class="meta"></span></div>
 <div id="customers" class="customer-list"></div></div></details>
@@ -138,9 +251,10 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   </div>
   <div id="walletDrivers" class="driver-list"></div>
 </div></details>
-<details class="panel" id="driversPanel" open><summary>司機狀態</summary><div class="details-body">
+<details class="panel" id="driversPanel" open><summary>🧑‍✈️ 司機狀態（上線優先）</summary><div class="details-body">
   <label class="meta"><input id="showInactiveDrivers" type="checkbox" onchange="renderDrivers()"> 顯示已停用／封存司機</label>
   <div class="actions"><button class="red" onclick="deleteAllDrivers()">刪除全部司機帳號</button></div>
+  <div id="driverSummary" class="driver-summary"></div>
   <div id="drivers" class="driver-list"></div>
 </div></details>
 <details class="panel" id="monthlyFeePanel" open><summary>🗓️ 月費管理（開通／未開通鎖定） <span class="badge alert" id="monthlyFeeBadge">0</span></summary><div class="details-body">
@@ -184,11 +298,11 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   <h3 style="margin:12px 0 8px">全部司機月費狀態</h3>
   <div id="monthlyFeeAll" class="driver-list"></div>
 </div></details>
-<details class="panel" id="fleetStatsPanel" open><summary>各車隊回金統計</summary><div class="details-body">
+<details class="panel" id="fleetStatsPanel" open><summary>📈 各車隊回金統計</summary><div class="details-body">
   <div id="fleetStats" class="grid"></div>
   <div id="fleetStatsNote" class="meta" style="margin-top:8px"></div>
 </div></details>
-<details class="panel" id="vehiclesPanel"><summary>車輛管理</summary><div class="details-body">
+<details class="panel" id="vehiclesPanel"><summary>🚗 車輛管理</summary><div class="details-body">
 <div class="form">
     <input id="vPlate" placeholder="車牌">
     <input id="vBrand" placeholder="廠牌">
@@ -200,7 +314,7 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   <div id="vehicles" class="vehicle-list" style="margin-top:12px"></div>
 
 </div></details>
-<details class="panel" id="addDriverPanel"><summary>新增司機帳號</summary><div class="details-body">
+<details class="panel" id="addDriverPanel"><summary>➕ 新增司機帳號</summary><div class="details-body">
 <div class="form">
     <input id="dName" placeholder="姓名">
     <input id="dUsername" placeholder="登入帳號">
@@ -219,7 +333,7 @@ textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:11
   <div class="actions" style="margin:10px 0"><button onclick="runMonitorNow()">立即掃描</button></div>
   <div id="monitorActions" class="event-list"><div class="meta">尚無自動處置紀錄</div></div>
 </div></details>
-<details class="panel" id="settingsPanel"><summary>系統設定</summary><div class="details-body">
+<details class="panel" id="settingsPanel"><summary>⚙️ 系統設定</summary><div class="details-body">
 <div class="form">
     <input id="sFleetName" placeholder="車隊名稱">
     <input id="sBaseFare" type="number" placeholder="起跳價">
@@ -355,7 +469,7 @@ async function addVehicle(){
 async function toggleVehicle(id){await api(`/api/admin/vehicles/${id}/toggle`,{method:"POST"});await refresh()}
 
 function renderVehicles(){
-  vehicles.innerHTML=vehicleData.length?vehicleData.map(v=>`<div class="card"><b>${esc(v.plate)}</b><br>${esc([v.brand,v.model].filter(Boolean).join(" "))}<br>顏色：${esc(v.color||"—")}｜座位：${Number(v.seats)||0}<br>狀態：${v.is_active?"啟用":"停用"}<br><br><button class="${v.is_active?"red":"green"}" onclick="toggleVehicle(${Number(v.id)||0})">${v.is_active?"停用":"啟用"}</button></div>`).join(""):"尚未建立車輛";
+  vehicles.innerHTML=vehicleData.length?vehicleData.map(v=>`<div class="card driver-card ${v.is_active?"st-available":"st-inactive"}"><div class="driver-name">🚗 ${esc(v.plate)}</div>${esc([v.brand,v.model].filter(Boolean).join(" "))}<br>顏色：${esc(v.color||"—")}｜座位：${Number(v.seats)||0}<br>狀態：${v.is_active?"啟用":"停用"}<br><br><button class="${v.is_active?"red":"green"}" onclick="toggleVehicle(${Number(v.id)||0})">${v.is_active?"停用":"啟用"}</button></div>`).join(""):`<div class="empty-state">🚗 尚未建立車輛</div>`;
   dVehicleId.innerHTML='<option value="">未指派車輛</option>'+vehicleData.filter(v=>v.is_active).map(v=>`<option value="${Number(v.id)||0}">${esc(v.plate)}｜${esc(v.model)}</option>`).join("");
 }
 
@@ -391,31 +505,62 @@ async function deleteAllDrivers(){
 async function changeDriverFleet(id,fleet){
   try{await api(`/api/admin/drivers/${id}/fleet`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({fleet})});await refresh()}catch(e){alert(e.message);await refresh()}
 }
+const DRIVER_STATUS_LABEL={available:"上線接單中",busy:"載客中",offline:"離線"};
+const DRIVER_ROLE_LABEL={driver:"司機",dispatcher:"調度",manager:"管理員"};
+function driverStatusKey(d){return !d.is_active?"inactive":(DRIVER_STATUS_LABEL[d.status]?d.status:"offline")}
 function renderDrivers(){
-  const visibleDrivers=driverData.filter(d=>(d.is_active||showInactiveDrivers.checked)&&matchesFleetFilter(d));
-  drivers.innerHTML=visibleDrivers.length?visibleDrivers.map(d=>`
-    <div class="card">
-      <b>${esc(d.name)}</b><br>
-      帳號：${esc(d.username||"未設定")}<br>
-      電話：${esc(d.phone||"—")}<br>
-      車牌：${esc(d.plate||"—")}<br>
-      車型：${esc(d.vehicle||"—")}<br>
-      角色：${esc(d.member_role||"driver")}<br>
-      車隊：<select onchange="changeDriverFleet(${Number(d.id)||0},this.value)">${["otz","syd","ntr"].map(f=>`<option value="${f}"${fleetOfRow(d)===f?" selected":""}>${FLEET_LABEL[f]}</option>`).join("")}</select><br>
-      狀態：${esc(d.status)}<br>
-      啟用：${d.is_active?"是":"否"}<br>
-      連續未接：${Number(d.miss_count)||0}/${Number(d.miss_limit)||5}${d.auto_offline_at?`｜自動下線：${esc(d.auto_offline_reason||"")}（${esc(d.auto_offline_at)}）`:""}<br>
-      儲值餘額：<b>${Number(d.wallet_balance)||0} 元</b>${d.wallet_low_balance?' <span class="pill pending">餘額不足</span>':""}<br>
-      月費：${monthlyFeePill(d.monthly_fee)}<br>
-      定位：${d.location_maps_url?`<a href="${esc(d.location_maps_url)}" target="_blank" rel="noopener">${Number(d.current_latitude).toFixed(5)}, ${Number(d.current_longitude).toFixed(5)}</a>`:"尚無定位"}${d.location_age_seconds!=null?`（最後更新 ${d.location_age_seconds<60?d.location_age_seconds+" 秒前":Math.floor(d.location_age_seconds/60)+" 分鐘前"}）`:""}<br><br>
-      <button class="${d.is_active?"red":"green"}" onclick="toggleDriver(${Number(d.id)||0})">
-        ${d.is_active?"停用":"啟用"}
-      </button>
-      <input id="topup-amount-${Number(d.id)||0}" type="number" min="1" step="10" value="500" style="width:110px" aria-label="加值金額">
-      <button onclick="topupWallet(${Number(d.id)||0},'topup-amount-${Number(d.id)||0}')">💰 儲值加值</button>
-      <button class="gray" onclick="showWallet(${Number(d.id)||0})">回金明細</button>
+  const rank={available:0,busy:1,offline:2,inactive:3};
+  const visibleDrivers=driverData.filter(d=>(d.is_active||showInactiveDrivers.checked)&&matchesFleetFilter(d))
+    .slice().sort((a,b)=>rank[driverStatusKey(a)]-rank[driverStatusKey(b)]);
+  const sumEl=document.getElementById("driverSummary");
+  if(sumEl){
+    const cnt=k=>visibleDrivers.filter(d=>driverStatusKey(d)===k).length;
+    const low=visibleDrivers.filter(d=>d.is_active&&d.wallet_low_balance).length;
+    sumEl.innerHTML=
+      `<div class="ds ds-on"><b>${cnt("available")}</b><span>🟢 上線接單</span></div>`+
+      `<div class="ds ds-busy"><b>${cnt("busy")}</b><span>🟠 載客中</span></div>`+
+      `<div class="ds ds-off"><b>${cnt("offline")}</b><span>⚪ 離線</span></div>`+
+      `<div class="ds ds-inactive"><b>${cnt("inactive")}</b><span>🔴 已停用</span></div>`+
+      `<div class="ds ds-low"><b>${low}</b><span>💸 餘額不足</span></div>`;
+  }
+  drivers.innerHTML=visibleDrivers.length?visibleDrivers.map(d=>{
+    const st=driverStatusKey(d);
+    const stLabel=st==="inactive"?"已停用":DRIVER_STATUS_LABEL[st];
+    const initial=esc(String(d.name||"司").trim().slice(0,1)||"司");
+    return `
+    <div class="card driver-card st-${st}">
+      <div class="driver-head">
+        <div class="driver-avatar">${initial}</div>
+        <div>
+          <div class="driver-name">${esc(d.name)}</div>
+          <div class="driver-sub">
+            <span class="pill st-${st}"><span class="status-dot"></span>${stLabel}</span>
+            <span class="pill fleet-${fleetOfRow(d)}">${FLEET_LABEL[fleetOfRow(d)]}</span>
+            <span class="pill">${esc(DRIVER_ROLE_LABEL[d.member_role]||d.member_role||"司機")}</span>
+          </div>
+        </div>
+      </div>
+      <div class="driver-grid">
+        <div class="tile"><span>帳號</span><b>${esc(d.username||"未設定")}</b></div>
+        <div class="tile"><span>電話</span><b>${esc(d.phone||"—")}</b></div>
+        <div class="tile"><span>🚗 車牌</span><b>${esc(d.plate||"—")}</b></div>
+        <div class="tile"><span>車型</span><b>${esc(d.vehicle||"—")}</b></div>
+        <div class="tile"><span>連續未接</span><b>${Number(d.miss_count)||0}/${Number(d.miss_limit)||5}</b></div>
+        <div class="tile"><span>啟用</span><b>${d.is_active?"✅ 是":"⛔ 否"}</b></div>
+      </div>
+      ${d.auto_offline_at?`<div class="driver-line"><span class="lbl">自動下線：</span>${esc(d.auto_offline_reason||"")}（${esc(d.auto_offline_at)}）</div>`:""}
+      <div class="driver-line"><span class="lbl">車隊：</span><select onchange="changeDriverFleet(${Number(d.id)||0},this.value)">${["otz","syd","ntr"].map(f=>`<option value="${f}"${fleetOfRow(d)===f?" selected":""}>${FLEET_LABEL[f]}</option>`).join("")}</select></div>
+      <div class="driver-wallet${d.wallet_low_balance?" low":""}"><span>💰 儲值餘額</span><span class="amt">${Number(d.wallet_balance)||0} 元</span>${d.wallet_low_balance?'<span class="pill pending">餘額不足</span>':""}</div>
+      <div class="driver-line"><span class="lbl">🗓️ 月費：</span>${monthlyFeePill(d.monthly_fee)}</div>
+      <div class="driver-line"><span class="lbl">📍 定位：</span>${d.location_maps_url?`<a class="loc-link" href="${esc(d.location_maps_url)}" target="_blank" rel="noopener">開地圖 ${Number(d.current_latitude).toFixed(5)}, ${Number(d.current_longitude).toFixed(5)}</a>`:'<span class="loc-none">尚無定位</span>'}${d.location_age_seconds!=null?`（最後更新 ${d.location_age_seconds<60?d.location_age_seconds+" 秒前":Math.floor(d.location_age_seconds/60)+" 分鐘前"}）`:""}</div>
+      <div class="driver-actions">
+        <button class="${d.is_active?"red":"green"}" onclick="toggleDriver(${Number(d.id)||0})">${d.is_active?"停用":"啟用"}</button>
+        <input id="topup-amount-${Number(d.id)||0}" type="number" min="1" step="10" value="500" aria-label="加值金額">
+        <button onclick="topupWallet(${Number(d.id)||0},'topup-amount-${Number(d.id)||0}')">💰 儲值加值</button>
+        <button class="gray" onclick="showWallet(${Number(d.id)||0})">回金明細</button>
+      </div>
       <div id="wallet-${Number(d.id)||0}" class="meta"></div>
-    </div>`).join(""):(driverData.length?"此車隊尚無司機":"尚未建立司機");
+    </div>`}).join(""):`<div class="empty-state">${driverData.length?"🚕 此車隊尚無司機":"🧑‍✈️ 尚未建立司機"}</div>`;
 }
 
 
@@ -486,9 +631,11 @@ function renderWalletPanel(){
   const low=list.filter(d=>d.is_active&&d.wallet_low_balance).length;
   const badge=document.getElementById("walletLowCount");if(badge)badge.textContent=low;
   el.innerHTML=list.length?list.map(d=>`
-    <div class="card">
-      <b>${esc(d.name)}</b>｜${FLEET_LABEL[fleetOfRow(d)]}｜${d.is_active?"啟用":"停用"}<br>
-      儲值餘額：<b style="font-size:1.2em">${Number(d.wallet_balance)||0} 元</b>${d.wallet_low_balance?' <span class="pill pending">餘額不足／低於100</span>':""}<br>
+    <div class="card driver-card st-${driverStatusKey(d)}">
+      <div class="driver-head"><div class="driver-avatar">${esc(String(d.name||"司").trim().slice(0,1)||"司")}</div>
+      <div><div class="driver-name">${esc(d.name)}</div>
+      <div class="driver-sub"><span class="pill fleet-${fleetOfRow(d)}">${FLEET_LABEL[fleetOfRow(d)]}</span><span class="pill ${d.is_active?"st-available":"st-inactive"}">${d.is_active?"啟用":"停用"}</span></div></div></div>
+      <div class="driver-wallet${d.wallet_low_balance?" low":""}"><span>💰 儲值餘額</span><span class="amt">${Number(d.wallet_balance)||0} 元</span>${d.wallet_low_balance?' <span class="pill pending">餘額不足／低於100</span>':""}</div>
       <input id="wallet-amount-${Number(d.id)||0}" type="number" min="1" step="10" value="500" style="width:110px" aria-label="加值金額">
       <button class="gray" onclick="document.getElementById('wallet-amount-${Number(d.id)||0}').value=100">100</button>
       <button class="gray" onclick="document.getElementById('wallet-amount-${Number(d.id)||0}').value=500">500</button>
@@ -503,7 +650,7 @@ function renderFleetStats(){
   if(!fleetStatsData||!fleetStatsData.fleets){el.innerHTML="<div class='meta'>尚無統計</div>";return}
   const filter=fleetFilterValue();
   const rows=filter==="all"?["otz","syd","ntr"].map(f=>fleetStatsData.fleets[f]).concat([fleetStatsData.totals]):[fleetStatsData.fleets[filter]];
-  el.innerHTML=rows.map(r=>`<div class="card"><b>${esc(r.brand||r.fleet)}</b><br>回金總額：<b>${Number(r.rebate_total)||0} 元</b>（${Number(r.rebate_count)||0} 筆）<br>回金規則：${r.rebate_multiplier==null?"—":`百位數×${Number(r.rebate_multiplier)||0}+${Number(r.rebate_fixed_add)||0}`}<br>訂單：${Number(r.orders&&r.orders.total)||0}（完成 ${Number(r.orders&&r.orders.completed)||0}／待接 ${Number(r.orders&&r.orders.pending)||0}）<br>司機：啟用 ${Number(r.drivers&&r.drivers.active)||0}／共 ${Number(r.drivers&&r.drivers.total)||0}</div>`).join("");
+  el.innerHTML=rows.map(r=>`<div class="card"><div class="driver-name">📈 ${esc(r.brand||r.fleet)}</div>回金總額：<b style="font-size:1.35em;color:#f6dd8a">${Number(r.rebate_total)||0} 元</b>（${Number(r.rebate_count)||0} 筆）<br>回金規則：${r.rebate_multiplier==null?"—":`百位數×${Number(r.rebate_multiplier)||0}+${Number(r.rebate_fixed_add)||0}`}<br>訂單：${Number(r.orders&&r.orders.total)||0}（完成 ${Number(r.orders&&r.orders.completed)||0}／待接 ${Number(r.orders&&r.orders.pending)||0}）<br>司機：啟用 ${Number(r.drivers&&r.drivers.active)||0}／共 ${Number(r.drivers&&r.drivers.total)||0}</div>`).join("");
   const note=document.getElementById("fleetStatsNote");
   if(note)note.textContent=fleetStatsData.rebate_note||"";
 }
@@ -526,7 +673,7 @@ function renderCustomers(){
     const title=c.display_name||c.name||(c.display_name_status==="failed"?"名稱取得失敗":c.display_name_status==="pending"?"名稱載入中…":"LINE 客戶");
     const alias=c.display_name&&c.name&&c.name!==c.display_name?`<br>備註姓名：${esc(c.name)}`:"";
     const order=c.recent_order?`<br>最近訂單：${esc(c.recent_order.order_no)} ${esc(c.recent_order.pickup||"")} → ${esc(c.recent_order.destination||"")}${c.recent_order.created_at?"（"+fmtTime(c.recent_order.created_at)+"）":""}`:"<br>最近訂單：無";
-    return `<div class="card${c.human_only||c.bot_paused_until?" human":""}"><b>${esc(title)}</b>${alias}<br>車隊：${esc(c.fleet_brand||((c.fleet||"otz").toUpperCase()+"車隊"))}｜LINE ID：${esc(c.line_user_id_masked||"—")}<br>電話：${esc(c.phone||"未登記")}｜類型：${esc(c.customer_type)}<br>真人專屬：${c.human_only?"開（機器人不回復）":"關"}<br>機器人暫停：${c.bot_paused_until?"暫停至 "+fmtTime(c.bot_paused_until):"未暫停"}<br>最近訊息：${c.recent_message?esc(c.recent_message.content)+"（"+fmtTime(c.recent_message.created_at)+"）":"無"}${order}<br><button class="gray" onclick="editCustomer(${Number(c.id)||0})">編輯</button> <button class="${c.bot_paused_until?"red":"green"}" onclick="toggleBotPause(${Number(c.id)||0},${c.bot_paused_until?"false":"true"})">${c.bot_paused_until?"恢復機器人":"暫停機器人2小時"}</button> <button class="${c.human_only?"red":"green"}" onclick="toggleHumanOnly(${Number(c.id)||0},${c.human_only?"false":"true"})">${c.human_only?"取消真人專屬":"設為真人專屬"}</button></div>`;
+    return `<div class="card${c.human_only||c.bot_paused_until?" human":""}"><div class="driver-name">${c.human_only?"🙋 ":c.bot_paused_until?"⏸️ ":"💬 "}${esc(title)}</div>${alias}<br>車隊：${esc(c.fleet_brand||((c.fleet||"otz").toUpperCase()+"車隊"))}｜LINE ID：${esc(c.line_user_id_masked||"—")}<br>電話：${esc(c.phone||"未登記")}｜類型：${esc(c.customer_type)}<br>真人專屬：${c.human_only?"開（機器人不回復）":"關"}<br>機器人暫停：${c.bot_paused_until?"暫停至 "+fmtTime(c.bot_paused_until):"未暫停"}<br>最近訊息：${c.recent_message?esc(c.recent_message.content)+"（"+fmtTime(c.recent_message.created_at)+"）":"無"}${order}<br><button class="gray" onclick="editCustomer(${Number(c.id)||0})">編輯</button> <button class="${c.bot_paused_until?"red":"green"}" onclick="toggleBotPause(${Number(c.id)||0},${c.bot_paused_until?"false":"true"})">${c.bot_paused_until?"恢復機器人":"暫停機器人2小時"}</button> <button class="${c.human_only?"red":"green"}" onclick="toggleHumanOnly(${Number(c.id)||0},${c.human_only?"false":"true"})">${c.human_only?"取消真人專屬":"設為真人專屬"}</button></div>`;
   }).join(""):(customerData.length?"找不到符合搜尋的客戶":"尚無客戶資料");
 }
 async function toggleHumanOnly(id,enabled){if(!confirm(enabled?"設為真人專屬後，機器人將完全不回復這位客人，確定？":"取消真人專屬，恢復機器人回復？"))return;await api(`/api/admin/customers/${id}/human-only`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({human_only:enabled})});await refresh()}
@@ -659,10 +806,12 @@ function monthlyFeePill(fee){
 }
 function monthlyFeeCard(row){
   const id=Number(row.driver_id)||0;
-  return `<div class="card">
-    <b>${esc(row.driver_name||"")}</b>｜${esc(row.fleet_brand||FLEET_LABEL[fleetOfRow(row)])}${row.is_active?"":"｜<span class='pill pending'>停用中</span>"}<br>
-    帳號：${esc(row.username||"未設定")}｜車牌：${esc(row.plate||"—")}<br>
-    月費：${monthlyFeePill(row.monthly_fee)}<br>
+  return `<div class="card driver-card ${row.locked?"st-inactive":row.status==="active"?"st-available":"st-busy"}">
+    <div class="driver-head"><div class="driver-avatar">${esc(String(row.driver_name||"司").trim().slice(0,1)||"司")}</div>
+    <div><div class="driver-name">${esc(row.driver_name||"")}</div>
+    <div class="driver-sub"><span class="pill fleet-${fleetOfRow(row)}">${esc(row.fleet_brand||FLEET_LABEL[fleetOfRow(row)])}</span>${row.is_active?"":"<span class='pill pending'>停用中</span>"}</div></div></div>
+    <div class="driver-grid"><div class="tile"><span>帳號</span><b>${esc(row.username||"未設定")}</b></div><div class="tile"><span>🚗 車牌</span><b>${esc(row.plate||"—")}</b></div></div>
+    <div class="driver-line"><span class="lbl">🗓️ 月費：</span>${monthlyFeePill(row.monthly_fee)}</div>
     <div class="actions">
       <button class="green" onclick="quickMonthlyFee(${id},'activate')">${row.status==="active"||row.status==="expiring_soon"?"續繳順延一個月":"開通一個月"}</button>
       <button class="red" onclick="quickMonthlyFee(${id},'deactivate')">未開通（鎖定）</button>

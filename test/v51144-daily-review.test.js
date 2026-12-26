@@ -15,7 +15,7 @@ const locations = readFileSync(new URL("../src/locations.js", import.meta.url), 
 test("v5.11.47 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.54");
+  assert.equal(pkg.version, "5.11.55");
 });
 
 test("mode active only clears manual-chat handoff, not escalation", () => {

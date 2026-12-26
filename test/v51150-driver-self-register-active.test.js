@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 const server = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 
 test("v5.11.50 司機自助註冊直接啟用", () => {
-  assert.match(server, /5\.11\.54/);
+  assert.match(server, /5\.11\.55/);
   const idx = server.indexOf("driver.self_register");
   const registerBlock = server.slice(idx - 2000, idx);
   assert.match(registerBlock, /自助註冊直接啟用/);
