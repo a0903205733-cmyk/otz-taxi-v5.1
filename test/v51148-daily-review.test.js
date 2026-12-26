@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { classifyNonLocationPhrase } from "../src/parser.js";
 
-// v5.11.49 每日檢討（2026-12-26，依 12-25 12:32–12-26 10:26 去識別化紀錄）：
+// v5.11.50 每日檢討（2026-12-26，依 12-25 12:32–12-26 10:26 去識別化紀錄）：
 // (1) 客人問「有跑腿服務嗎」，被服務範圍 FAQ 的 /跑.*嗎/ 攔走，
 //     回「我們以東港…接送為主」答非所問。跑腿 +100 為使用者
 //     2026-12-23 確認規則，FAQ 先於服務範圍回答。
@@ -14,10 +14,10 @@ import { classifyNonLocationPhrase } from "../src/parser.js";
 
 const server = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 
-test("v5.11.49 version", () => {
+test("v5.11.50 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.49");
+  assert.equal(pkg.version, "5.11.50");
 });
 
 test("errand FAQ answers before service-area FAQ", () => {

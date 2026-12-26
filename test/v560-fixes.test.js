@@ -574,8 +574,8 @@ assert.ok(warnings.some(msg => msg.includes("CAPTURE_USER_IDS")));
 test("A1 root legacy server.js removed; version 5.6.6", () => {
 assert.equal(existsSync(new URL("../server.js", import.meta.url)), false);
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-assert.equal(pkg.version, "5.11.49");
-assert.match(serverSource, /V5\.11\.49/u);
+assert.equal(pkg.version, "5.11.50");
+assert.match(serverSource, /V5\.11\.50/u);
 });
 
 test("A2 stripPasswordHash recurses arrays and SSE payloads", () => {
@@ -631,7 +631,7 @@ assert.equal(etaCalls, 0);
 
 test("A4/A6/A7 admin guards present in routes", () => {
 assert.match(serverSource, /車牌已存在，請聯絡管理員確認/u);
-assert.match(serverSource, /is_active: false/u);
+assert.match(serverSource, /自助註冊直接啟用[\s\S]*?is_active: true/u);
 assert.match(serverSource, /fleet: source\.fleet \|\| "otz",\s*\n\s*ride_details: source\.ride_details/u);
 assert.match(serverSource, /pushOrderToDispatchGroup\(duplicate\)/u);
 assert.match(serverSource, /already_paid: true/u);

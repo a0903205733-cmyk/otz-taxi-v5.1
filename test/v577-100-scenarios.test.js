@@ -550,9 +550,10 @@ test("S088 監控：健康彙總/版本更新/警示節流", () => {
 test("S089 註冊：暱稱/車牌/車型必填、密碼至少8字", () => {
   assert.match(server, /暱稱、手機、帳號、車牌、車型必填，密碼至少 8 個字元/);
 });
-test("S090 註冊：自助註冊預設停用待審核、選車隊驗證", () => {
-  assert.match(server, /is_active: false/);
-  assert.match(server, /待管理員審核啟用後即可登入/);
+test("S090 註冊：自助註冊直接啟用、選車隊驗證", () => {
+  assert.match(server, /自助註冊直接啟用[\s\S]*?is_active: true/);
+  assert.match(server, /註冊完成，已啟用，請直接登入/);
+  assert.doesNotMatch(server, /待管理員審核啟用後即可登入/);
   assert.match(server, /parseFleetSelection\(req\.body\.fleet\)/);
 });
 test("S091 註冊：帳號/車牌重複409、註冊限流", () => {
