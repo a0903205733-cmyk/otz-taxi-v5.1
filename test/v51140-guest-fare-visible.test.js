@@ -1,7 +1,7 @@
 import fs from 'fs'; import assert from 'assert';
 const html=fs.readFileSync('public/guest/index.html','utf8');
 const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));
-assert.equal(pkg.version,'5.11.53');
+assert.equal(pkg.version,'5.11.54');
 const fare=[...html.matchAll(/\.fare\{([^}]*)\}/g)].map(m=>m[1]).pop();
 assert(fare.includes('color:#211806'),'fare dark text');
 assert(fare.includes('-webkit-text-fill-color:#211806'),'fare fill dark (not transparent)');

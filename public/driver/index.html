@@ -1,305 +1,152 @@
 <!doctype html>
-<html lang="zh-Hant">
-<head>
-<meta charset="utf-8">
+<html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OTZ 司機端 V4.2</title>
+<title>OTZ 司機網頁版</title>
 <style>
-:root{--bg:#0b0b0c;--panel:#18181b;--line:#333;--gold:#d8b64f;--text:#fff;--green:#1fc76a;--blue:#4b89ff;--muted:#aaa}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui}
-header{background:#111;color:var(--gold);padding:18px;font-size:22px;font-weight:800}
+:root{--bg:#0b0b0c;--panel:#18181b;--line:#333;--gold:#d8b64f;--green:#1fc76a;--red:#e5484d;--blue:#4b89ff;--muted:#aaa}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#fff;font-family:system-ui}
+header{background:#111;color:var(--gold);padding:16px;font-size:22px;font-weight:800;display:flex;justify-content:space-between;align-items:center}
 main{max-width:760px;margin:auto;padding:16px}.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
-input,select,button{font:inherit;border-radius:9px;padding:10px 12px;border:1px solid var(--line)}
-input,select{background:#242428;color:#fff}button{background:var(--gold);color:#111;font-weight:700;cursor:pointer}
-button.green{background:var(--green)}button.blue{background:var(--blue);color:#fff}button.gray{background:#3b3b40;color:#fff}
-.route{font-size:18px;font-weight:700;margin:10px 0}.meta{color:var(--muted);line-height:1.7}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
-</style>
-</head>
-<body>
-<header>OTZ 司機端 V4.2</header>
+input,select,button{font:inherit;border-radius:9px;padding:12px;border:1px solid var(--line);width:100%;margin:6px 0}
+input,select{background:#242428;color:#fff}button{background:var(--gold);color:#111;font-weight:800;cursor:pointer;width:auto}
+button.green{background:var(--green);color:#fff}button.blue{background:var(--blue);color:#fff}button.gray{background:#3b3b40;color:#fff}button.red{background:var(--red);color:#fff}
+button.big{width:100%;font-size:22px;padding:18px;border-radius:14px}
+.route{font-size:19px;font-weight:700;margin:10px 0;line-height:1.5}.meta{color:var(--muted);line-height:1.7}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.actions button{flex:1;font-size:18px;padding:14px}
+#offerModal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:99;padding:16px;overflow:auto}
+#offerBox{background:#1c1c20;border:3px solid var(--gold);border-radius:18px;max-width:560px;margin:8vh auto;padding:20px}
+#countdown{font-size:44px;font-weight:900;color:var(--gold);text-align:center}
+.dot{display:inline-block;width:14px;height:14px;border-radius:50%;background:#666}.dot.on{background:var(--green)}
+</style></head><body>
+<header><span>OTZ 司機網頁版</span><button id="logoutBtn" class="gray" style="display:none" onclick="logout()">登出</button></header>
 <main>
-<section id="loginCard" class="card">
-  <h3 id="authTitle">司機登入</h3>
-  <input id="registerName" placeholder="暱稱（必填）" style="display:none">
-  <input id="registerPhone" placeholder="手機號碼 09xxxxxxxx" style="display:none">
-  <input id="registerPlate" placeholder="車牌（必填）" style="display:none">
-  <input id="registerVehicle" placeholder="車型（必填），例如 Toyota Wish" style="display:none">
-  <input id="registerVehicleName" placeholder="車輛名稱，例如 白色七人座" style="display:none">
-  <select id="registerFleet" style="display:none">
-    <option value="otz">OTZ車隊</option>
-    <option value="syd">SYD車隊</option>
-    <option value="ntr">NTR車隊</option>
-  </select>
-  <input id="username" placeholder="司機帳號">
-  <input id="password" type="password" placeholder="密碼">
-  <button onclick="login()">登入</button>
-  <button class="gray" onclick="toggleRegister(true)">註冊</button>
-  <div id="loginMsg"></div>
-</section>
-
+<section id="loginCard" class="card"><h3 id="authTitle">司機登入</h3>
+<input id="registerName" placeholder="暱稱（必填）" style="display:none">
+<input id="registerPhone" placeholder="手機號碼 09xxxxxxxx" style="display:none">
+<input id="registerPlate" placeholder="車牌（必填）" style="display:none">
+<input id="registerVehicle" placeholder="車型（必填）" style="display:none">
+<select id="registerFleet" style="display:none"><option value="otz">OTZ車隊</option><option value="syd">SYD車隊</option><option value="ntr">NTR車隊</option></select>
+<input id="username" placeholder="司機帳號"><input id="password" type="password" placeholder="密碼">
+<button id="mainAuthBtn" class="big" onclick="login()">登入</button>
+<button id="toggleAuthBtn" class="gray big" onclick="toggleRegister(true)">註冊新帳號</button>
+<div id="loginMsg" class="meta"></div></section>
 <section id="profileCard" class="card" style="display:none">
-  <b id="driverName"></b><br>
-  <span id="driverInfo"></span><br><br>
-  <div id="locationStatus" class="meta">GPS：等待定位授權</div><br>
-  <select id="status" onchange="changeStatus()">
-    <option value="available">待命</option>
-    <option value="busy">載客中</option>
-    <option value="offline">離線</option>
-  </select>
-  <button class="gray" onclick="logout()">登出</button>
-</section>
-
-<div id="list"></div>
-</main>
-
+<div style="font-size:20px"><span id="onlineDot" class="dot"></span> <b id="driverName"></b></div>
+<div id="driverInfo" class="meta"></div><div id="walletInfo" class="meta"></div>
+<div id="locationStatus" class="meta">定位：等待授權</div>
+<button id="onlineBtn" class="big green" onclick="toggleOnline()">上線接單</button>
+<div class="meta">上線後保持此頁開啟，定位每 3 秒上傳，新單跳出倒數視窗。</div></section>
+<div id="list"></div></main>
+<div id="offerModal"><div id="offerBox">
+<div style="text-align:center;font-size:24px;font-weight:900">🚕 新訂單</div>
+<div id="countdown">15</div><div id="offerBody"></div>
+<div class="actions"><button class="green" onclick="claimOffer()">接單</button>
+<button class="red" onclick="rejectOffer()">拒絕</button></div></div></div>
 <script>
-let authToken=localStorage.getItem("otzDriverJwt")||"";
-let me=null;
-let eventSource=null,previousPending=new Set();
-let gpsWatchId=null,lastLocationSentAt=0,lastGpsPosition=null;
-let registerMode=false;
-
-async function api(url,opt={}){
-  opt.headers={...(opt.headers||{})};
-  if(authToken) opt.headers.Authorization=`Bearer ${authToken}`;
-  const r=await fetch(url,opt);
-  const data=await r.json();
-  if(!r.ok) throw new Error(data.error||"操作失敗");
-  return data;
-}
-
-async function login(){
-  if(registerMode) return registerDriver();
-  try{
-    const data=await api("/api/driver/login",{
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({
-        username:username.value.trim(),
-        password:password.value
-      })
-    });
-    authToken=data.token;
-    localStorage.setItem("otzDriverJwt",authToken);
-    await init();
-  }catch(e){loginMsg.textContent=e.message}
-}
-
-function toggleRegister(enabled){
-  registerMode=enabled;
-  authTitle.textContent=enabled?"司機註冊":"司機登入";
-  [registerName,registerPhone,registerPlate,registerVehicle,registerVehicleName,registerFleet].forEach(el=>el.style.display=enabled?"block":"none");
-  document.querySelector("#loginCard button").textContent=enabled?"完成註冊":"登入";
-  document.querySelector("#loginCard button.gray").textContent=enabled?"返回登入":"註冊";
-  document.querySelector("#loginCard button.gray").onclick=()=>toggleRegister(!enabled);
-  loginMsg.textContent="";
-}
-
+let authToken=localStorage.getItem("otzDriverJwt")||"",me=null,registerMode=false,eventSource=null;
+let gpsWatchId=null,lastPosition=null,lastSentAt=0,currentOffer=null,countdownTimer=null,seen=new Set();
+async function api(url,opt={}){opt.headers={...(opt.headers||{})};
+ if(authToken)opt.headers.Authorization=`Bearer ${authToken}`;
+ const r=await fetch(url,opt),data=await r.json().catch(()=>({}));
+ if(!r.ok)throw new Error(data.error||"操作失敗");return data}
+async function login(){if(registerMode)return registerDriver();
+ try{const d=await api("/api/driver/login",{method:"POST",headers:{"Content-Type":"application/json"},
+ body:JSON.stringify({username:username.value.trim(),password:password.value})});
+ authToken=d.token;localStorage.setItem("otzDriverJwt",authToken);await init()}
+ catch(e){loginMsg.textContent=e.message}}
+function toggleRegister(on){registerMode=on;
+ authTitle.textContent=on?"司機註冊（註冊後直接啟用）":"司機登入";
+ [registerName,registerPhone,registerPlate,registerVehicle,registerFleet].forEach(el=>el.style.display=on?"block":"none");
+ mainAuthBtn.textContent=on?"完成註冊":"登入";toggleAuthBtn.textContent=on?"返回登入":"註冊新帳號";
+ toggleAuthBtn.onclick=()=>toggleRegister(!on);loginMsg.textContent=""}
 async function registerDriver(){
-  if(!registerName.value.trim()||!registerPlate.value.trim()||!registerVehicle.value.trim()){
-    loginMsg.textContent="暱稱、車牌、車型必填";return;
-  }
-  try{
-    const account=username.value.trim();
-    const data=await api("/api/driver/register",{
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({
-        name:registerName.value.trim(),
-        phone:registerPhone.value.trim()||account,
-        plate:registerPlate.value.trim(),
-        vehicle:registerVehicle.value.trim(),
-        vehicleName:registerVehicleName.value.trim(),
-        fleet:registerFleet.value,
-        username:account,
-        password:password.value
-      })
-    });
-    loginMsg.textContent=`註冊完成：${data.name}，請登入`;
-    toggleRegister(false);
-  }catch(e){loginMsg.textContent=e.message}
-}
-
-async function init(){
-  try{
-    me=await api("/api/driver/me");
-    loginCard.style.display="none";
-    profileCard.style.display="block";
-    driverName.textContent=me.name;
-    driverInfo.textContent=`${me.fleet_brand||""}｜${me.phone||""}｜${me.plate||""}`;
-    status.value=me.status;
-    await refresh();
-    connectRealtime();
-    startGps();
-  }catch(e){
-    logout();
-  }
-}
-
-async function refresh(){
-  try{
-    const orders=await api("/api/driver/orders");
-    notifyNewOrders(orders);
-    list.innerHTML=orders.length?orders.map(card).join(""):"<div class='card'>目前沒有訂單</div>";
-  }catch(e){list.innerHTML=`<div class='card'>${esc(e.message)}</div>`}
-}
-
-function card(o){
-  const mine=Number(o.assigned_driver_id)===Number(me.id);
-  return `<section class="card">
-    <b>${esc(String(o.fleet||"otz").toUpperCase())}-${String(Number(o.id)||0).padStart(6,"0")}</b>${o.is_reservation?"｜📅 預約單":""}
-    <div class="route">${esc(o.pickup)} → ${esc(o.destination)}</div>
-      ${o.ride_details?`<div class="meta">特殊要求／備註：${esc(o.ride_details).replace(/\n/g,"<br>")}</div>`:""}
-    <div class="meta">
-      預約：${esc(o.ride_time||"未提供")}<br>
-      人數：${Number(o.passengers)||"未提供"} 位<br>
-      車資：${o.destination==="尚未提供"?"待確認":`${Number(o.final_fare||o.estimated_fare)||0} 元`}
-    </div>
-    ${o.status==="pending"&&o.pickup_eta_minutes!=null?`<div class="meta">距上車點：約 ${Number(o.pickup_eta_minutes)||0} 分鐘／${Number(o.pickup_distance_km)||0} 公里（Google 最佳駕車路線）</div>`:""}
-    <div class="actions">
-      ${o.status==="pending"?`<button data-claim="${Number(o.id)}">我要接單</button>`:""}
-      ${mine&&o.status==="accepted"&&!o.started_at?`<button class="blue" data-order-action="start" data-order-id="${Number(o.id)}">開始行程</button>`:""}
-      ${mine&&o.status==="accepted"?`<button class="green" data-order-action="complete" data-order-id="${Number(o.id)}">完成訂單</button>`:""}
-      <button class="gray" data-nav="${esc(o.pickup)}">導航上車</button>
-      ${o.destination!=="尚未提供"?`<button class="gray" data-nav="${esc(o.destination)}">導航目的地</button>`:""}
-    </div>
-  </section>`;
-}
-
-async function claim(id){
-  try{
-    await api(`/api/driver/orders/${id}/claim`,{method:"POST"});
-    await refresh();
-  }catch(e){alert(e.message)}
-}
-
-async function action(id,actionName){
-  if(actionName==="complete"&&!confirm("確定完成訂單？"))return;
-  try{
-    await api(`/api/driver/orders/${id}/action`,{
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({action:actionName})
-    });
-    await init();
-  }catch(e){alert(e.message)}
-}
-
-async function changeStatus(){
-  try{
-    await api("/api/driver/status",{
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({status:status.value})
-    });
-    await init();
-  }catch(e){alert(e.message)}
-}
-
-function logout(){
-  localStorage.removeItem("otzDriverJwt");
-  authToken="";
-  me=null;
-  loginCard.style.display="block";
-  profileCard.style.display="none";
-  list.innerHTML="";
-  if(eventSource){eventSource.close();eventSource=null}
-  if(gpsWatchId!=null){navigator.geolocation.clearWatch(gpsWatchId);gpsWatchId=null}
-}
-
-function startGps(){
-  if(!navigator.geolocation){
-    locationStatus.textContent="GPS：此裝置不支援定位，無法接收附近訂單";
-    return;
-  }
-  if(gpsWatchId!=null)return;
-  gpsWatchId=navigator.geolocation.watchPosition(sendLocation,locationError,{
-    enableHighAccuracy:true,maximumAge:30000,timeout:15000
-  });
-}
-
-async function sendLocation(position,force=false){
-  lastGpsPosition=position;
-  const now=Date.now();
-  // GPS callbacks can be very frequent. A location heartbeat is enough; the
-  // backend controls when a Google route lookup is actually necessary.
-  if(!force&&now-lastLocationSentAt<90000)return;
-  try{
-    await api("/api/driver/location",{
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({
-        latitude:position.coords.latitude,
-        longitude:position.coords.longitude,
-        accuracy:position.coords.accuracy
-      })
-    });
-    lastLocationSentAt=now;
-    locationStatus.textContent=`GPS：已定位（誤差約 ${Math.round(position.coords.accuracy)} 公尺）`;
-    await refresh();
-  }catch(e){locationStatus.textContent=`GPS：${e.message}`}
-}
-
-function locationError(error){
-  const messages={1:"請允許位置權限，否則不會顯示附近訂單",2:"目前無法取得位置",3:"定位逾時，正在重試"};
-  locationStatus.textContent=`GPS：${messages[error.code]||error.message}`;
-}
-
-async function connectRealtime(){
-  if(eventSource||!authToken)return;
-  try{
-    const { ticket }=await api("/api/driver/events-ticket",{method:"POST"});
-    eventSource=new EventSource(`/api/events?ticket=${encodeURIComponent(ticket)}`);
-    eventSource.onmessage=()=>refresh();
-    eventSource.onerror=()=>{eventSource.close();eventSource=null;setTimeout(connectRealtime,3000)};
-  }catch{setTimeout(connectRealtime,3000)}
-}
-
-function notifyNewOrders(orders){
-  const pending=new Set(orders.filter(o=>o.status==="pending").map(o=>o.id));
-  const added=[...pending].filter(id=>!previousPending.has(id));
-  if(previousPending.size&&added.length){
-    beep();
-    notifyNativeApp(`新增 ${added.length} 筆待接訂單`);
-    if("Notification" in window&&Notification.permission==="granted")new Notification("OTZ 新訂單",{body:`新增 ${added.length} 筆待接訂單`});
-  }
-  previousPending=pending;
-  if("Notification" in window&&Notification.permission==="default")Notification.requestPermission();
-}
-
-function notifyNativeApp(body){
-  if(window.OTZApp&&typeof window.OTZApp.notifyNewOrder==="function"){
-    window.OTZApp.notifyNewOrder("OTZ 新訂單",body);
-  }
-}
-
-function beep(){
-  const AudioContextClass=window.AudioContext||window.webkitAudioContext;
-  if(!AudioContextClass)return;
-  const c=new AudioContextClass(),o=c.createOscillator(),g=c.createGain();
-  o.connect(g);g.connect(c.destination);o.frequency.value=880;g.gain.value=.12;o.start();o.stop(c.currentTime+.25);
-}
-
-function nav(place){
-  window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`,"_blank");
-}
-// A5：卡片按鈕改 data-attribute + 事件委派，地點文字不進 inline onclick，
-// 避免引號跳脫 XSS（encodeURIComponent 不編碼單引號）。
-list.addEventListener("click",event=>{
-  const button=event.target.closest("button");
-  if(!button)return;
-  if(button.dataset.nav!==undefined){nav(button.dataset.nav);return}
-  if(button.dataset.claim!==undefined){claim(Number(button.dataset.claim));return}
-  if(button.dataset.orderAction){action(Number(button.dataset.orderId),button.dataset.orderAction)}
-});
-
+ if(!registerName.value.trim()||!registerPlate.value.trim()||!registerVehicle.value.trim()){loginMsg.textContent="暱稱、車牌、車型必填";return}
+ try{const account=username.value.trim();
+ const d=await api("/api/driver/register",{method:"POST",headers:{"Content-Type":"application/json"},
+ body:JSON.stringify({name:registerName.value.trim(),phone:registerPhone.value.trim()||account,
+ plate:registerPlate.value.trim(),vehicle:registerVehicle.value.trim(),fleet:registerFleet.value,
+ username:account,password:password.value})});
+ loginMsg.textContent=`註冊完成：${d.name}，請登入`;toggleRegister(false)}
+ catch(e){loginMsg.textContent=e.message}}
+async function init(){try{me=await api("/api/driver/me");
+ loginCard.style.display="none";profileCard.style.display="block";logoutBtn.style.display="block";
+ driverName.textContent=me.name;
+ driverInfo.textContent=`${me.fleet_brand||""}｜${me.phone||""}｜${me.plate||""}`;
+ walletInfo.textContent=me.wallet?`錢包 NT$ ${Number(me.wallet.balance)||0}`:"";
+ renderOnline();startGps();connectRealtime();await refresh()}catch(e){logout()}}
+function renderOnline(){const on=me&&me.status==="available";
+ onlineDot.className="dot"+(on?" on":"");onlineBtn.textContent=on?"下線休息":"上線接單";
+ onlineBtn.className="big "+(on?"red":"green")}
+async function toggleOnline(){const next=me.status==="available"?"offline":"available";
+ try{await api("/api/driver/status",{method:"POST",headers:{"Content-Type":"application/json"},
+ body:JSON.stringify({status:next})});me.status=next;renderOnline();
+ if(next==="available"&&lastPosition)sendLocation(lastPosition,true);await refresh()}
+ catch(e){alert(e.message)}}
+function startGps(){if(!navigator.geolocation){locationStatus.textContent="定位：此裝置不支援";return}
+ if(gpsWatchId!=null)return;
+ gpsWatchId=navigator.geolocation.watchPosition(p=>{lastPosition=p;sendLocation(p)},
+ err=>{locationStatus.textContent="定位："+({1:"請允許位置權限",2:"無法取得位置",3:"定位逾時"}[err.code]||err.message)},
+ {enableHighAccuracy:true,maximumAge:5000,timeout:15000})}
+async function sendLocation(position,force=false){const now=Date.now();
+ if(!force&&now-lastSentAt<3000)return;lastSentAt=now;
+ const body={latitude:position.coords.latitude,longitude:position.coords.longitude};
+ if(Number.isFinite(position.coords.accuracy)&&position.coords.accuracy<=900)body.accuracy=position.coords.accuracy;
+ try{await api("/api/driver/location",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+ locationStatus.textContent=`定位：已上傳（誤差約 ${Math.round(position.coords.accuracy||0)} 公尺）`}
+ catch(e){locationStatus.textContent="定位上傳失敗："+e.message}}
+setInterval(()=>{if(authToken&&lastPosition)sendLocation(lastPosition,true)},3000);
+async function refresh(){if(!authToken)return;
+ try{const orders=await api("/api/driver/orders");
+ const offer=orders.find(o=>o.status==="pending");
+ if(offer&&(!currentOffer||currentOffer.id!==offer.id))showOffer(offer);
+ if(!offer&&currentOffer)hideOffer();
+ list.innerHTML=orders.length?orders.map(card).join(""):"<div class='card meta'>目前沒有訂單，上線後新單會跳出</div>"}
+ catch(e){list.innerHTML=`<div class='card'>${esc(e.message)}</div>`}}
+function orderText(o){return `<div class="route">${esc(o.pickup)}<br>→ ${esc(o.destination)}</div>
+ <div class="meta">單號 ${esc(o.order_no||o.id)}｜${esc(String(o.fleet||"otz").toUpperCase())} ${esc(o.fleet_brand||"")}<br>
+ 車資：${o.destination==="尚未提供"?"待確認":(Number(o.final_fare||o.estimated_fare)||0)+" 元"}<br>
+ 人數：${Number(o.passengers)||"未提供"} 位${o.ride_details?`<br>備註：${esc(o.ride_details)}`:""}</div>`}
+function card(o){const mine=Number(o.assigned_driver_id)===Number(me.id);
+ return `<section class="card">${orderText(o)}<div class="actions">
+ ${o.status==="pending"?`<button class="green" data-claim="${Number(o.id)}">接單</button><button class="red" data-reject="${Number(o.id)}">拒絕</button>`:""}
+ ${mine&&o.status==="accepted"&&!o.started_at?`<button class="blue" data-action="start" data-id="${Number(o.id)}">開始行程</button>`:""}
+ ${mine&&o.status==="accepted"?`<button class="green" data-action="complete" data-id="${Number(o.id)}">完成訂單</button>`:""}
+ <button class="gray" data-nav="${esc(o.pickup)}">導航上車</button></div></section>`}
+function showOffer(o){currentOffer=o;offerBody.innerHTML=orderText(o);offerModal.style.display="block";
+ if(!seen.has(o.id)){seen.add(o.id);beep();if(navigator.vibrate)navigator.vibrate([300,100,300])}
+ clearInterval(countdownTimer);
+ const tick=()=>{const dl=o.miss_deadline_at?new Date(o.miss_deadline_at).getTime():Date.now()+15000;
+ const left=Math.max(0,Math.ceil((dl-Date.now())/1000));countdown.textContent=left;
+ if(left<=0){hideOffer();refresh()}};tick();countdownTimer=setInterval(tick,500)}
+function hideOffer(){currentOffer=null;offerModal.style.display="none";clearInterval(countdownTimer)}
+async function claimOffer(){if(currentOffer)await claim(currentOffer.id);hideOffer()}
+async function rejectOffer(){if(currentOffer)await reject(currentOffer.id);hideOffer()}
+async function claim(id){try{await api(`/api/driver/orders/${id}/claim`,{method:"POST"});await refresh()}
+ catch(e){alert(e.message);await refresh()}}
+async function reject(id){try{await api(`/api/driver/orders/${id}/reject`,{method:"POST"});await refresh()}
+ catch(e){alert(e.message)}}
+async function orderAction(id,a){if(a==="complete"&&!confirm("確定完成訂單？"))return;
+ try{await api(`/api/driver/orders/${id}/action`,{method:"POST",headers:{"Content-Type":"application/json"},
+ body:JSON.stringify({action:a})});await init()}catch(e){alert(e.message)}}
+function logout(){localStorage.removeItem("otzDriverJwt");authToken="";me=null;hideOffer();
+ loginCard.style.display="block";profileCard.style.display="none";logoutBtn.style.display="none";list.innerHTML="";
+ if(eventSource){eventSource.close();eventSource=null}
+ if(gpsWatchId!=null){navigator.geolocation.clearWatch(gpsWatchId);gpsWatchId=null}}
+async function connectRealtime(){if(eventSource||!authToken)return;
+ try{const {ticket}=await api("/api/driver/events-ticket",{method:"POST"});
+ eventSource=new EventSource(`/api/events?ticket=${encodeURIComponent(ticket)}`);
+ eventSource.onmessage=()=>refresh();
+ eventSource.onerror=()=>{eventSource.close();eventSource=null;setTimeout(connectRealtime,3000)}}
+ catch{setTimeout(connectRealtime,3000)}}
+function beep(){const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+ const c=new AC(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);
+ o.frequency.value=880;g.gain.value=.15;o.start();o.stop(c.currentTime+.4)}
+list.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+ if(b.dataset.nav!==undefined)window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(b.dataset.nav)}`,"_blank");
+ else if(b.dataset.claim!==undefined)claim(Number(b.dataset.claim));
+ else if(b.dataset.reject!==undefined)reject(Number(b.dataset.reject));
+ else if(b.dataset.action)orderAction(Number(b.dataset.id),b.dataset.action)});
 function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[c]))}
-
-// Realtime handles ordinary updates. This is only a low-frequency fallback;
-// Google route results are cached by the backend.
-setInterval(()=>{if(authToken)refresh()},30000);
-setInterval(()=>{if(authToken&&lastGpsPosition)sendLocation(lastGpsPosition,true)},90000);
+setInterval(refresh,3000);
 if(authToken)init();
-</script>
-</body>
-</html>
+</script></body></html>

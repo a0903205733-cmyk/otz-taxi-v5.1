@@ -10,7 +10,7 @@ const dbSource = readFileSync(new URL("../src/db.js", import.meta.url), "utf8");
 const adminHtml = readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("version 5.7.5", () => assert.equal(pkg.version, "5.11.53"));
+test("version 5.7.5", () => assert.equal(pkg.version, "5.11.54"));
 
 test("API 路由存在且掛 adminAuth（未授權擋下）", () => {
   assert.match(serverSource,
