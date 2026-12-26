@@ -348,10 +348,11 @@ test("派單：ETA 快取命中不重打 API；失敗短快取", async () => {
   assert.equal(calls.eta, 1);
 
   const failing = dispatchContext(new Error("Routes API 500"));
+  // v5.11.53：ETA API 失敗改直線估算，近距仍派（不再整單不跳）
   assert.equal((await failing.ctx.filterNearbyPickupOrders(
-    DRIVER_NEAR, [NEAR_ORDER])).length, 0);
+    DRIVER_NEAR, [NEAR_ORDER])).length, 1);
   assert.equal((await failing.ctx.filterNearbyPickupOrders(
-    DRIVER_NEAR, [NEAR_ORDER])).length, 0);
+    DRIVER_NEAR, [NEAR_ORDER])).length, 1);
   assert.equal(failing.calls.eta, 1);
 });
 

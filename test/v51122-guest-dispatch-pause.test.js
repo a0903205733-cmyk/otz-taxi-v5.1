@@ -7,18 +7,18 @@ const server = fs.readFileSync(new URL("../src/server.js", import.meta.url), "ut
 const admin = fs.readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("v5.11.25 version", () => assert.equal(pkg.version, "5.11.52"));
+test("v5.11.25 version", () => assert.equal(pkg.version, "5.11.53"));
 
 test("guest dispatch to group defaults paused", () => {
   assert.equal(parseGuestConfig({}, {}).dispatch_to_group, false);
   assert.equal(parseGuestConfig({ guest_web_v590: { enabled: true } }, {}).dispatch_to_group, false);
-  assert.equal(parseGuestConfig({ guest_web_v590: { enabled: true, dispatch_to_group: true } }, {}).dispatch_to_group, false); // v5.11.52 強制暫停，舊 true 也不派
+  assert.equal(parseGuestConfig({ guest_web_v590: { enabled: true, dispatch_to_group: true } }, {}).dispatch_to_group, false); // v5.11.53 強制暫停，舊 true 也不派
   assert.equal(parseGuestConfig({ guest_web_v590: { enabled: true, dispatch_to_group: false } }, {}).dispatch_to_group, false);
 });
 
 test("normalize guest config keeps toggle, rejects non-boolean", () => {
   assert.equal(normalizeGuestConfigInput({ enabled: true }).value.dispatch_to_group, false);
-  assert.equal(normalizeGuestConfigInput({ enabled: true, dispatch_to_group: true }).value.dispatch_to_group, false); // v5.11.52 儲存強制 false
+  assert.equal(normalizeGuestConfigInput({ enabled: true, dispatch_to_group: true }).value.dispatch_to_group, false); // v5.11.53 儲存強制 false
   assert.ok(normalizeGuestConfigInput({ enabled: true, dispatch_to_group: "yes" }).error);
 });
 

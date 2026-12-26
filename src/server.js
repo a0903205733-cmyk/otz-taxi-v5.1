@@ -1188,7 +1188,7 @@ async function findNextDispatchCandidate(order, tried) {
     }
     etaTried.push(top[i].driver_id);
   }
-  // v5.11.52 診斷：派完無人時講清卡在哪（後台事件可見），
+  // v5.11.53 診斷：派完無人時講清卡在哪（後台事件可見），
   // 不再只顯示無人接。錢包餘額 0 是新註冊司機最常見原因。
   const online = drivers.filter(d => d?.is_active && d.status === "available");
   const diagnostics = !online.length ? "no_online_driver"
@@ -1373,11 +1373,33 @@ async function ensureDispatchOfferInner(order, { force = false } = {}) {
       notifyOfferRemoved(order.id, expiredDriverId, "timeout");
     }
   }
-  // v5.11.52：ETA 超距/暫時失敗的 tried 不永久封鎖同一張單；
+  // v5.11.53：ETA 超距/暫時失敗的 tried 不永久封鎖同一張單；
   // 司機移動靠近或 Google 恢復後可重派。拒絕/逾時 tried 保留。
   const retryTried = { ...(base?.tried || {}) };
   for (const [id, reason] of Object.entries(retryTried)) {
     if (reason === "eta") delete retryTried[id];
+  }
+  // v5.11.53：無上車座標的訂單（群組收單/測試單 originLocation=null）
+  // 以前 rank 直接回空、永遠不跳司機端。派單前以 pickup 文字
+  // 驗證回填座標（成功寫回訂單），失敗才維持不派並診斷。
+  if ((order.pickup_latitude == null || order.pickup_longitude == null) &&
+      String(order.pickup || "").trim() && order.pickup !== "尚未提供") {
+    try {
+      const verified = await validateLocation(order.pickup,
+        process.env.GOOGLE_MAPS_API_KEY);
+      const loc = verified?.location;
+      if (loc && Number.isFinite(Number(loc.latitude)) &&
+          Number.isFinite(Number(loc.longitude))) {
+        order = { ...order, pickup_latitude: Number(loc.latitude),
+          pickup_longitude: Number(loc.longitude) };
+        await updateOrder(order.id, {
+          pickup_latitude: order.pickup_latitude,
+          pickup_longitude: order.pickup_longitude }).catch(() => {});
+      }
+    } catch (error) {
+      console.error(`Pickup coords backfill failed for order ${order.id}:`,
+        error?.message || error);
+    }
   }
   const { driver, eta, etaTried, diagnostics } =
     await findNextDispatchCandidate(order, retryTried);
@@ -1854,7 +1876,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.52 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.53 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1915,7 +1937,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.52",
+    version: "5.11.53",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1940,7 +1962,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.52",
+      backendVersion: "5.11.53",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -6271,7 +6293,7 @@ app.post("/api/guest/orders", async (req, res) => {
   }
 
   const order = created.order;
-  // v5.11.52：使用者定案強制暫停叫車頁派群組，不管 settings 存
+  // v5.11.53：使用者定案強制暫停叫車頁派群組，不管 settings 存
   // 什麼都不派（舊 true 也不派）。建單/摘要/後台/司機 App 照常；
   // 旗標存 extras 供取消時判斷不需通知群組。重開需改程式。
   const guestDispatchToGroup = false;
@@ -7871,7 +7893,7 @@ app.post("/api/driver/location", driverJwtAuth, async (req, res) => {
       current_longitude: longitude,
       last_location_at: new Date().toISOString()
     });
-    // v5.11.52：定位更新觸發補派。司機剛登入/移動進 20 分鐘範圍時，
+    // v5.11.53：定位更新觸發補派。司機剛登入/移動進 20 分鐘範圍時，
     // 原本要等 exhausted 60 秒節流到期才重派，App 看起來不跳單。
     if (updated.status === "available") {
       void sweepDispatchOffers().catch(() => {});
@@ -9322,7 +9344,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.52",
+    version: "5.11.53",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -9620,9 +9642,20 @@ async function filterNearbyPickupOrders(driver, orders, { bypassCache = false } 
         pickupEtaCache.set(cacheKey, { value: eta, createdAt: Date.now() });
       } catch (error) {
         console.error(`Pickup ETA failed for order ${order.id}:`, error.message);
-        // 失敗短快取 60 秒，避免每 3 秒定位回報/列表刷新重打 API。
-        pickupEtaCache.set(cacheKey, { value: null, createdAt: Date.now() - ETA_CACHE_MS + 60000 });
-        return null;
+        // v5.11.53：Routes API 失敗不再整單不派。直線距離估算
+        // （30km/h 保守）<=20 分鐘就派，司機在附近卻不跳單
+        // 比估算誤差更傷；超距仍不派。失敗短快取 60 秒。
+        const straightKm = typeof haversineKm === "function"
+          ? haversineKm(latitude, longitude, pickupLatitude, pickupLongitude)
+          : null;
+        const estimatedMin = straightKm == null ? null : straightKm / 0.5;
+        if (estimatedMin != null && estimatedMin <= PICKUP_ETA_LIMIT_MINUTES) {
+          eta = { durationMin: Math.max(1, estimatedMin), distanceKm: straightKm, estimated: true };
+          pickupEtaCache.set(cacheKey, { value: eta, createdAt: Date.now() - ETA_CACHE_MS + 60000 });
+        } else {
+          pickupEtaCache.set(cacheKey, { value: null, createdAt: Date.now() - ETA_CACHE_MS + 60000 });
+          return null;
+        }
       }
     }
 

@@ -17,7 +17,7 @@ const server = readFileSync(new URL("../src/server.js", import.meta.url), "utf8"
 test("v5.11.50 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.52");
+  assert.equal(pkg.version, "5.11.53");
 });
 
 test("errand FAQ answers before service-area FAQ", () => {

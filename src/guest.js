@@ -93,7 +93,7 @@ export function parseGuestConfig(settings = {}, env = process.env) {
   }
   return {
     enabled: envEnabled || raw.enabled === true,
-    // v5.11.52：使用者定案強制暫停叫車頁派群組——不管 settings
+    // v5.11.53：使用者定案強制暫停叫車頁派群組——不管 settings
     // 存什麼（含舊版存下的 true）一律 false。建單/摘要 push/後台
     // 照常，LINE 聊天叫車不受影響；重開需改程式，不靠後台勾選。
     dispatch_to_group: false,
@@ -126,7 +126,7 @@ export function normalizeGuestConfigInput(value) {
   return {
     value: {
       enabled: raw.enabled,
-      // v5.11.52 強制暫停：後台儲存也一律寫 false，清除舊 true。
+      // v5.11.53 強制暫停：後台儲存也一律寫 false，清除舊 true。
       dispatch_to_group: false,
       contact_url: contactUrl,
       contact_urls: contactUrls
