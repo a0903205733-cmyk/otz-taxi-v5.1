@@ -9,7 +9,7 @@ const server = fs.readFileSync("src/server.js", "utf8");
 const html = fs.readFileSync("public/guest/index.html", "utf8");
 const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
 
-test("v5.11.27 version", () => assert.equal(pkg.version, "5.11.51"));
+test("v5.11.27 version", () => assert.equal(pkg.version, "5.11.52"));
 
 test("下車點非必填：空白可下單，縣市下拉殘值不拼假下車點", () => {
   const ok = normalizeGuestRideInput({ ...base });

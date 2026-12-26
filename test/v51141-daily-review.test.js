@@ -17,7 +17,7 @@ const ADDR = "屏東縣東港鎮共和街12號";
 test("v5.11.47 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.51");
+  assert.equal(pkg.version, "5.11.52");
 });
 
 test("address line + shop name line extracts the address", () => {

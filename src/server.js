@@ -1184,11 +1184,19 @@ async function findNextDispatchCandidate(order, tried) {
   const etaTried = [];
   for (let i = 0; i < top.length; i += 1) {
     if (etaResults[i]) {
-      return { driver: etaResults[i].driver, eta: etaResults[i].eta, etaTried };
+      return { driver: etaResults[i].driver, eta: etaResults[i].eta, etaTried, diagnostics: null };
     }
     etaTried.push(top[i].driver_id);
   }
-  return { driver: null, eta: null, etaTried };
+  // v5.11.52 診斷：派完無人時講清卡在哪（後台事件可見），
+  // 不再只顯示無人接。錢包餘額 0 是新註冊司機最常見原因。
+  const online = drivers.filter(d => d?.is_active && d.status === "available");
+  const diagnostics = !online.length ? "no_online_driver"
+    : online.every(d => d.current_latitude == null || d.current_longitude == null)
+      ? "no_driver_location"
+      : !ranked.length ? "wallet_or_distance_filtered"
+      : "eta_over_20min";
+  return { driver: null, eta: null, etaTried, diagnostics };
 }
 
 function notifyOfferedDriver(order, offer, eta) {
@@ -1323,7 +1331,7 @@ async function ensureDispatchOfferInner(order, { force = false } = {}) {
   }
   // 已派完且 60 秒內剛試過：不重複搜尋（新司機上線/加值時 force 觸發）
   if (!force && prev?.status === "exhausted" &&
-      now - Date.parse(prev.updated_at || "") < 60000) {
+      now - Date.parse(prev.updated_at || "") < 15000) {
     clearDispatchTimer(order.id);
     return prev;
   }
@@ -1365,8 +1373,14 @@ async function ensureDispatchOfferInner(order, { force = false } = {}) {
       notifyOfferRemoved(order.id, expiredDriverId, "timeout");
     }
   }
-  const { driver, eta, etaTried } =
-    await findNextDispatchCandidate(order, base?.tried || {});
+  // v5.11.52：ETA 超距/暫時失敗的 tried 不永久封鎖同一張單；
+  // 司機移動靠近或 Google 恢復後可重派。拒絕/逾時 tried 保留。
+  const retryTried = { ...(base?.tried || {}) };
+  for (const [id, reason] of Object.entries(retryTried)) {
+    if (reason === "eta") delete retryTried[id];
+  }
+  const { driver, eta, etaTried, diagnostics } =
+    await findNextDispatchCandidate(order, retryTried);
   let committed = null;
   let exhaustedTransition = false;
   await withDispatchOffers(async fresh => {
@@ -1381,10 +1395,20 @@ async function ensureDispatchOfferInner(order, { force = false } = {}) {
     if (expiredDriverId && current) {
       nextBase = markOfferTried(current, expiredDriverId, "timeout");
     }
+    if (nextBase?.tried) {
+      const cleaned = { ...nextBase.tried };
+      for (const [id, reason] of Object.entries(cleaned)) {
+        if (reason === "eta") delete cleaned[id];
+      }
+      nextBase = { ...nextBase, tried: cleaned };
+    }
     for (const etaDriverId of etaTried) {
       nextBase = markOfferTried(nextBase, etaDriverId, "eta");
     }
     const next = makeDispatchOffer(nextBase, driver?.id || null);
+    if (next.status === "exhausted" && diagnostics) {
+      next.exhausted_reason = diagnostics;
+    }
     exhaustedTransition = next.status === "exhausted" &&
       current?.status !== "exhausted";
     fresh[String(order.id)] = next;
@@ -1421,7 +1445,7 @@ async function onDispatchExhausted(order, offer) {
     order_id: Number(order.id), order_no: orderNo(order),
     title: "派單無人接",
     message: `${orderNo(order)} 已派 ${offer?.attempt || 0} 位司機皆未接，` +
-      "回尋車中，繼續派單",
+      `回尋車中，繼續派單（原因：${offer?.exhausted_reason || "unknown"}）`,
     extra: { attempt: offer?.attempt || 0 }
   });
   await expandDispatchToGroups(order, offer, "exhausted");
@@ -1830,7 +1854,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.51 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.52 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1891,7 +1915,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.51",
+    version: "5.11.52",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1916,7 +1940,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.51",
+      backendVersion: "5.11.52",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -6247,7 +6271,7 @@ app.post("/api/guest/orders", async (req, res) => {
   }
 
   const order = created.order;
-  // v5.11.51：使用者定案強制暫停叫車頁派群組，不管 settings 存
+  // v5.11.52：使用者定案強制暫停叫車頁派群組，不管 settings 存
   // 什麼都不派（舊 true 也不派）。建單/摘要/後台/司機 App 照常；
   // 旗標存 extras 供取消時判斷不需通知群組。重開需改程式。
   const guestDispatchToGroup = false;
@@ -7847,6 +7871,11 @@ app.post("/api/driver/location", driverJwtAuth, async (req, res) => {
       current_longitude: longitude,
       last_location_at: new Date().toISOString()
     });
+    // v5.11.52：定位更新觸發補派。司機剛登入/移動進 20 分鐘範圍時，
+    // 原本要等 exhausted 60 秒節流到期才重派，App 看起來不跳單。
+    if (updated.status === "available") {
+      void sweepDispatchOffers().catch(() => {});
+    }
     res.json({
       latitude: updated.current_latitude,
       longitude: updated.current_longitude,
@@ -9293,7 +9322,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.51",
+    version: "5.11.52",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

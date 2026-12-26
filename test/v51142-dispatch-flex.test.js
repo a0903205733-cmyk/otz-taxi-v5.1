@@ -10,5 +10,5 @@ test("dispatch flex black gold edit buttons no tip", () => {
   assert.doesNotMatch(j, /小費/);
   const s = fs.readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
   assert.match(s, /dispatchFlex\(order/); assert.match(s, /order\.\$\{action\}/);
-  assert.match(s, /5\.11\.51/);
+  assert.match(s, /5\.11\.52/);
 });
