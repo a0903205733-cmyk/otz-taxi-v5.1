@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 const server = fs.readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-test("version 5.11.61", () => assert.equal(pkg.version, "5.11.61"));
+test("version 5.11.62", () => assert.equal(pkg.version, "5.11.62"));
 test("ETA API failure falls back to straight-line estimate", () => {
   assert.match(server, /straightKm \/ 0\.5/);
   assert.match(server, /estimated: true/);

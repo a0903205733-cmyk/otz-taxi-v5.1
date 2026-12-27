@@ -1877,7 +1877,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.61 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.62 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1938,7 +1938,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.61",
+    version: "5.11.62",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1963,7 +1963,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.61",
+      backendVersion: "5.11.62",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -3826,7 +3826,7 @@ async function replyEscalationByRule(event, incomingText, rideConfirmation) {
   } catch (error) {
     console.error("Rule escalation human handoff failed:", error);
   }
-  const topic = /來回/u.test(incomingText) ? "來回"
+  const topic = /來回|再回來/u.test(incomingText) ? "來回"
     : /包車/u.test(incomingText) ? "包車"
     : /應徵|地區[：:]/u.test(incomingText) ? "應徵資料" : "";
   const head = topic
@@ -9471,7 +9471,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.61",
+    version: "5.11.62",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -9937,15 +9937,19 @@ function logIncomingMessage(event) {
 
 async function logOutgoingMessages({ to = null, event = null, messages = [], senderType = "bot", orderId = null, meta = {}, fleet = null } = {}) {
   const contextEvent = event || lineEventContext.getStore() || null;
-  const info = contextEvent
-    ? getEventSourceInfo(contextEvent)
-    : {
-        source_type: String(to || "").startsWith("C") ? "group"
-          : String(to || "").startsWith("R") ? "room" : "user",
-        source_id: to || null,
-        line_user_id: String(to || "").startsWith("U") ? to : null
-      };
-  if (to && !contextEvent) info.source_id = to;
+  // v5.11.62 每日檢討：push 有明確收件者 to 時，紀錄歸屬必須依 to，
+  // 不可依觸發事件 context——派單群組訊息曾被記到客人私訊對話，
+  // 每日檢討誤判派單內容推給客人（實際 push 收件者是群組）。
+  const info = to
+    ? {
+        source_type: String(to).startsWith("C") ? "group"
+          : String(to).startsWith("R") ? "room" : "user",
+        source_id: to,
+        line_user_id: String(to).startsWith("U") ? to : null
+      }
+    : contextEvent
+      ? getEventSourceInfo(contextEvent)
+      : { source_type: "user", source_id: null, line_user_id: null };
   for (const message of messages) {
     try {
     await logMessage({

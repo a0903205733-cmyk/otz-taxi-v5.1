@@ -165,7 +165,9 @@ export function isOversizeVehicleOrBargainRequest(text) {
 }
 
 const ESCALATE_PATTERNS = [
-  /來回|包車|長期(?:合作|固定)|月結|簽約/u,
+  // v5.11.62 每日檢討：敘事式來回/多停點（要去接小孩再回來原地、
+  // 回程順路停）沒寫「來回」二字，舊版當一般路線驗證失敗。
+  /來回|包車|再回來|中途(?:停|去|接|買)|回程(?:停|去|買|接|順路)|長期(?:合作|固定)|月結|簽約/u,
   /客訴|投訴|抱怨|太久了|等好久|已讀沒回|沒人回|老板沒回|老闆沒回|還沒來|沒看到車|司機未到|繞路|多收|態度(?:很)?差|騷擾|私加|遺失|遺落|忘在車上|掉在車上/u,
   /地區[：:][\s\S]*車輛[：:]|應徵(?:司機|白牌).{2,}|我想應徵/u,
   /便宜一點|算便宜|折扣|優惠價|殺價|議價|打折|半價/u,
@@ -189,11 +191,17 @@ const HUMAN_SERVICE_REQUEST_PATTERN =
 const HUMAN_SERVICE_REQUEST_PATTERN_ALT =
   /^(?:請|麻煩(?:你|您)?|幫我|我要|我想|想要|需要)?\s*(?:幫我)?\s*(?:轉|找|接|聯絡|連絡)?\s*(?:真人|人工)(?:客服|服務)?(?:人員)?(?:在嗎|謝謝(?:你|您)?)?[。!！~～\s]*$/u;
 
+// v5.11.62 每日檢討：「有人嗎」「請問有客服在嗎」是找真人，舊版漏網
+// 走 AI 泛用回覆再轉真人；整句錨定直接轉真人，不問已給過的地點。
+const HUMAN_PRESENCE_PATTERN =
+  /^(?:請問)?(?:有人(?:在嗎|嗎)|有(?:真人|人工)?客服(?:在嗎|嗎)?)[。!！?？~～\s]*$/u;
+
 export function isHumanServiceRequest(text) {
   const input = String(text || "").normalize("NFKC").trim();
   if (!input || input.length > 20) return false;
   return HUMAN_SERVICE_REQUEST_PATTERN.test(input) ||
-    HUMAN_SERVICE_REQUEST_PATTERN_ALT.test(input);
+    HUMAN_SERVICE_REQUEST_PATTERN_ALT.test(input) ||
+    HUMAN_PRESENCE_PATTERN.test(input);
 }
 
 export function shouldEscalateByRule(text) {
