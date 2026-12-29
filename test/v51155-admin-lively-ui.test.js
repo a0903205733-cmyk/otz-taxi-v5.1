@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 const adminHtml = readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("v5.11.64 版號", () => assert.equal(pkg.version, "5.11.69"));
+test("v5.11.64 版號", () => assert.equal(pkg.version, "5.11.70"));
 
 test("v5.11.64 後台生動版：統計卡/分區/司機狀態卡樣式存在", () => {
   for (const s of [

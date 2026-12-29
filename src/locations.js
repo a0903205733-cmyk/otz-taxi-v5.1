@@ -41,6 +41,7 @@ const PLACE_TYPES = new Set([
   "airport", "international_airport", "market", "primary_school",
   "secondary_school", "educational_institution",
   "bus_station", "bus_stop", "train_station", "subway_station",
+  "transportation_service",
   "transit_station", "ferry_terminal", "taxi_stand", "hospital", "doctor",
   "pharmacy", "school", "university", "library", "museum", "tourist_attraction",
   "park", "national_park", "amusement_park", "zoo", "aquarium", "stadium",
@@ -91,8 +92,15 @@ const LANDMARK_ALIASES = [
     names: ["東港海事", "東港海事學校", "東港海事水產", "國立東港海事", "國立東港海事水產職業學校", "國立東港高級海事水產職業學校"]
   },
   {
-    name: "高鐵左營站", city: "高雄市", district: "左營區", types: ["train_station", "transit_station"],
-    resultNames: ["左營"], streetAddress: "高鐵路105號",
+    // v5.11.70：Google 車站 primaryType 常回 transportation_service
+    // （新左營別名已收、高鐵別名漏收），名稱/地區/門牌全符合仍被
+    // 類型閘門擋下（2026-12-30 測試派單左營高鐵站實例，診斷
+    // name_match 5、area_match 8、qualified 0）。門牌 105/107 同站區
+    // （107 為捷運站址），都接受；台鐵新左營站前北路仍靠門牌區隔。
+    name: "高鐵左營站", city: "高雄市", district: "左營區",
+    types: ["train_station", "transit_station", "transportation_service"],
+    resultNames: ["左營", "左營站"],
+    streetAddresses: ["高鐵路105號", "高鐵路107號", "高鐵路105", "高鐵路107"],
     names: ["高鐵", "左營高鐵", "左營高鐵站", "左營高鐵車站", "高鐵左營", "高鐵左營站", "高鐵左營車站", "台灣高鐵左營站", "台灣高鐵左營車站"]
   },
   {
@@ -104,7 +112,7 @@ const LANDMARK_ALIASES = [
     names: ["東港碼頭", "東港渡船碼頭", "東港渡輪碼頭", "東琉線搭船處", "東琉線碼頭", "東琉線船運服務中心"]
   },
   ...[["枋寮", "枋寮鄉"], ["林邊", "林邊鄉"], ["屏東", "屏東市"], ["潮州", "潮州鎮"]].map(([name, district]) => ({
-    name: `${name}車站`, city: "屏東縣", district, types: ["train_station", "transit_station"],
+    name: `${name}車站`, city: "屏東縣", district, types: ["train_station", "transit_station", "transportation_service"],
     names: [`${name}火車站`, `${name}車站`, `${name}站`, `台鐵${name}車站`, `台鐵${name}站`]
   })),
   // 以下別名來自 2026-12-20 歷史對話學習（243 檔去識別化統計）：只加公共
@@ -112,15 +120,15 @@ const LANDMARK_ALIASES = [
   // 地址與門牌不進別名表。
   {
     // 客人常寫「南洲」（歷史 7 次），台鐵站名為南州車站，兩種寫法都收。
-    name: "南州車站", city: "屏東縣", district: "南州鄉", types: ["train_station", "transit_station"],
+    name: "南州車站", city: "屏東縣", district: "南州鄉", types: ["train_station", "transit_station", "transportation_service"],
     names: ["南州火車站", "南州車站", "南州站", "南洲火車站", "南洲車站", "南洲站", "台鐵南州站"]
   },
   {
-    name: "西勢車站", city: "屏東縣", district: "竹田鄉", types: ["train_station", "transit_station"],
+    name: "西勢車站", city: "屏東縣", district: "竹田鄉", types: ["train_station", "transit_station", "transportation_service"],
     names: ["西勢火車站", "西勢車站", "西勢站", "台鐵西勢站"]
   },
   {
-    name: "佳冬車站", city: "屏東縣", district: "佳冬鄉", types: ["train_station", "transit_station"],
+    name: "佳冬車站", city: "屏東縣", district: "佳冬鄉", types: ["train_station", "transit_station", "transportation_service"],
     names: ["佳冬火車站", "佳冬車站", "佳冬站", "台鐵佳冬站"]
   },
   {
@@ -1109,7 +1117,10 @@ function landmarkAliasMatch(alias, place) {
   const typeIndex = primaryIndex >= 0 ? primaryIndex
     : typesIndex >= 0 ? typesIndex
     : Math.min(alias.types.length - 1, 3);
-  const streetMatch = !alias.streetAddress || address.includes(normalize(alias.streetAddress));
+  const streetOptions = alias.streetAddresses ||
+    (alias.streetAddress ? [alias.streetAddress] : []);
+  const streetMatch = !streetOptions.length ||
+    streetOptions.some(option => address.includes(normalize(option)));
   let score = 0;
   if (areaMatch && typeMatch && nameMatch && streetMatch) {
     // Prefer a railway station over a generic transit entry for the same name.
@@ -1219,6 +1230,7 @@ async function searchPlace(candidate, apiKey, relaxed = false) {
     area_match_count: evaluated.filter(item => item.areaMatch).length,
     name_match_count: evaluated.filter(item => item.nameMatch).length,
     type_match_count: evaluated.filter(item => item.typeMatch).length,
+    street_match_count: evaluated.filter(item => item.streetMatch).length,
     has_next_page: Boolean(pageToken)
   };
   // 多候選時以地區＋名稱＋類型全符合者為準；其他縣市同名地標 score 為 0，
