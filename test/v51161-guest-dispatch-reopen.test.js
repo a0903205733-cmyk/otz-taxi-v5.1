@@ -7,7 +7,7 @@ const server = fs.readFileSync(new URL("../src/server.js", import.meta.url), "ut
 const admin = fs.readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("v5.11.62 version", () => assert.equal(pkg.version, "5.11.62"));
+test("v5.11.64 version", () => assert.equal(pkg.version, "5.11.64"));
 
 test("reopen round-trip: admin off then on", () => {
   const off = normalizeGuestConfigInput({ enabled: true, dispatch_to_group: false }).value;

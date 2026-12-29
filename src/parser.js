@@ -46,6 +46,12 @@ export function parseRideRequest(text) {
 
   let routeText = normalized;
   if (rideTime) routeText = routeText.replace(rideTime, " ");
+  // v5.11.64：「1800預約一台」時間已抽走，原文 HHMM 與「一台」
+  // 不是地點，一併剝除（只剝緊貼預約的 HHMM 與台/輛量詞）。
+  routeText = routeText
+    .replace(/(?:^|[\s，,、])\d{4}\s*(?=預約)/u, " ")
+    .replace(/(?<=預約)\s*\d{4}(?!\d)/u, " ")
+    .replace(/(?:要|需要|預約)?\s*[一二兩三四五六七八九十\d]{1,3}\s*(?:台|輛)(?:車)?(?=[\s，,、]|$)/gu, " ");
   // 「想預約明天早上4:30 東港到左營」：預約意圖詞不是地點，剝除避免黏上車地點。
   routeText = routeText.replace(/(?:我想|我想要|想要|想|我要|要)?預約/gu, " ");
   // 車型詞不是地點也不是人數（七人座≠7位乘客），解析路線前先剝除，
@@ -234,7 +240,11 @@ export function isPlaceholderPlace(value) {
   const text = String(value || "").replace(/\s+/g, "");
   if (!text) return true;
   if (/^(?:我家|你家|他家|她家|自己家|朋友家|客人家|乘客家|某某家)$/u.test(text)) return true;
-  return text !== "全家" && /^[\p{Script=Han}A-Za-z0-9]{1,12}家$/u.test(text);
+  // v5.11.64 每日檢討：「東港碼頭全家」是全家便利商店地標，不是
+  // 「某某家」佔位地點；舊版只豁免整句恰為「全家」，地標＋全家被
+  // 判 not a location fragment、連地圖驗證都沒進就報上車地點錯誤。
+  if (/全家$/u.test(text)) return false;
+  return /^[\p{Script=Han}A-Za-z0-9]{1,12}家$/u.test(text);
 }
 
 export function containsUnsupportedArea(value) {
@@ -247,7 +257,7 @@ export function isLikelyLocation(value) {
   if (!text || isPlaceholderPlace(text)) return false;
   const known = /東港|林邊|潮州|佳冬|枋寮|屏東|高雄|左營|三民|小港|鳳山|苓雅|前鎮|楠梓|鼓山|鹽埕|旗津|岡山|高醫|長庚|榮總|夢時代|東山|星光|大東港|慈惠/u;
   const address = /(?:縣|市|區|鄉|鎮|村|里|路|街|大道|巷|弄|號)/u;
-  const poi = /(?:醫院|診所|車站|高鐵|機場|碼頭|漁港|港口|KTV|ktv|釣蝦場|學校|大學|宮|廟|市場|夜市|飯店|旅館|民宿|餐廳|超商|便利商店|銀行|郵局|分局|分駐所|派出所|公園|館|店|中心)/u;
+  const poi = /(?:醫院|診所|車站|高鐵|機場|碼頭|漁港|港口|KTV|ktv|釣蝦場|學校|大學|宮|廟|市場|夜市|飯店|旅館|民宿|餐廳|超商|便利商店|全家|銀行|郵局|分局|分駐所|派出所|公園|館|店|中心)/u;
   const scenic = /(?:風景區|遊憩區|遊樂區|遊樂園|觀景台|觀景臺|海灘|沙灘|海水浴場|濕地|步道|吊橋|瀑布|燈塔|古蹟|紀念碑|露營區|遊客中心|生態園區|自然保護區)$/u;
   const organization = /(?:協會|公會|工會|基金會|商會|學會|聯合會|促進會|發展會)$/u;
   const religious = /(?:寺|寺院|庵|祠|教堂|教會|清真寺|佛堂|道院|精舍|宗祠)$/u;
@@ -258,6 +268,19 @@ const PERIOD_WORD = "(?:凌晨|半夜|清晨|早上|上午|中午|下午|傍晚|
 const CLOCK_WORD = "(?:\\d{1,2}(?:[:.]\\d{1,2}|點(?:半|\\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)";
 
 function extractRideTime(text) {
+  // v5.11.64 每日檢討：「地址 1800預約一台」的四位數 HHMM 舊版
+  // 不認時間、整串黏進上車地點後掉進 AI，AI 還宣稱已記錄預約。
+  // 只認緊貼「預約」的 HHMM（1800預約／預約1800）且時分合法，
+  // 裸四位數（門牌、金額）不當時間。
+  const hhmm = String(text).match(
+    /(?:^|[\s，,、])(\d{2})(\d{2})\s*預約|預約\s*(\d{2})(\d{2})(?!\d)/u);
+  if (hhmm) {
+    const hour = Number(hhmm[1] || hhmm[3]);
+    const minute = Number(hhmm[2] || hhmm[4]);
+    if (validClock(hour, minute)) {
+      return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+    }
+  }
   const patterns = [
     new RegExp(`(?:去年|今年)?\\s*(?:\\d{4}[\\/-])?\\d{1,2}[\\/-]\\d{1,2}\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
     new RegExp(`(?:去年|今年)?\\s*(?:\\d{4}年)?\\d{1,2}月\\d{1,2}日?\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
@@ -395,6 +418,8 @@ function cleanPlace(value) {
   return normalizeAddressInput(String(value || "")
     .replace(/^(?:從|上車(?:地點)?)[：:\s]*/u, "")
     .replace(/^(?:到|至|前往|下車(?:地點)?)[：:\s]*/u, "")
+    // v5.11.64：「東港到左營高鐵下車」尾綴下車不是地名的一部分。
+    .replace(/(?:上車|下車)[。!！~～\s]*$/u, "")
     .replace(/^[,\/;:：\s]+|[,\/;:：\s]+$/g, "")
     .trim());
 }
@@ -457,11 +482,42 @@ function extractLabeledRideForm(value) {
   // 「下車林邊火車站」「下車是枋寮新海岸」：標籤後無分隔符也認（排除下車地點/下車了）。
   if (!destination) {
     destination = lines.map(line =>
-      line.match(/^下車(?!地點|地址|點|了)(?:是)?(.{2,})$/u)?.[1]).find(Boolean);
+      line.match(/^下車(?!地點|地址|點|了|通知)(?:是)?(.{2,})$/u)?.[1]).find(Boolean);
   }
   if (!pickup) {
     pickup = lines.map(line =>
       line.match(/^上車(?!地點|地址|點|了)(?:是)?(.{2,})$/u)?.[1]).find(Boolean);
+  }
+
+  // v5.11.64 每日檢討：補下車地點的兩種口語寫法舊版都當上車地點
+  // 驗證、還計入上車驗證失敗次數——(a)「地址/地標＋下車」後綴；
+  // (b)「下＋鄉鎮/地標」簡稱（下大寮、下東港鎮海宮）。只認單行、
+  // 無路線分隔（A到B下車仍走路線解析）、非下車了/下車通知；
+  // 「下」簡稱須接服務範圍鄉鎮簡稱/全名或明確地標，避免誤傷
+  // 下雨/下午/下週等非地點詞（下營本身是鄉鎮名，整句下營不剝）。
+  let destinationOnlySingleLine = false;
+  if (!destination && !pickup && lines.filter(Boolean).length === 1) {
+    const line = lines.find(Boolean) || "";
+    if (!/(?:到|至|前往|→|➡|->)/u.test(line)) {
+      const suffix = line.match(/^(.{2,}?)下車[。!！~～\s]*$/u)?.[1];
+      if (suffix && !/通知$/u.test(suffix) &&
+          !/^(?:客人|我|我們|你|他|她|大家|乘客)$/u.test(suffix.trim())) {
+        destination = suffix;
+        destinationOnlySingleLine = true;
+      } else {
+        const shorthand = line.match(/^下(.{2,20})[。!！~～\s]*$/u)?.[1]?.trim();
+        if (shorthand &&
+            !/^(?:雨|午|週|星期|禮拜|次|來|去|車|單|訂單)/u.test(shorthand) &&
+            // 「下厝街91號」是路名本身開頭的地址，不是下車簡稱。
+            !/(?:路|街|大道|巷|弄|號)/u.test(shorthand) &&
+            (SERVICE_DISTRICTS.some(item =>
+              shorthand === item.short || shorthand === item.district) ||
+             isLikelyLocation(shorthand))) {
+          destination = shorthand;
+          destinationOnlySingleLine = true;
+        }
+      }
+    }
   }
 
   const stopPickup = new RegExp(
@@ -485,7 +541,10 @@ function extractLabeledRideForm(value) {
 
   // 一邊有標籤、另一邊是未標籤的地址/地點行（例：「928屏東縣…36號\n下車 魚鮮生」）：
   // 未標籤行補上缺的那一邊，不再整則解析失敗。
-  if (Boolean(pickup) !== Boolean(destination)) {
+  // v5.11.64：單行只有一邊標籤時，同一行不可再補成另一邊
+  // （舊版「下車林邊火車站」變上車＝下車同地點）。
+  if (Boolean(pickup) !== Boolean(destination) && !destinationOnlySingleLine &&
+      nonEmptyLines.length >= 2) {
     const unlabeled = nonEmptyLines.filter(line =>
       !labeledLineValue(line, PICKUP_LABEL, "上") &&
       !labeledLineValue(line, DESTINATION_LABEL, "下") &&
@@ -732,12 +791,21 @@ export function classifyNonLocationPhrase(value) {
   }
   if (!text || text.length > 16) return null;
   if (isShortAckText(text)) return { kind: "ack" };
+  // v5.11.64 每日檢討：客人問價被擋後回「謝謝！我再思考一下」，
+  // 舊版在試算意圖 pending 中被當上車地點、重複回無法確認地點。
+  // 整句錨定的考慮/思考結尾語歸 ack 靜默，不報地點錯誤。
+  if (/^(?:謝謝(?:你|您)?[，,、!！\s]*)?(?:我)?(?:先|再)?(?:思考|想想|考慮)(?:一下|看看)?(?:再說|再決定)?$/u.test(text) ||
+      /^(?:謝謝(?:你|您)?[，,、!！\s]*)?我再想想$/u.test(text)) {
+    return { kind: "ack" };
+  }
   if (/^(?:上車通知|下車通知|通知我|通知一下|記得通知|到了通知|通知)$/u.test(text)) {
     return { kind: "notice" };
   }
-  // v5.11.62 每日檢討：「有點久」被當上車地點驗證、計第二次失敗
+  // v5.11.64 每日檢討：「有點久」被當上車地點驗證、計第二次失敗
   // 誤報「還是無法確認上車地點」；「有車子嗎」漏網走 AI。整句錨定歸 progress。
-  const progressPhrase = /^(?:有嗎|有車嗎|有車子嗎|有點久|等有點久|好了嗎|派車了嗎|找到車了嗎|找到車嗎|司機呢|車呢|還要多久|等多久|多久|進度|現在呢|然後呢|人呢|還要多久到|多久到|幾分鐘到|幾分到|幾分鐘後到|還要幾分|還要幾分鐘|什麼時候到|到哪了|出發了嗎|司機到了嗎|車到了嗎|已經到了嗎|到了嗎|到了沒|司機到了沒|車到了沒|快到了嗎|到底\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?|\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?)$/u;
+  // v5.11.64 每日檢討：「請問有嗎」加了請問就漏網走 AI 泛用回覆＋
+  // 轉真人，與單則「有嗎」靜默設計不一致；進度短語允許請問前綴。
+  const progressPhrase = /^(?:請問)?(?:有嗎|有車嗎|有車子嗎|有點久|等有點久|好了嗎|派車了嗎|找到車了嗎|找到車嗎|司機呢|車呢|還要多久|等多久|多久|進度|現在呢|然後呢|人呢|還要多久到|多久到|幾分鐘到|幾分到|幾分鐘後到|還要幾分|還要幾分鐘|什麼時候到|到哪了|出發了嗎|司機到了嗎|車到了嗎|已經到了嗎|到了嗎|到了沒|司機到了沒|車到了沒|快到了嗎|到底\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?|\d{1,3}(?:分|分鐘)?還是\d{1,3}(?:分|分鐘)?)$/u;
   // v5.11.50 每日檢討：客人連打兩次「有嗎有嗎🥹」漏網走 AI＋轉真人；
   // 整句恰為同一進度短語重複兩次也歸 progress（與單則靜默設計一致）。
   const half = text.length % 2 === 0 ? text.slice(0, text.length / 2) : "";

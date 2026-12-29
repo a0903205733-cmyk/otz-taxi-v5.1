@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { classifyNonLocationPhrase } from "../src/parser.js";
 import { isHumanServiceRequest, shouldEscalateByRule } from "../src/ai.js";
 
-// v5.11.62 每日檢討（2026-12-27，依 12-26 12:32–12-27 07:53 去識別化紀錄）：
+// v5.11.64 每日檢討（2026-12-27，依 12-26 12:32–12-27 07:53 去識別化紀錄）：
 // (1) 客人「有點久」被當上車地點驗證、計第二次失敗誤報無法確認地點；
 //     「有車子嗎」漏網走 AI。整句錨定歸 progress 靜默。
 // (2) 「有人嗎」「請問有客服在嗎」是找真人，舊版走 AI 泛用回覆再轉；
@@ -17,10 +17,10 @@ import { isHumanServiceRequest, shouldEscalateByRule } from "../src/ai.js";
 
 const server = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
 
-test("v5.11.62 version", () => {
+test("v5.11.64 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.62");
+  assert.equal(pkg.version, "5.11.64");
 });
 
 test("waiting phrases are progress, not locations", () => {

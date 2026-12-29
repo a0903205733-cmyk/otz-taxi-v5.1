@@ -1877,7 +1877,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.62 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.64 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1938,7 +1938,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.62",
+    version: "5.11.64",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1963,7 +1963,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.62",
+      backendVersion: "5.11.64",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -3010,6 +3010,20 @@ async function handleText(event) {
         clearRideForm: Boolean(pendingRideFormForPickup),
         clearRideConfirmation: Boolean(rideConfirmation) });
   }
+  // v5.11.64 每日檢討：客人只補下車地點（「地址下車」「下大寮」
+  // 「下車：X」）而上車尚未確認時，舊版把下車地點當上車驗證、
+  // 回「無法確認上車地點」還計入上車失敗次數。改為先驗證並記下
+  // 下車地點、請客人補上車（await-pickup）；已有待確認叫車或
+  // 已確認上車等下車時不攔截，維持原流程。
+  if (earlyForm.destination && !earlyForm.pickup &&
+      event.source?.type === "user" && !rideConfirmation &&
+      !awaitingDestination &&
+      typeof handleDestinationOnlyLocation === "function") {
+    return handleDestinationOnlyLocation(event, earlyForm.destination, {
+      passengers: parseRideRequest(incomingText).passengers,
+      clearRideForm: Boolean(pendingRideFormForPickup)
+    });
+  }
   const vehicleSignal = parseVehicleRequirement(incomingText);
   if (rideConfirmation && vehicleSignal && !hasLabeledForm) {
     // 待確認時指定/詢問車型或人數：更新加價後總價，pending 狀態保留。
@@ -3827,6 +3841,7 @@ async function replyEscalationByRule(event, incomingText, rideConfirmation) {
     console.error("Rule escalation human handoff failed:", error);
   }
   const topic = /來回|再回來/u.test(incomingText) ? "來回"
+    : /(?:到|去)[^，。！？\n]{1,24}?再(?:到|去)|中途(?:停|去|接|買)|多(?:個)?停點/u.test(incomingText) ? "多停點行程"
     : /包車/u.test(incomingText) ? "包車"
     : /應徵|地區[：:]/u.test(incomingText) ? "應徵資料" : "";
   const head = topic
@@ -4083,6 +4098,57 @@ async function handleSingleAddressPickup(event, address, options = {}) {
         ? "single_pickup_received" : "single_address_pickup_received" } } });
 }
 
+// v5.11.64：只給下車地點（無預約時間）——先驗證下車、記下等上車。
+// 驗證失敗回下車地點錯誤（不是上車），連續失敗第 2 次轉真人，
+// 與單一上車地點的失敗處理一致。
+async function handleDestinationOnlyLocation(event, destination, options = {}) {
+  let verified;
+  try {
+    verified = await validateLocation(destination, process.env.GOOGLE_MAPS_API_KEY);
+  } catch (error) {
+    const diagnostics = { ...(error.diagnostics || { reason: "destination_unverified" }),
+      side: "destination" };
+    locationDiagnosticsByEvent.set(event, diagnostics);
+    const failures = typeof noteLocationValidationFailure === "function"
+      ? noteLocationValidationFailure(event) : 1;
+    if (failures >= 2) {
+      if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
+      if (typeof clearPendingRideFormReply === "function") clearPendingRideFormReply(event);
+      try {
+        if (typeof startHumanHandoff === "function" &&
+            typeof getLineSourceKey === "function") {
+          await startHumanHandoff(getLineSourceKey(event),
+            "location-validation-unresolved");
+        }
+      } catch (handoffError) {
+        console.error("Location validation human handoff failed:", handoffError);
+      }
+      return reply(event.replyToken,
+        "不好意思，我還是無法確認您的下車地點，已轉真人客服協助，請稍等喔，不用再重傳地址了。",
+        { event, meta: { diagnostics: { ...diagnostics,
+          reason: "location_validation_escalated", failures } } });
+    }
+    return reply(event.replyToken,
+      `目前無法確認下車地點「${destination}」，請提供鄉鎮市區＋完整名稱或地址（路名與門牌），或傳 Google Maps 連結、LINE 定位給我。`,
+      { event, meta: { diagnostics } });
+  }
+  if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
+  const label = destination;
+  verified = { ...verified, query: label };
+  if (options.clearRideForm) clearPendingRideFormReply(event);
+  const key = getRideConfirmationKey(event);
+  if (key) pendingMapsPickups.set(key, {
+    verified, label, createdAt: Date.now(), source: "destination-only",
+    step: "await-pickup",
+    destinationVerified: verified,
+    destinationLabel: label,
+    seed: { passengers: options.passengers || null, rideTime: "" }
+  });
+  return reply(event.replyToken,
+    `收到下車地點：${label}。請提供上車地點，我幫您試算車資。`,
+    { event, meta: { diagnostics: { reason: "destination_only_received" } } });
+}
+
 // 預約時間＋單一未標籤地點：地點可能上車也可能下車，先記下時間與地點
 // 並詢問方向與另一邊地點，不要直接誤判為上車。
 async function handleReservationSingleLocation(event, candidate, options = {}) {
@@ -4162,7 +4228,8 @@ async function completeReservationRoute(event, pending, parsedInput, incomingTex
     rideTime: parsedInput.rideTime || pending.seed?.rideTime || "",
     scheduledAt: parsedInput.scheduledAt || pending.seed?.scheduledAt || null,
     isReservation: parsedInput.isReservation ?? pending.seed?.isReservation,
-    rideDetails: parsedInput.rideDetails || "預約地點由客人補齊確認"
+    rideDetails: parsedInput.rideDetails ||
+      (pending.seed?.rideTime ? "預約地點由客人補齊確認" : "地點由客人分次補齊確認")
   };
   clearPendingMapsPickup(event);
   const timedParsed = attachRideTime(event, parsed, incomingText);
@@ -4331,7 +4398,8 @@ async function handleReservationAwaitPickup(event, pending, incomingText) {
   if (/^(?:取消|不用了|不要了|先不用)[。!！~～\s]*$/u.test(input)) {
     clearPendingMapsPickup(event);
     clearPendingRideTime(event);
-    return reply(event.replyToken, "已取消這筆預約詢問。");
+    return reply(event.replyToken,
+      pending.seed?.rideTime ? "已取消這筆預約詢問。" : "已取消這筆叫車詢問。");
   }
   const form = parseRideFormSubmission(input);
   const parsedText = parseRideRequest(input);
@@ -4345,7 +4413,7 @@ async function handleReservationAwaitPickup(event, pending, incomingText) {
     extractSingleAddressPickup(input);
   if (!candidate) {
     return reply(event.replyToken,
-      `下車地點是「${pending.destinationLabel}」，預約時間：${pending.seed?.rideTime || ""}。\n請提供上車地點，我幫您試算車資。`);
+      `下車地點是「${pending.destinationLabel}」${pending.seed?.rideTime ? `，預約時間：${pending.seed.rideTime}` : ""}。\n請提供上車地點，我幫您試算車資。`);
   }
   let pickupVerified;
   try {
@@ -9471,7 +9539,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.62",
+    version: "5.11.64",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -9937,7 +10005,7 @@ function logIncomingMessage(event) {
 
 async function logOutgoingMessages({ to = null, event = null, messages = [], senderType = "bot", orderId = null, meta = {}, fleet = null } = {}) {
   const contextEvent = event || lineEventContext.getStore() || null;
-  // v5.11.62 每日檢討：push 有明確收件者 to 時，紀錄歸屬必須依 to，
+  // v5.11.64 每日檢討：push 有明確收件者 to 時，紀錄歸屬必須依 to，
   // 不可依觸發事件 context——派單群組訊息曾被記到客人私訊對話，
   // 每日檢討誤判派單內容推給客人（實際 push 收件者是群組）。
   const info = to
