@@ -10,7 +10,7 @@ const at = (needle) => {
   return i;
 };
 
-test("v5.11.64 版號", () => assert.equal(pkg.version, "5.11.68"));
+test("v5.11.64 版號", () => assert.equal(pkg.version, "5.11.69"));
 
 test("v5.11.64 排列模式：桌面雙欄儀表板＋管理工具雙欄", () => {
   for (const s of [

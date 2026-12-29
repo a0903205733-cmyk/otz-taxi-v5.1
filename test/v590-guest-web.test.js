@@ -29,7 +29,7 @@ const guestPage = fs.readFileSync(
 const adminPage = fs.readFileSync(
   new URL("../public/admin/index.html", import.meta.url), "utf8");
 
-test("version 5.9.1", () => assert.equal(pkg.version, "5.11.68"));
+test("version 5.9.1", () => assert.equal(pkg.version, "5.11.69"));
 
 test("guest entry defaults closed, admin switch opens", () => {
   assert.equal(parseGuestConfig({}, {}).enabled, false);

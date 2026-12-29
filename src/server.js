@@ -344,14 +344,17 @@ const LINE_MUTED_SOURCES_SETTING = "muted_line_sources";
 const HUMAN_ONLY_CUSTOMERS_SETTING = "human_only_customers";
 const TEST_DISPATCH_USERS_SETTING = "test_dispatch_users";
 const BOT_PAUSED_CUSTOMERS_SETTING = "bot_paused_customers";
-const MANUAL_CHAT_ACTIVE_MS = 2 * 60 * 60 * 1000;
+// v5.11.69：手動聊天旗標有效期與轉真人靜音一致 5 分鐘（原 2 小時
+// 會讓旗標路徑靜音遠超過使用者定的 5 分鐘；standby 期間客人每則
+// 訊息都會刷新旗標時間戳，滑動效果不變）。
+const MANUAL_CHAT_ACTIVE_MS = 5 * 60 * 1000;
 // v5.11.45 手動聊天插話根因：舊值 3 分鐘。2026-12-25 14:46
 // 轉真人靜音約 14:49 到期，真人手動聊天（一次 60 分鐘）還在
 // 進行，14:53 客人「耶 太感謝了」機器人就插話重新評估轉真人。
 // OA 後台手動聊天不會讓 webhook 事件變 mode:"standby"（standby
 // 是 module channel 概念），機器人唯一能靠的就是轉真人靜音，
 // 時長必須涵蓋手動聊天一次的長度，故當時改 60 分鐘；
-// v5.11.68 使用者指定改回 5 分鐘（滑動延長保留，每則訊息
+// v5.11.69 使用者指定改回 5 分鐘（滑動延長保留，每則訊息
 // 重新起算 5 分鐘），其他不動。反方向防護：
 // 靜音只限該客人、settings 存到期時間（重啟不永久靜音）、
 // 客人明確叫車關鍵字或恢復關鍵字可立即解除、到期只解除
@@ -1661,7 +1664,7 @@ function toggleHumanOnlyList(list, fleet, userId, enabled) {
     ? [...new Set([...entries, key])]
     : entries.filter(entry => entry !== key);
 }
-// 測試派單授權名單（v5.11.68）：settings test_dispatch_users 存
+// 測試派單授權名單（v5.11.69）：settings test_dispatch_users 存
 // ["otz:Uxxx"]，後台客人卡開關；本人帳號由此授權，不寫死 userId。
 function isTestDispatchListed(settings, fleet, userId) {
   const key = humanOnlyCustomerKey(fleet, userId);
@@ -1745,8 +1748,9 @@ async function isBotPausedLineCustomer(event) {
     return false;
   }
 }
-// 真人手動聊天進行中：customers.is_manual_chat=true 且更新時間在 2 小時內
-// （LINE 手動聊天一次 60 分鐘，留緩衝；無時間戳視為進行中）。
+// 真人手動聊天進行中：customers.is_manual_chat=true 且更新時間在
+// 5 分鐘內（v5.11.69 與轉真人靜音一致；無時間戳視為已過期，
+// 不可永久靜音）。
 // v5.11.1 緊急修復：is_manual_chat=false 一律非手動聊天，不可再以
 // manual_chat_updated_at 近期更新判定——v5.8.2 起每則 mode:"active"
 // 正常訊息都會 syncManualChatFlag(false) 寫入新時間戳，舊判定把
@@ -1754,8 +1758,7 @@ async function isBotPausedLineCustomer(event) {
 function isManualChatActive(customer, nowMs = Date.now()) {
   if (!customer || !customer.is_manual_chat) return false;
   const updatedMs = Date.parse(customer.manual_chat_updated_at || "");
-  const recent = Number.isFinite(updatedMs) && nowMs - updatedMs <= MANUAL_CHAT_ACTIVE_MS;
-  return !Number.isFinite(updatedMs) || recent;
+  return Number.isFinite(updatedMs) && nowMs - updatedMs <= MANUAL_CHAT_ACTIVE_MS;
 }
 async function isManualChatLineCustomer(event) {
   if (event?.source?.type !== "user" || !event.source.userId) return false;
@@ -1889,7 +1892,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.68 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.69 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1950,7 +1953,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.68",
+    version: "5.11.69",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1975,7 +1978,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.68",
+      backendVersion: "5.11.69",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2343,7 +2346,7 @@ async function handleLineEventInner(event) {
   if (event.source?.type === "user" && event.mode === "active") {
     // v5.11.44：active 只代表手動聊天結束。僅當靜音是 standby/
     // 手動聊天造成時才解除；轉真人（AI/規則/關鍵字/付款等）靜音
-    // 保留到到期（v5.11.68 起 5 分鐘）或恢復/明確叫車關鍵字。
+    // 保留到到期（v5.11.69 起 5 分鐘）或恢復/明確叫車關鍵字。
     // 來源不明（重啟後名單殘留）不清除——名單帶到期時間
     // （v5.11.2），最多擋到到期，不會重演 12-22 整天靜音事故。
     const handoffReason = typeof humanHandoffReasons !== "undefined" ? (humanHandoffReasons.get(sourceKey) || "") : "";
@@ -2682,7 +2685,7 @@ async function handleText(event) {
   const normalizedIncomingText = /^[１２12][。!！~～\s]*$/u.test(rawIncomingText)
     ? rawIncomingText.normalize("NFKC").replace(/[。!！~～\s]/gu, "")
     : rawIncomingText;
-  // v5.11.68：開頭「測試單」剝除標記後照常解析路線，標記帶進訂單，
+  // v5.11.69：開頭「測試單」剝除標記後照常解析路線，標記帶進訂單，
   // 派單時只派測試單群組（其餘群組不派）。
   const testOrderPrefix = (typeof stripTestOrderPrefix === "function" ? stripTestOrderPrefix : (text => ({ isTest: false, text: String(text || "") })) )(normalizedIncomingText);
   const incomingText = testOrderPrefix.isTest
@@ -9605,7 +9608,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.68",
+    version: "5.11.69",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10404,7 +10407,7 @@ function formatCapturedLineMessage(values) {
 }
 
 async function pushOrderToDispatchGroup(order) {
-  // v5.11.68：測試單只派測試單群組，其餘群組不派（所有入口共用）。
+  // v5.11.69：測試單只派測試單群組，其餘群組不派（所有入口共用）。
   const groupIds = (typeof getDispatchGroupIdsForOrder === "function" ? getDispatchGroupIdsForOrder : ((order, ids) => ids))(order, getDispatchGroupIds());
   if (!groupIds.length || !order) return false;
 
@@ -10710,7 +10713,7 @@ async function dispatchTestOrder(event, incomingText = "") {
   }
 }
 
-// v5.11.68：測試單不 @全部人。測試單群組、options.isTest、
+// v5.11.69：測試單不 @全部人。測試單群組、options.isTest、
 // 測試單訂單（取消/App 接走等後續通知）一律不加 @All，
 // 一般訂單派正式群組維持 @All；專用群組原本就不 @All。
 function dispatchMentionAllForGroup(groupId, options = {}) {
@@ -11474,10 +11477,24 @@ function parseMutedLineSources(value, nowMs = Date.now()) {
     : (value && typeof value === "object"
       ? Object.entries(value).map(([key, v]) => ({ key, until: v?.until || v }))
       : []);
+  // v5.11.69 根因修復：v5.11.68 只把「新」靜音改 5 分鐘，部署前
+  // 已寫進 settings 的舊到期時間仍是觸發+60 分鐘（2026-12-30
+  // 07:00 轉真人、07:11 部署 5 分鐘版，舊到期約 08:00，客人
+  // 07:14/07:24/07:33 傳訊全被擋）。新版靜音到期永遠在寫入後
+  // 5 分鐘內，故剩餘 >5 分鐘（+30 秒容差）必為舊版 60 分鐘
+  // 到期：回推起始＝until-60 分鐘，改套起始+5 分鐘＝until-55
+  // 分鐘，已過就直接恢復；剛觸發未滿 5 分鐘的只縮短剩餘。
+  // setLineSourceMuted 寫回時會把換算後到期持久化。
+  const resumeMs = typeof HUMAN_HANDOFF_AUTO_RESUME_MS === "number"
+    ? HUMAN_HANDOFF_AUTO_RESUME_MS : 5 * 60 * 1000;
+  const legacyMs = 60 * 60 * 1000;
   for (const entry of entries) {
     if (!entry || typeof entry !== "object") continue;
     const key = String(entry.key || "").trim();
-    const untilMs = Date.parse(entry.until || "");
+    let untilMs = Date.parse(entry.until || "");
+    if (Number.isFinite(untilMs) && untilMs - nowMs > resumeMs + 30 * 1000) {
+      untilMs -= legacyMs - resumeMs;
+    }
     if (key && Number.isFinite(untilMs) && untilMs > nowMs) map.set(key, untilMs);
   }
   return map;
@@ -11496,7 +11513,7 @@ async function isLineSourceMuted(sourceKey) {
 async function startHumanHandoff(sourceKey, reason) {
   if (!sourceKey) return;
   if (typeof humanHandoffReasons !== "undefined") humanHandoffReasons.set(sourceKey, String(reason || ""));
-  // 到期 = 現在+5 分鐘（v5.11.68），但同一靜音期總長不超過
+  // 到期 = 現在+5 分鐘（v5.11.69），但同一靜音期總長不超過
   // 2 小時上限（重複觸發 standby/再次轉真人不重置上限錨點）。
   const nowMs = Date.now();
   const maxSilenceMs = typeof HUMAN_HANDOFF_MAX_SILENCE_MS === "number"

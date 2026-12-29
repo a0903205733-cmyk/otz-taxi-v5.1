@@ -11,7 +11,7 @@ import { isRideRequestOnlyText } from "../src/parser.js";
 // 插話評估轉真人。根因：轉真人靜音只有 3 分鐘（約 14:49 到期），
 // 遠短於手動聊天一次 60 分鐘。修復：靜音 60 分鐘＋客人繼續
 // 傳訊滑動延長（總上限 2 小時）、明確叫車關鍵字可解除；
-// v5.11.68 使用者指定靜音改 5 分鐘，滑動延長保留（每則訊息
+// v5.11.69 使用者指定靜音改 5 分鐘，滑動延長保留（每則訊息
 // 重新起算 5 分鐘），總上限與其他機制不動。
 // standby/AI 全路徑靜音、到期不主動發訊。
 
@@ -49,10 +49,10 @@ function handoffContext(extra = {}) {
 test("v5.11.47 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.68");
+  assert.equal(pkg.version, "5.11.69");
 });
 
-test("handoff silence is 5 minutes, capped at 2 hours (v5.11.68)", () => {
+test("handoff silence is 5 minutes, capped at 2 hours (v5.11.69)", () => {
   assert.match(server, /const HUMAN_HANDOFF_AUTO_RESUME_MS = 5 \* 60 \* 1000;/u);
   assert.match(server, /const HUMAN_HANDOFF_MAX_SILENCE_MS = 2 \* 60 \* 60 \* 1000;/u);
   assert.doesNotMatch(server, /const HUMAN_HANDOFF_AUTO_RESUME_MS = 60 \* 60/u);

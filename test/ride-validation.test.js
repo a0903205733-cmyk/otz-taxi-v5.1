@@ -1348,7 +1348,7 @@ test("test orders reach only the test group", async t => {
   assert.equal(requests.length, 1);
   assert.equal(requests[0].to, "C0a3744b616c726b4dbea17e6378196ee");
   const message = requests[0].messages[0];
-  // v5.11.68：測試單不 @全部人，純文字、無 {all} substitution。
+  // v5.11.69：測試單不 @全部人，純文字、無 {all} substitution。
   assert.equal(message.type, "text");
   assert.match(message.text, /^【OTZ車隊】測試單 OTZ-123 60\/20\/2/u);
   assert.equal(message.substitution, undefined);

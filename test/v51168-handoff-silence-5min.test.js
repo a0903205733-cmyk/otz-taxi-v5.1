@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-// v5.11.68：使用者指定轉真人靜音 60 分鐘改 5 分鐘，其他不動
+// v5.11.69：使用者指定轉真人靜音 60 分鐘改 5 分鐘，其他不動
 // （滑動延長保留、每則訊息重新起算 5 分鐘、總上限 2 小時、
 // 手動聊天旗標 2 小時、明確叫車解除、到期不主動發訊皆不變）。
 
@@ -17,16 +17,16 @@ function loadFunction(context, name) {
   vm.runInContext(server.slice(start, next < 0 ? undefined : start + 1 + next), context);
 }
 
-test("v5.11.68 version", () => {
+test("v5.11.69 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.68");
+  assert.equal(pkg.version, "5.11.69");
 });
 
-test("only the silence duration changed: 5min, cap/manual flag unchanged", () => {
+test("silence duration 5min, cap unchanged, manual flag aligned in v5.11.69", () => {
   assert.match(server, /const HUMAN_HANDOFF_AUTO_RESUME_MS = 5 \* 60 \* 1000;/u);
   assert.match(server, /const HUMAN_HANDOFF_MAX_SILENCE_MS = 2 \* 60 \* 60 \* 1000;/u);
-  assert.match(server, /const MANUAL_CHAT_ACTIVE_MS = 2 \* 60 \* 60 \* 1000;/u);
+  assert.match(server, /const MANUAL_CHAT_ACTIVE_MS = 5 \* 60 \* 1000;/u); // v5.11.69 對齊 5 分鐘
 });
 
 test("each customer message re-times silence to now+5min (sliding kept)", async () => {

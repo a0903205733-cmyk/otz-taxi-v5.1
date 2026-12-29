@@ -110,7 +110,7 @@ test("manual chat active window: recent flag holds, stale flag releases", () => 
     { is_manual_chat: true, manual_chat_updated_at: "2026-12-20T13:00:00Z" }, now), true);
   assert.equal(context.isManualChatActive(
     { is_manual_chat: true, manual_chat_updated_at: "2026-12-20T08:00:00Z" }, now), false);
-  assert.equal(context.isManualChatActive({ is_manual_chat: true }, now), true);
+  assert.equal(context.isManualChatActive({ is_manual_chat: true }, now), false); // v5.11.69 無時間戳視為過期，不永久靜音
   // v5.11.2：false 一律非手動聊天（active 同步寫新時間戳不可誤判靜音）
   assert.equal(context.isManualChatActive(
     { is_manual_chat: false, manual_chat_updated_at: "2026-12-20T12:50:00Z" }, now), false);

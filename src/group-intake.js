@@ -17,7 +17,7 @@ export function sanitizeDispatchField(value) {
     .trim();
 }
 
-// v5.11.68：測試單專用群組（使用者 2026-12-30 指定）。
+// v5.11.69：測試單專用群組（使用者 2026-12-30 指定）。
 // 開頭是「測試單」的訂單只派這個群組，其餘派單群組不派；
 // 一般訂單也不派進測試群組，避免測試/正式互相干擾。
 export const TEST_DISPATCH_GROUP_ID = "C0a3744b616c726b4dbea17e6378196ee";
@@ -145,7 +145,7 @@ export function parseIntakeMention(event, mainBotId) {
       invalid: command !== "取消" || orderIds.length > 1 };
   }
   if (isIntakeFollowUp(text)) return null;
-  // v5.11.68：@車隊 測試單 … 只派測試單群組；標記剝除後再解析路線。
+  // v5.11.69：@車隊 測試單 … 只派測試單群組；標記剝除後再解析路線。
   const testPrefix = stripTestOrderPrefix(text.trim());
   const orderText = testPrefix.isTest ? testPrefix.text : text.trim();
   if (!orderText) return null;
