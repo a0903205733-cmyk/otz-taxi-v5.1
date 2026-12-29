@@ -49,7 +49,7 @@ function handoffContext(extra = {}) {
 test("v5.11.47 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.70");
+  assert.equal(pkg.version, "5.11.71");
 });
 
 test("handoff silence is 5 minutes, capped at 2 hours (v5.11.69)", () => {

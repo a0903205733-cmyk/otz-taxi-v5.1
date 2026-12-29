@@ -1892,7 +1892,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.70 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.71 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1953,7 +1953,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.70",
+    version: "5.11.71",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1978,7 +1978,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.70",
+      backendVersion: "5.11.71",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2018,9 +2018,21 @@ app.post("/api/review/validate-addresses", express.json({ limit: "1mb" }), async
     } catch (error) {
       const reason = error?.diagnostics?.reason || error?.message || "unknown";
       const notFragment = /not a location fragment/u.test(reason);
+      // v5.11.71：附去識別化閘門計數，檢討可直接看出卡在哪一閘門，
+      // 不含地址/名稱/客人資料。
+      const dg = error?.diagnostics || {};
       results.push({ index: i, status: notFragment ? "invalid" : "not_found",
-        kind: error?.diagnostics?.query_kind || null, reason: String(reason).slice(0, 120),
-        cached: Boolean(error?.diagnostics?.cached) });
+        kind: dg.query_kind || null, reason: String(reason).slice(0, 120),
+        cached: Boolean(dg.cached),
+        diagnostics: { alias: Boolean(dg.alias),
+          candidate_count: dg.candidate_count ?? null,
+          area_match_count: dg.area_match_count ?? null,
+          name_match_count: dg.name_match_count ?? null,
+          type_match_count: dg.type_match_count ?? null,
+          street_match_count: dg.street_match_count ?? null,
+          qualified_count: dg.qualified_count ?? null,
+          best_score: dg.best_score ?? null,
+          side: dg.side || null } });
     }
     await new Promise(resolve => setTimeout(resolve, 120));
   }
@@ -9608,7 +9620,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.70",
+    version: "5.11.71",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10657,8 +10669,14 @@ async function dispatchTestOrder(event, incomingText = "") {
   const routeText = String(incomingText || "")
     .replace(/^測試派單[，,、:：\s]*/u, "")
     .trim();
-  const parsed = await getVerifiedRideInput(parseRideRequest(routeText));
-  if (!parsed) return reply(event.replyToken, "測試單尚未建立：請在「測試派單」後提供可辨識的上車地點，可另附下車地點。");
+  const parsed = await getVerifiedRideInput(parseRideRequest(routeText), event);
+  if (!parsed) {
+    // v5.11.71：失敗診斷存 meta，每日檢討看得到閘門計數（去識別化）。
+    const diagnostics = typeof locationDiagnosticsByEvent !== "undefined"
+      ? locationDiagnosticsByEvent.get(event) : null;
+    return reply(event.replyToken, "測試單尚未建立：請在「測試派單」後提供可辨識的上車地點，可另附下車地點。",
+      diagnostics ? { event, meta: { diagnostics } } : { event });
+  }
   const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
   const pickup = parsed.pickup;
   const destination = parsed.destination || "尚未提供";

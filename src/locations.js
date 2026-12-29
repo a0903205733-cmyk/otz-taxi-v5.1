@@ -41,7 +41,7 @@ const PLACE_TYPES = new Set([
   "airport", "international_airport", "market", "primary_school",
   "secondary_school", "educational_institution",
   "bus_station", "bus_stop", "train_station", "subway_station",
-  "transportation_service",
+  "transportation_service", "transit_depot", "transit_stop", "light_rail_station",
   "transit_station", "ferry_terminal", "taxi_stand", "hospital", "doctor",
   "pharmacy", "school", "university", "library", "museum", "tourist_attraction",
   "park", "national_park", "amusement_park", "zoo", "aquarium", "stadium",
@@ -82,7 +82,7 @@ const LANDMARK_ALIASES = [
     names: ["慈惠", "慈惠醫專", "慈惠醫護管理專科學校", "慈惠醫護專科學校"]
   },
   {
-    name: "新左營車站", city: "高雄市", district: "左營區", types: ["train_station", "transportation_service"],
+    name: "新左營車站", city: "高雄市", district: "左營區", types: ["train_station", "transit_station", "transportation_service", "subway_station", "light_rail_station", "transit_depot", "transit_stop"],
     streetAddress: "站前北路1號", resultNames: ["新左營"],
     names: ["新左營", "新左營火車站", "新左營車站", "新左營站", "台鐵新左營站", "台鐵新左營車站"]
   },
@@ -98,7 +98,7 @@ const LANDMARK_ALIASES = [
     // name_match 5、area_match 8、qualified 0）。門牌 105/107 同站區
     // （107 為捷運站址），都接受；台鐵新左營站前北路仍靠門牌區隔。
     name: "高鐵左營站", city: "高雄市", district: "左營區",
-    types: ["train_station", "transit_station", "transportation_service"],
+    types: ["train_station", "transit_station", "transportation_service", "subway_station", "light_rail_station", "transit_depot", "transit_stop"],
     resultNames: ["左營", "左營站"],
     streetAddresses: ["高鐵路105號", "高鐵路107號", "高鐵路105", "高鐵路107"],
     names: ["高鐵", "左營高鐵", "左營高鐵站", "左營高鐵車站", "高鐵左營", "高鐵左營站", "高鐵左營車站", "台灣高鐵左營站", "台灣高鐵左營車站"]
@@ -112,7 +112,7 @@ const LANDMARK_ALIASES = [
     names: ["東港碼頭", "東港渡船碼頭", "東港渡輪碼頭", "東琉線搭船處", "東琉線碼頭", "東琉線船運服務中心"]
   },
   ...[["枋寮", "枋寮鄉"], ["林邊", "林邊鄉"], ["屏東", "屏東市"], ["潮州", "潮州鎮"]].map(([name, district]) => ({
-    name: `${name}車站`, city: "屏東縣", district, types: ["train_station", "transit_station", "transportation_service"],
+    name: `${name}車站`, city: "屏東縣", district, types: ["train_station", "transit_station", "transportation_service", "subway_station", "light_rail_station", "transit_depot", "transit_stop"],
     names: [`${name}火車站`, `${name}車站`, `${name}站`, `台鐵${name}車站`, `台鐵${name}站`]
   })),
   // 以下別名來自 2026-12-20 歷史對話學習（243 檔去識別化統計）：只加公共
@@ -120,15 +120,15 @@ const LANDMARK_ALIASES = [
   // 地址與門牌不進別名表。
   {
     // 客人常寫「南洲」（歷史 7 次），台鐵站名為南州車站，兩種寫法都收。
-    name: "南州車站", city: "屏東縣", district: "南州鄉", types: ["train_station", "transit_station", "transportation_service"],
+    name: "南州車站", city: "屏東縣", district: "南州鄉", types: ["train_station", "transit_station", "transportation_service", "subway_station", "light_rail_station", "transit_depot", "transit_stop"],
     names: ["南州火車站", "南州車站", "南州站", "南洲火車站", "南洲車站", "南洲站", "台鐵南州站"]
   },
   {
-    name: "西勢車站", city: "屏東縣", district: "竹田鄉", types: ["train_station", "transit_station", "transportation_service"],
+    name: "西勢車站", city: "屏東縣", district: "竹田鄉", types: ["train_station", "transit_station", "transportation_service", "subway_station", "light_rail_station", "transit_depot", "transit_stop"],
     names: ["西勢火車站", "西勢車站", "西勢站", "台鐵西勢站"]
   },
   {
-    name: "佳冬車站", city: "屏東縣", district: "佳冬鄉", types: ["train_station", "transit_station", "transportation_service"],
+    name: "佳冬車站", city: "屏東縣", district: "佳冬鄉", types: ["train_station", "transit_station", "transportation_service", "subway_station", "light_rail_station", "transit_depot", "transit_stop"],
     names: ["佳冬火車站", "佳冬車站", "佳冬站", "台鐵佳冬站"]
   },
   {
@@ -1077,7 +1077,8 @@ function landmarkAliasMatch(alias, place) {
   const genericPrimary = ["point_of_interest", "establishment", "premise", "political",
     undefined, null].includes(place.primaryType);
   const typesIndex = alias.types.findIndex(type => place.types?.includes(type));
-  const displayName = normalize(place.displayName?.text);
+  const displayName = normalize(String(place.displayName?.text || "")
+    .replace(/[（(][^）)]*[）)]/gu, ""));
   // v5.11.17：顯示名帶縣市/立別/通用全稱（屏東縣立東光國民小學）
   // 與別名核心（東光國小）等價時也算名稱吻合；地區/類型/街道門牌
   // 仍須全符合，周邊商家（核心多出店名）不因剝前綴而混入。
@@ -1121,12 +1122,33 @@ function landmarkAliasMatch(alias, place) {
     (alias.streetAddress ? [alias.streetAddress] : []);
   const streetMatch = !streetOptions.length ||
     streetOptions.some(option => address.includes(normalize(option)));
+  // v5.11.71：部署 v5.11.70 後左營高鐵站仍失敗（線上 batch validate
+  // 新查左營高鐵/高鐵左營站皆 place name mismatch），證明真實候選
+  // primaryType 不是 transportation_service，類型清單逐一補永遠追不完。
+  // 別名有明確門牌時，名稱精確＋地區＋門牌三者全符合即身分證明，
+  // 強於 Google 類型標籤：未知/未收類型豁免，但明確錯誤類型
+  // （商家/停車/公車站等）仍拒絕，周邊商家靠名稱精確比對擋下。
+  const EXCLUDED_PRIMARY_TYPES = new Set(["restaurant", "cafe", "bakery", "bar",
+    "store", "shopping_mall", "supermarket", "convenience_store",
+    "department_store", "parking", "bus_station", "bus_stop", "gas_station", "lodging",
+    "hotel", "motel", "hostel", "bank", "pharmacy", "car_rental",
+    "car_repair", "real_estate_agency", "travel_agency"]);
+  const identityMatch = areaMatch && nameMatch && streetOptions.length > 0 &&
+    streetMatch && !EXCLUDED_PRIMARY_TYPES.has(place.primaryType);
+  // 地址完全沒寫街道門牌（只有縣市鄉鎮）時，名稱＋地區＋類型全符合
+  // 不因門牌缺席被擋；地址明寫其他門牌仍靠 streetMatch 區隔同名站。
+  const streetUnknown = streetOptions.length > 0 && !streetMatch &&
+    !/\d+(?:-\d+)?號/u.test(address);
   let score = 0;
   if (areaMatch && typeMatch && nameMatch && streetMatch) {
     // Prefer a railway station over a generic transit entry for the same name.
-    // 步距要小：別名 types 清單後段（如鎮海宮 primaryType=place_of_worship，
-    // index 3）仍須高於 NAME_THRESHOLD，否則地區/名稱/類型全符合也被擋下。
-    score = 1 - typeIndex * 0.02 - (primaryIndex < 0 ? 0.01 : 0);
+    // 步距要小且封頂：別名 types 清單後段（index>=3）仍須高於
+    // NAME_THRESHOLD，否則地區/名稱/類型全符合也被擋下。
+    score = 1 - Math.min(typeIndex, 3) * 0.02 - (primaryIndex < 0 ? 0.01 : 0);
+  } else if (identityMatch) {
+    score = 0.97;
+  } else if (areaMatch && typeMatch && nameMatch && streetUnknown) {
+    score = 0.96;
   }
   return { score, areaMatch, typeMatch, nameMatch, streetMatch };
 }
@@ -1260,7 +1282,13 @@ async function searchPlace(candidate, apiKey, relaxed = false) {
   const allowedType = alias ? best.score > 0 : relaxed
     ? (!place.primaryType || relaxedTypes.has(place.primaryType) ||
         place.types?.some(type => relaxedTypes.has(type)))
-    : (place.primaryType ? PLACE_TYPES.has(place.primaryType) :
+    : (place.primaryType && PLACE_TYPES.has(place.primaryType)) ||
+      // v5.11.71：泛型 primaryType（point_of_interest 等）改看 types 交集，
+      // 與別名路徑一致；具體不符類型（restaurant 等）仍拒絕。
+      (["point_of_interest", "establishment", "premise", "political"]
+        .includes(place.primaryType) &&
+        place.types?.some(type => PLACE_TYPES.has(type))) ||
+      (!place.primaryType &&
         place.types?.some(type => PLACE_TYPES.has(type)));
   if (!hasText(place.id) || !hasText(place.formattedAddress) || !allowedType ||
       !inServiceArea(place.addressComponents || [], place.formattedAddress, place.location)) {
