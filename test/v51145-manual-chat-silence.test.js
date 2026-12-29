@@ -10,7 +10,9 @@ import { isRideRequestOnlyText } from "../src/parser.js";
 // 機器人回＋轉真人；之後靜音；14:53「耶 太感謝了」機器人又
 // 插話評估轉真人。根因：轉真人靜音只有 3 分鐘（約 14:49 到期），
 // 遠短於手動聊天一次 60 分鐘。修復：靜音 60 分鐘＋客人繼續
-// 傳訊滑動延長（總上限 2 小時）、明確叫車關鍵字可解除、
+// 傳訊滑動延長（總上限 2 小時）、明確叫車關鍵字可解除；
+// v5.11.68 使用者指定靜音改 5 分鐘，滑動延長保留（每則訊息
+// 重新起算 5 分鐘），總上限與其他機制不動。
 // standby/AI 全路徑靜音、到期不主動發訊。
 
 const server = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
@@ -33,7 +35,7 @@ function handoffContext(extra = {}) {
     humanHandoffReasons: new Map(),
     humanHandoffStartedAt: new Map(),
     humanHandoffExpiryAt: new Map(),
-    HUMAN_HANDOFF_AUTO_RESUME_MS: 60 * 60 * 1000,
+    HUMAN_HANDOFF_AUTO_RESUME_MS: 5 * 60 * 1000,
     HUMAN_HANDOFF_MAX_SILENCE_MS: 2 * 60 * 60 * 1000,
     setLineSourceMuted: async (sourceKey, muted, untilMs) =>
       mutedCalls.push({ sourceKey, muted, untilMs }),
@@ -47,25 +49,25 @@ function handoffContext(extra = {}) {
 test("v5.11.47 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.67");
+  assert.equal(pkg.version, "5.11.68");
 });
 
-test("handoff silence is 60 minutes, capped at 2 hours (not 3 minutes)", () => {
-  assert.match(server, /const HUMAN_HANDOFF_AUTO_RESUME_MS = 60 \* 60 \* 1000;/u);
+test("handoff silence is 5 minutes, capped at 2 hours (v5.11.68)", () => {
+  assert.match(server, /const HUMAN_HANDOFF_AUTO_RESUME_MS = 5 \* 60 \* 1000;/u);
   assert.match(server, /const HUMAN_HANDOFF_MAX_SILENCE_MS = 2 \* 60 \* 60 \* 1000;/u);
-  assert.doesNotMatch(server, /HUMAN_HANDOFF_AUTO_RESUME_MS = 3 \* 60/u);
+  assert.doesNotMatch(server, /const HUMAN_HANDOFF_AUTO_RESUME_MS = 60 \* 60/u);
 });
 
-test("14:46 transfer still silenced at 14:53 (expiry ~60min out)", async () => {
+test("transfer silences ~5 minutes (expiry ~5min out)", async () => {
   const { context, mutedCalls } = handoffContext();
   const before = Date.now();
   await context.startHumanHandoff("otz:user:u1", "ai-escalate");
   assert.equal(mutedCalls.length, 1);
   assert.equal(mutedCalls[0].muted, true);
   const silenceMs = mutedCalls[0].untilMs - before;
-  // 7 分鐘後（14:53）仍在靜音期內，且不超過 60 分鐘
-  assert.ok(silenceMs > 7 * 60 * 1000, `silence ${silenceMs}ms`);
-  assert.ok(silenceMs <= 60 * 60 * 1000 + 1000, `silence ${silenceMs}ms`);
+  // 靜音約 5 分鐘：4 分鐘後仍靜音、7 分鐘後已到期
+  assert.ok(silenceMs > 4 * 60 * 1000, `silence ${silenceMs}ms`);
+  assert.ok(silenceMs <= 5 * 60 * 1000 + 1000, `silence ${silenceMs}ms`);
   await context.stopHumanHandoff("otz:user:u1");
 });
 
@@ -73,16 +75,18 @@ test("customer keeps messaging: silence slides, throttled, capped at 2h", async 
   const { context, mutedCalls } = handoffContext();
   const key = "otz:user:u2";
   const now = Date.now();
-  // 已靜音 50 分鐘、原到期剩 10 分鐘，客人又傳訊 -> 延長到 now+60
-  context.humanHandoffStartedAt.set(key, now - 50 * 60 * 1000);
-  context.humanHandoffExpiryAt.set(key, now + 10 * 60 * 1000);
+  // 已靜音 4 分鐘、原到期剩 1 分鐘，客人又傳訊 -> 重新起算 now+5
+  context.humanHandoffStartedAt.set(key, now - 4 * 60 * 1000);
+  context.humanHandoffExpiryAt.set(key, now + 1 * 60 * 1000);
   assert.equal(await context.refreshHumanHandoffSilence(key), true);
   const extended = mutedCalls.at(-1).untilMs;
-  assert.ok(extended > now + 59 * 60 * 1000, "extended to ~now+60min");
-  // 立即再傳訊：延長不足 5 分鐘節流，不重複寫 settings
+  assert.ok(extended > now + 4 * 60 * 1000 + 59000, "extended to ~now+5min");
+  assert.ok(extended <= now + 5 * 60 * 1000 + 1000, "not beyond now+5min");
+  // 立即再傳訊：每則訊息重新起算 5 分鐘（到期往後推）
   const writes = mutedCalls.length;
-  assert.equal(await context.refreshHumanHandoffSilence(key), false);
-  assert.equal(mutedCalls.length, writes);
+  assert.equal(await context.refreshHumanHandoffSilence(key), true);
+  assert.equal(mutedCalls.length, writes + 1);
+  assert.ok(mutedCalls.at(-1).untilMs >= extended);
   // 已靜音 115 分鐘：只能延長到起始+2h（約 now+5min），不整天靜音
   context.humanHandoffStartedAt.set(key, now - 115 * 60 * 1000);
   context.humanHandoffExpiryAt.set(key, now + 1 * 60 * 1000);

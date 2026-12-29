@@ -25,10 +25,10 @@ function loadDispatchMention() {
   return context;
 }
 
-test("v5.11.67 version", () => {
+test("v5.11.68 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.67");
+  assert.equal(pkg.version, "5.11.68");
 });
 
 test("test orders never mention all, normal orders still do", () => {

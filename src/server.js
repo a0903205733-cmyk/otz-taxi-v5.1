@@ -350,11 +350,13 @@ const MANUAL_CHAT_ACTIVE_MS = 2 * 60 * 60 * 1000;
 // 進行，14:53 客人「耶 太感謝了」機器人就插話重新評估轉真人。
 // OA 後台手動聊天不會讓 webhook 事件變 mode:"standby"（standby
 // 是 module channel 概念），機器人唯一能靠的就是轉真人靜音，
-// 時長必須涵蓋手動聊天一次的長度，故改 60 分鐘。反方向防護：
+// 時長必須涵蓋手動聊天一次的長度，故當時改 60 分鐘；
+// v5.11.68 使用者指定改回 5 分鐘（滑動延長保留，每則訊息
+// 重新起算 5 分鐘），其他不動。反方向防護：
 // 靜音只限該客人、settings 存到期時間（重啟不永久靜音）、
 // 客人明確叫車關鍵字或恢復關鍵字可立即解除、到期只解除
 // 不主動發訊，不重演 12-22 整天靜音。
-const HUMAN_HANDOFF_AUTO_RESUME_MS = 60 * 60 * 1000;
+const HUMAN_HANDOFF_AUTO_RESUME_MS = 5 * 60 * 1000;
 // 滑動延長總上限：靜音期間客人繼續傳訊可延長，但從首次靜音
 // 起算最多 2 小時（與手動聊天旗標有效期一致），到期必恢復。
 const HUMAN_HANDOFF_MAX_SILENCE_MS = 2 * 60 * 60 * 1000;
@@ -1659,7 +1661,7 @@ function toggleHumanOnlyList(list, fleet, userId, enabled) {
     ? [...new Set([...entries, key])]
     : entries.filter(entry => entry !== key);
 }
-// 測試派單授權名單（v5.11.67）：settings test_dispatch_users 存
+// 測試派單授權名單（v5.11.68）：settings test_dispatch_users 存
 // ["otz:Uxxx"]，後台客人卡開關；本人帳號由此授權，不寫死 userId。
 function isTestDispatchListed(settings, fleet, userId) {
   const key = humanOnlyCustomerKey(fleet, userId);
@@ -1887,7 +1889,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.67 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.68 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1948,7 +1950,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.67",
+    version: "5.11.68",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1973,7 +1975,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.67",
+      backendVersion: "5.11.68",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2328,7 +2330,7 @@ async function handleLineEventInner(event) {
   // OA 後台「手動聊天」只停 LINE 內建自動回應，不會讓 webhook
   // 事件變 standby、真人回覆也不經 webhook 通知——手動聊天
   // 期間客人事件仍是 mode:"active"，機器人只能靠轉真人靜音
-  // （60 分鐘＋滑動延長）與手動聊天旗標不插話。
+  // （5 分鐘＋滑動延長）與手動聊天旗標不插話。
   // mode:"active" 代表機器人模式，清除殘留手動旗標。
   if (event.source?.type === "user" && event.mode === "standby") {
     await startHumanHandoff(sourceKey, "line-standby-mode").catch(() => {});
@@ -2341,7 +2343,7 @@ async function handleLineEventInner(event) {
   if (event.source?.type === "user" && event.mode === "active") {
     // v5.11.44：active 只代表手動聊天結束。僅當靜音是 standby/
     // 手動聊天造成時才解除；轉真人（AI/規則/關鍵字/付款等）靜音
-    // 保留到到期（v5.11.45 起 60 分鐘）或恢復/明確叫車關鍵字。
+    // 保留到到期（v5.11.68 起 5 分鐘）或恢復/明確叫車關鍵字。
     // 來源不明（重啟後名單殘留）不清除——名單帶到期時間
     // （v5.11.2），最多擋到到期，不會重演 12-22 整天靜音事故。
     const handoffReason = typeof humanHandoffReasons !== "undefined" ? (humanHandoffReasons.get(sourceKey) || "") : "";
@@ -2376,7 +2378,7 @@ async function handleLineEventInner(event) {
         await isCustomerFullySilenced(event)) {
       // v5.11.45：客人明確叫車關鍵字（我要叫車/我想叫車/叫車，
       // 可帶後續地點）可解除「轉真人靜音名單」，避免真人沒接手
-      // 時客人被鎖 60 分鐘叫不到車。手動聊天旗標進行中或司機
+      // 時客人被鎖叫不到車。手動聊天旗標進行中或司機
       // 已接單時不解除——那句話是講給真人/司機聽的，照常靜音。
       const explicitRideRequest = Boolean(gateText) &&
         ((typeof isRideRequestOnlyText === "function" &&
@@ -2680,7 +2682,7 @@ async function handleText(event) {
   const normalizedIncomingText = /^[１２12][。!！~～\s]*$/u.test(rawIncomingText)
     ? rawIncomingText.normalize("NFKC").replace(/[。!！~～\s]/gu, "")
     : rawIncomingText;
-  // v5.11.67：開頭「測試單」剝除標記後照常解析路線，標記帶進訂單，
+  // v5.11.68：開頭「測試單」剝除標記後照常解析路線，標記帶進訂單，
   // 派單時只派測試單群組（其餘群組不派）。
   const testOrderPrefix = (typeof stripTestOrderPrefix === "function" ? stripTestOrderPrefix : (text => ({ isTest: false, text: String(text || "") })) )(normalizedIncomingText);
   const incomingText = testOrderPrefix.isTest
@@ -9603,7 +9605,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.67",
+    version: "5.11.68",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10115,7 +10117,7 @@ function brandMessages(messages, fleet) {
 
 // v5.11.45 使用者定案保險：機器人只要說出轉接真人客服就自動停。
 // 任何回覆（reply/push）含轉真人/轉接客服/已轉真人/真人客服/
-// 人工客服/人工處理等字眼，送出成功後立即靜音該客人（60 分鐘，
+// 人工客服/人工處理等字眼，送出成功後立即靜音該客人（5 分鐘，
 // 滑動延長上限 2 小時，明確叫車/恢復關鍵字可解除），不依賴
 // 各路徑有沒有正確呼叫 startHumanHandoff。只靜音私訊客人，
 // 群組/房間訊息不靜音任何人。
@@ -10402,7 +10404,7 @@ function formatCapturedLineMessage(values) {
 }
 
 async function pushOrderToDispatchGroup(order) {
-  // v5.11.67：測試單只派測試單群組，其餘群組不派（所有入口共用）。
+  // v5.11.68：測試單只派測試單群組，其餘群組不派（所有入口共用）。
   const groupIds = (typeof getDispatchGroupIdsForOrder === "function" ? getDispatchGroupIdsForOrder : ((order, ids) => ids))(order, getDispatchGroupIds());
   if (!groupIds.length || !order) return false;
 
@@ -10708,7 +10710,7 @@ async function dispatchTestOrder(event, incomingText = "") {
   }
 }
 
-// v5.11.67：測試單不 @全部人。測試單群組、options.isTest、
+// v5.11.68：測試單不 @全部人。測試單群組、options.isTest、
 // 測試單訂單（取消/App 接走等後續通知）一律不加 @All，
 // 一般訂單派正式群組維持 @All；專用群組原本就不 @All。
 function dispatchMentionAllForGroup(groupId, options = {}) {
@@ -11494,7 +11496,7 @@ async function isLineSourceMuted(sourceKey) {
 async function startHumanHandoff(sourceKey, reason) {
   if (!sourceKey) return;
   if (typeof humanHandoffReasons !== "undefined") humanHandoffReasons.set(sourceKey, String(reason || ""));
-  // v5.11.45：到期 = 現在+60 分鐘，但同一靜音期總長不超過
+  // 到期 = 現在+5 分鐘（v5.11.68），但同一靜音期總長不超過
   // 2 小時上限（重複觸發 standby/再次轉真人不重置上限錨點）。
   const nowMs = Date.now();
   const maxSilenceMs = typeof HUMAN_HANDOFF_MAX_SILENCE_MS === "number"
