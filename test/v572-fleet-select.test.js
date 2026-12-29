@@ -25,9 +25,9 @@ const driverHtml = readFileSync(new URL("../public/driver/index.html", import.me
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
 test("version 5.7.5", () => {
-  assert.equal(pkg.version, "5.11.65");
-  assert.match(serverSource, /V5\.11\.65 is running/u);
-  assert.match(adminHtml, /V5\.11\.65/u);
+  assert.equal(pkg.version, "5.11.66");
+  assert.match(serverSource, /V5\.11\.66 is running/u);
+  assert.match(adminHtml, /V5\.11\.66/u);
   assert.ok(pkg.scripts.test.includes("test/v572-fleet-select.test.js"));
 });
 

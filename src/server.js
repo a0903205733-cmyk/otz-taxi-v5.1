@@ -342,6 +342,7 @@ const recentLineWebhookEvents = [];
 const lineEventContext = new AsyncLocalStorage();
 const LINE_MUTED_SOURCES_SETTING = "muted_line_sources";
 const HUMAN_ONLY_CUSTOMERS_SETTING = "human_only_customers";
+const TEST_DISPATCH_USERS_SETTING = "test_dispatch_users";
 const BOT_PAUSED_CUSTOMERS_SETTING = "bot_paused_customers";
 const MANUAL_CHAT_ACTIVE_MS = 2 * 60 * 60 * 1000;
 // v5.11.45 手動聊天插話根因：舊值 3 分鐘。2026-12-25 14:46
@@ -1658,6 +1659,15 @@ function toggleHumanOnlyList(list, fleet, userId, enabled) {
     ? [...new Set([...entries, key])]
     : entries.filter(entry => entry !== key);
 }
+// 測試派單授權名單（v5.11.66）：settings test_dispatch_users 存
+// ["otz:Uxxx"]，後台客人卡開關；本人帳號由此授權，不寫死 userId。
+function isTestDispatchListed(settings, fleet, userId) {
+  const key = humanOnlyCustomerKey(fleet, userId);
+  if (!key) return false;
+  const list = Array.isArray(settings?.[TEST_DISPATCH_USERS_SETTING])
+    ? settings[TEST_DISPATCH_USERS_SETTING] : [];
+  return list.map(normalizeHumanOnlyEntry).includes(key);
+}
 async function isHumanOnlyLineCustomer(event) {
   if (event?.source?.type !== "user" || !event.source.userId) return false;
   try {
@@ -1877,7 +1887,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.65 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.66 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1938,7 +1948,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.65",
+    version: "5.11.66",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1963,7 +1973,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.65",
+      backendVersion: "5.11.66",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2670,7 +2680,7 @@ async function handleText(event) {
   const normalizedIncomingText = /^[１２12][。!！~～\s]*$/u.test(rawIncomingText)
     ? rawIncomingText.normalize("NFKC").replace(/[。!！~～\s]/gu, "")
     : rawIncomingText;
-  // v5.11.65：開頭「測試單」剝除標記後照常解析路線，標記帶進訂單，
+  // v5.11.66：開頭「測試單」剝除標記後照常解析路線，標記帶進訂單，
   // 派單時只派測試單群組（其餘群組不派）。
   const testOrderPrefix = (typeof stripTestOrderPrefix === "function" ? stripTestOrderPrefix : (text => ({ isTest: false, text: String(text || "") })) )(normalizedIncomingText);
   const incomingText = testOrderPrefix.isTest
@@ -7738,6 +7748,7 @@ app.get("/api/admin/customers", adminAuth, async (req, res) => {
       customers, settings, latestMessages, orders,
       profileResolver: customerProfileResolver,
       isHumanOnly: (fleet, userId) => isHumanOnlyListed(settings, fleet, userId),
+      isTestDispatchAllowed: (fleet, userId) => isTestDispatchListed(settings, fleet, userId),
       botPausedUntil: (fleet, userId) => botPausedUntil(settings, fleet, userId),
       botPausedReason: (fleet, userId) => botPausedReason(settings, fleet, userId),
       query: req.query?.q || req.query?.search || ""
@@ -7768,6 +7779,32 @@ app.put("/api/admin/customers/:id/human-only", adminAuth, async (req, res) => {
       entity_type: "customer", entity_id: String(customer.id),
       details: { fleet, human_only: req.body.human_only } });
     res.json({ ok: true, id: customer.id, fleet, human_only: req.body.human_only });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.put("/api/admin/customers/:id/test-dispatch", adminAuth, async (req, res) => {
+  try {
+    if (typeof req.body?.enabled !== "boolean") {
+      return res.status(400).json({ error: "enabled 須為 true/false" });
+    }
+    const customers = await listCustomers();
+    const customer = (customers || []).find(item => Number(item.id) === Number(req.params.id));
+    if (!customer?.line_user_id) return res.status(404).json({ error: "找不到客戶" });
+    const stored = String(customer.line_user_id);
+    const match = stored.match(/^(otz|ntr|syd)[:：](.+)$/iu);
+    const fleet = match ? match[1].toLowerCase() : "otz";
+    const userId = match ? match[2] : stored;
+    const settings = await (typeof loadSettings === "function" ? loadSettings : listSettings)();
+    const next = toggleHumanOnlyList(
+      settings[TEST_DISPATCH_USERS_SETTING], fleet, userId, req.body.enabled);
+    await updateSetting(TEST_DISPATCH_USERS_SETTING, next);
+    cachedSettings = { ...settings, [TEST_DISPATCH_USERS_SETTING]: next };
+    await createAuditLog({ actor_type: "admin", action: "customer.test_dispatch",
+      entity_type: "customer", entity_id: String(customer.id),
+      details: { fleet, enabled: req.body.enabled } });
+    res.json({ ok: true, id: customer.id, fleet, test_dispatch_allowed: req.body.enabled });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -9565,7 +9602,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.65",
+    version: "5.11.66",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10364,7 +10401,7 @@ function formatCapturedLineMessage(values) {
 }
 
 async function pushOrderToDispatchGroup(order) {
-  // v5.11.65：測試單只派測試單群組，其餘群組不派（所有入口共用）。
+  // v5.11.66：測試單只派測試單群組，其餘群組不派（所有入口共用）。
   const groupIds = (typeof getDispatchGroupIdsForOrder === "function" ? getDispatchGroupIdsForOrder : ((order, ids) => ids))(order, getDispatchGroupIds());
   if (!groupIds.length || !order) return false;
 
@@ -10590,6 +10627,10 @@ function isDispatchTestAllowed(event) {
   const whitelist = typeof envIdSet === "function"
     ? envIdSet("TEST_DISPATCH_USER_IDS") : new Set();
   if (event.source?.userId && whitelist.has(event.source.userId)) return true;
+  if (event.source?.userId && typeof isTestDispatchListed === "function" &&
+      isTestDispatchListed(cachedSettings,
+        (typeof currentFleet === "function" ? currentFleet : () => "otz")(event),
+        event.source.userId)) return true;
   if (event.source?.type !== "group" || !event.source.groupId) return false;
   const dispatchIds = typeof getDispatchGroupIds === "function" ? getDispatchGroupIds() : [];
   return dispatchIds.includes(event.source.groupId) ||
@@ -10599,8 +10640,9 @@ function isDispatchTestAllowed(event) {
 
 async function dispatchTestOrder(event, incomingText = "") {
   try {
+  await (typeof loadSettings === "function" ? loadSettings : listSettings)().catch(() => null);
   if (typeof isDispatchTestAllowed === "function" && !isDispatchTestAllowed(event)) {
-    return reply(event.replyToken, "測試派單僅限派單群組或授權帳號使用。");
+    return reply(event.replyToken, "測試派單僅限派單群組或授權帳號使用。\n本人帳號請到車隊後台「客人」找到自己，按「授權測試派單」後再試。");
   }
   const groupIds = [(typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee")];
   if (!groupIds[0]) return reply(event.replyToken, "測試單尚未建立：未設定測試單群組。");

@@ -160,7 +160,7 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
       earlyPickupLocation = { latitude: lat, longitude: lng };
     }
   }
-  // v5.11.65：叫車頁上車/備註/需求開頭「測試單」只派測試單群組。
+  // v5.11.66：叫車頁上車/備註/需求開頭「測試單」只派測試單群組。
   const testPrefix = /^測試單(?=$|[，,、:：\s])/u;
   const stripTest = value => String(value || "")
     .replace(/^測試單[，,、:：\s]*/u, "").trim();
