@@ -1659,7 +1659,7 @@ function toggleHumanOnlyList(list, fleet, userId, enabled) {
     ? [...new Set([...entries, key])]
     : entries.filter(entry => entry !== key);
 }
-// 測試派單授權名單（v5.11.66）：settings test_dispatch_users 存
+// 測試派單授權名單（v5.11.67）：settings test_dispatch_users 存
 // ["otz:Uxxx"]，後台客人卡開關；本人帳號由此授權，不寫死 userId。
 function isTestDispatchListed(settings, fleet, userId) {
   const key = humanOnlyCustomerKey(fleet, userId);
@@ -1887,7 +1887,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.66 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.67 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1948,7 +1948,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.66",
+    version: "5.11.67",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1973,7 +1973,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.66",
+      backendVersion: "5.11.67",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2680,7 +2680,7 @@ async function handleText(event) {
   const normalizedIncomingText = /^[１２12][。!！~～\s]*$/u.test(rawIncomingText)
     ? rawIncomingText.normalize("NFKC").replace(/[。!！~～\s]/gu, "")
     : rawIncomingText;
-  // v5.11.66：開頭「測試單」剝除標記後照常解析路線，標記帶進訂單，
+  // v5.11.67：開頭「測試單」剝除標記後照常解析路線，標記帶進訂單，
   // 派單時只派測試單群組（其餘群組不派）。
   const testOrderPrefix = (typeof stripTestOrderPrefix === "function" ? stripTestOrderPrefix : (text => ({ isTest: false, text: String(text || "") })) )(normalizedIncomingText);
   const incomingText = testOrderPrefix.isTest
@@ -7626,12 +7626,13 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
 
 app.post("/api/admin/line/dispatch-test", adminAuth, async (req, res) => {
   const text = normalizeLineText(req.body.text || "OTZ 派單群組測試\n60/20/2\n上車地點:測試\n下車地點:測試");
+  const isTest = (typeof stripTestOrderPrefix === "function" ? stripTestOrderPrefix : (text => ({ isTest: false, text: String(text || "") })) )(text).isTest;
   const groupIds = req.body.groupId
     ? [String(req.body.groupId).trim()]
-    : (typeof stripTestOrderPrefix === "function" ? stripTestOrderPrefix : (text => ({ isTest: false, text: String(text || "") })) )(text).isTest
+    : isTest
       ? [(typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee")] : getDispatchGroupIds();
   try {
-    const results = await pushDispatchLineMessages(groupIds, text);
+    const results = await pushDispatchLineMessages(groupIds, text, { isTest });
     await createAuditLog({ actor_type: "admin", action: "line.dispatch_test", entity_type: "line", details: { groupIds } });
     res.json({ ok: true, groupIds, results });
   } catch (error) {
@@ -9602,7 +9603,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.66",
+    version: "5.11.67",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10401,7 +10402,7 @@ function formatCapturedLineMessage(values) {
 }
 
 async function pushOrderToDispatchGroup(order) {
-  // v5.11.66：測試單只派測試單群組，其餘群組不派（所有入口共用）。
+  // v5.11.67：測試單只派測試單群組，其餘群組不派（所有入口共用）。
   const groupIds = (typeof getDispatchGroupIdsForOrder === "function" ? getDispatchGroupIdsForOrder : ((order, ids) => ids))(order, getDispatchGroupIds());
   if (!groupIds.length || !order) return false;
 
@@ -10707,6 +10708,27 @@ async function dispatchTestOrder(event, incomingText = "") {
   }
 }
 
+// v5.11.67：測試單不 @全部人。測試單群組、options.isTest、
+// 測試單訂單（取消/App 接走等後續通知）一律不加 @All，
+// 一般訂單派正式群組維持 @All；專用群組原本就不 @All。
+function dispatchMentionAllForGroup(groupId, options = {}) {
+  if (groupId === "C72bb1066c19a12f1655218370fb7f30a") return false;
+  const testGroupId = typeof getTestDispatchGroupId === "function"
+    ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee";
+  if (groupId && groupId === testGroupId) return false;
+  if (options.isTest) return false;
+  if (options.order && (typeof isTestDispatchOrder === "function"
+    ? isTestDispatchOrder(options.order)
+    : Boolean(options.order.is_test ||
+      options.order.ride_details === "測試單"))) return false;
+  return true;
+}
+
+function stripDispatchMentionAll(text) {
+  return normalizeLineText(text)
+    .replace(/^@All(?:\s|\n|$)/iu, "").trimStart();
+}
+
 async function pushDispatchLineMessages(groupIds, text, options = {}) {
   const ids = [...new Set(groupIds.map(groupId => String(groupId || "").trim()).filter(Boolean))];
   if (!ids.length) throw new Error("No LINE dispatch groups configured");
@@ -10717,8 +10739,14 @@ async function pushDispatchLineMessages(groupIds, text, options = {}) {
     try {
       const groupText = options.order ? formatDispatchGroupOrderText(options.order, groupId, text, options) : text;
       const mentionUserId = options.mentionGroupId === groupId ? options.mentionUserId : null;
-      const mentionAll = groupId !== "C72bb1066c19a12f1655218370fb7f30a";
-      const result = await pushDispatchLineMessage(groupId, mentionUserId || !mentionAll ? groupText : withDispatchMentionAll(groupText), { ...options, mentionUserId });
+      const mentionAll = typeof dispatchMentionAllForGroup === "function"
+        ? dispatchMentionAllForGroup(groupId, options)
+        : groupId !== "C72bb1066c19a12f1655218370fb7f30a";
+      const outgoingText = !mentionAll
+        ? (typeof stripDispatchMentionAll === "function"
+          ? stripDispatchMentionAll(groupText) : groupText)
+        : mentionUserId ? groupText : withDispatchMentionAll(groupText);
+      const result = await pushDispatchLineMessage(groupId, outgoingText, { ...options, mentionUserId });
       results.push({ groupId, account: result.name, messageIds: result.messageIds || [] });
     } catch (error) {
       const details = getLinePushErrorDetails(error);
@@ -10737,7 +10765,12 @@ async function pushDispatchLineMessages(groupIds, text, options = {}) {
 }
 
 async function pushDispatchLineMessage(groupId, text, options = {}) {
-  const mentionAll = groupId !== "C72bb1066c19a12f1655218370fb7f30a";
+  const mentionAll = typeof dispatchMentionAllForGroup === "function"
+    ? dispatchMentionAllForGroup(groupId, options)
+    : groupId !== "C72bb1066c19a12f1655218370fb7f30a";
+  const outgoingText = mentionAll ? text
+    : (typeof stripDispatchMentionAll === "function"
+      ? stripDispatchMentionAll(text) : text);
   const accounts = getDispatchLineAccounts();
   const errors = [];
   const forcedIndex = Number.isInteger(options.accountIndex) ? options.accountIndex : null;
@@ -10756,8 +10789,8 @@ async function pushDispatchLineMessage(groupId, text, options = {}) {
 
     try {
       const dispatchMessage = options.mentionUserId
-        ? createUserMentionMessage(options.mentionUserId, "接單司機", text)
-        : createDispatchTextMessage(text, mentionAll);
+        ? createUserMentionMessage(options.mentionUserId, "接單司機", outgoingText)
+        : createDispatchTextMessage(outgoingText, mentionAll);
       const response = await (typeof withLineTimeout === "function"
         ? withLineTimeout(account.client.pushMessage({
             to: groupId, messages: [dispatchMessage] }))
@@ -10803,7 +10836,7 @@ function withDispatchMentionAll(text) {
 }
 
 function createDispatchTextMessage(text, mentionAll = true) {
-  if (!mentionAll) return { type: "text", text: normalizeLineText(text).replace(/^@All(?:\s|\n|$)/iu, "").trimStart() };
+  if (!mentionAll) return { type: "text", text: typeof stripDispatchMentionAll === "function" ? stripDispatchMentionAll(text) : normalizeLineText(text).replace(/^@All(?:\s|\n|$)/iu, "").trimStart() };
   const normalized = withDispatchMentionAll(text);
   const body = normalized.replace(/^@All(?:\s|\n|$)/u, "").trimStart();
   return {

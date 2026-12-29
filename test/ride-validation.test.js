@@ -432,7 +432,7 @@ test("cancel after driver report closes immediately and tags the original driver
     withDispatchMentionAll: text => `@All\n${text}`,
     reply: async (_, text) => replies.push(text)
   });
-  for (const name of ["cancelIntakeRide", "pushDispatchLineMessages"]) {
+  for (const name of ["cancelIntakeRide", "dispatchMentionAllForGroup", "stripDispatchMentionAll", "pushDispatchLineMessages"]) {
     const start = source.indexOf(`async function ${name}(`);
     const next = source.slice(start + 1).search(/^(?:async )?function /m);
     vm.runInContext(source.slice(start, start + 1 + next), context);
@@ -458,7 +458,7 @@ test("driver cancellation uses textV2 user mention and does not silently fall ba
     getLinePushErrorDetails: () => ({ status: 400 }),
     logOutgoingMessages() {}
   });
-  for (const name of ["createUserMentionMessage", "pushDispatchLineMessage"]) {
+  for (const name of ["createUserMentionMessage", "dispatchMentionAllForGroup", "stripDispatchMentionAll", "pushDispatchLineMessage"]) {
     const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
     const next = source.slice(start + 1).search(/^(?:async )?function /m);
     vm.runInContext(source.slice(start, start + 1 + next), context);
@@ -1314,7 +1314,7 @@ test("formal orders use the dedicated new-group format while keeping the origina
     getLinePushErrorDetails: error => ({ message: error.message }),
     pushDispatchLineMessage: async (groupId, text) => { sent.push({ groupId, text }); return { name: "OTZ" }; }
   });
-  loadFunctions(context, ["pushDispatchLineMessages", "formatDispatchGroupOrderText", "dispatchFleetHeader", "dispatchSettings", "dispatchRateLine", "withDispatchMentionAll"]);
+  loadFunctions(context, ["dispatchMentionAllForGroup", "stripDispatchMentionAll", "pushDispatchLineMessages", "formatDispatchGroupOrderText", "dispatchFleetHeader", "dispatchSettings", "dispatchRateLine", "withDispatchMentionAll"]);
   for (const rideDetails of [null, "百回+30"]) {
     const order = { id: 343, pickup: "東港碼頭", destination: "左營高鐵", ride_details: rideDetails };
     sent.length = 0;
@@ -1341,16 +1341,18 @@ test("test orders reach only the test group", async t => {
     pushMessage: async request => { requests.push(request); return { sentMessages: [{ id: `sent-${request.to}` }] }; }
   } }];
   context.dispatchTokenCursor = 0;
-  loadFunctions(context, ["pushDispatchLineMessages", "pushDispatchLineMessage", "formatDispatchGroupOrderText", "dispatchFleetHeader", "dispatchSettings", "dispatchRateLine",
+  loadFunctions(context, ["dispatchMentionAllForGroup", "stripDispatchMentionAll", "pushDispatchLineMessages", "pushDispatchLineMessage", "formatDispatchGroupOrderText", "dispatchFleetHeader", "dispatchSettings", "dispatchRateLine",
     "withDispatchMentionAll", "createDispatchTextMessage", "createDispatchPlainTextMessage", "getLinePushErrorDetails"]);
   await context.dispatchTestOrder(event("測試派單"), `測試派單 ${ADDRESS}到${TEMPLE}`);
   assert.equal(calls.orders.length, 1);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].to, "C0a3744b616c726b4dbea17e6378196ee");
   const message = requests[0].messages[0];
-  assert.equal(message.type, "textV2");
-  assert.match(message.text, /【OTZ車隊】測試單 OTZ-123 60\/20\/2/u);
-  assert.equal(message.substitution.all.mentionee.type, "all");
+  // v5.11.67：測試單不 @全部人，純文字、無 {all} substitution。
+  assert.equal(message.type, "text");
+  assert.match(message.text, /^【OTZ車隊】測試單 OTZ-123 60\/20\/2/u);
+  assert.equal(message.substitution, undefined);
+  assert.doesNotMatch(message.text, /@All|\{all\}/u);
   assert.equal(calls.dispatchAudits.length, 1);
   assert.equal(calls.dispatchAudits[0].results[0].groupId,
     "C0a3744b616c726b4dbea17e6378196ee");
