@@ -17,6 +17,43 @@ export function sanitizeDispatchField(value) {
     .trim();
 }
 
+// v5.11.65：測試單專用群組（使用者 2026-12-30 指定）。
+// 開頭是「測試單」的訂單只派這個群組，其餘派單群組不派；
+// 一般訂單也不派進測試群組，避免測試/正式互相干擾。
+export const TEST_DISPATCH_GROUP_ID = "C0a3744b616c726b4dbea17e6378196ee";
+
+export function getTestDispatchGroupId() {
+  return String(process.env.LINE_TEST_DISPATCH_GROUP_ID ||
+    TEST_DISPATCH_GROUP_ID).trim() || TEST_DISPATCH_GROUP_ID;
+}
+
+// 開頭「測試單」標記：須接分隔符/換行/結尾，避免「測試單獨…」誤判。
+export function stripTestOrderPrefix(text) {
+  const raw = String(text || "");
+  const match = raw.match(/^\s*測試單(?=$|[，,、:：\s])/u);
+  if (!match) return { isTest: false, text: raw };
+  return {
+    isTest: true,
+    text: raw.slice(match[0].length).replace(/^[，,、:：]\s*/u, "").trim()
+  };
+}
+
+export function isTestDispatchOrder(order) {
+  if (!order) return false;
+  if (order.is_test === true || order.isTestOrder === true ||
+      order.is_test_order === true) return true;
+  const marker = /(?:^|\n)\s*(?:備註[：:]\s*)?測試單(?=$|[，,、:：\s])/u;
+  return marker.test(String(order.ride_details || "")) ||
+    /^\s*測試單(?=$|[，,、:：\s])/u.test(String(order.pickup || ""));
+}
+
+export function getDispatchGroupIdsForOrder(order, normalGroupIds = []) {
+  if (isTestDispatchOrder(order)) return [getTestDispatchGroupId()];
+  const testId = getTestDispatchGroupId();
+  return [...new Set((normalGroupIds || [])
+    .map(id => String(id || "").trim()).filter(id => id && id !== testId))];
+}
+
 export function isIntakeOrder(order) {
   return /^百回\+30(?:\r?\n|$)/u.test(String(order?.ride_details || ""));
 }
@@ -108,12 +145,17 @@ export function parseIntakeMention(event, mainBotId) {
       invalid: command !== "取消" || orderIds.length > 1 };
   }
   if (isIntakeFollowUp(text)) return null;
-  const intake = parseIntakeOrderText(text.trim());
-  const parsed = intake || parseRideRequest(text.trim());
+  // v5.11.65：@車隊 測試單 … 只派測試單群組；標記剝除後再解析路線。
+  const testPrefix = stripTestOrderPrefix(text.trim());
+  const orderText = testPrefix.isTest ? testPrefix.text : text.trim();
+  if (!orderText) return null;
+  const intake = parseIntakeOrderText(orderText);
+  const parsed = intake || parseRideRequest(orderText);
   if (!parsed.pickup || isIntakeFollowUp(parsed.pickup) ||
       (parsed.destination && isIntakeFollowUp(parsed.destination))) return null;
   const notes = intake?.notes?.length ? `\n備註：${intake.notes.join("、")}` : "";
-  return { ...parsed, source: "rule", rideDetails: `百回+30${notes}` };
+  return { ...parsed, source: "rule", isTestOrder: testPrefix.isTest,
+    rideDetails: `百回+30${testPrefix.isTest ? "\n測試單" : ""}${notes}` };
 }
 
 // 規則判定信心（v5.8.1）：上下車齊全且像地址才算高信心；

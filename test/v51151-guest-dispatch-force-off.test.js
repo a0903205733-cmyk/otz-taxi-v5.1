@@ -7,7 +7,7 @@ const server = fs.readFileSync(new URL("../src/server.js", import.meta.url), "ut
 const admin = fs.readFileSync(new URL("../public/admin/index.html", import.meta.url), "utf8");
 const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("v5.11.64 version", () => assert.equal(pkg.version, "5.11.64"));
+test("v5.11.64 version", () => assert.equal(pkg.version, "5.11.65"));
 
 test("reopened: legacy stored values parse dispatch on", () => {
   for (const v of [true, false, "true", 1, undefined, null]) {
@@ -34,7 +34,7 @@ test("reopened: admin save keeps chosen toggle with marker", () => {
 });
 
 test("reopened: guest order path follows config, LINE chat untouched", () => {
-  assert.ok(server.includes("const guestDispatchToGroup = config.dispatch_to_group === true;"));
+  assert.ok(server.includes("const guestDispatchToGroup = config.dispatch_to_group === true ||"));
   assert.ok(!server.includes("const guestDispatchToGroup = false;"));
   assert.ok(server.includes("Confirmed order dispatch group push failed"));
   assert.ok(admin.includes('id="sGuestDispatchGroup" type="checkbox">'));

@@ -15,7 +15,7 @@ import {
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
 import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback, isKnownSinglePickupLocation, toTraditionalLabel } from "./locations.js";
-import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch, extractIntakeText, assessIntakeConfidence, isIntakeFollowUpText, isPlaceLikePickup } from "./group-intake.js";
+import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch, extractIntakeText, assessIntakeConfidence, isIntakeFollowUpText, isPlaceLikePickup, getTestDispatchGroupId, stripTestOrderPrefix, isTestDispatchOrder, getDispatchGroupIdsForOrder } from "./group-intake.js";
 import { askAiIntakeParse } from "./intake-ai.js";
 import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
 import { meterRatesForFleet, parseOrderSurcharge, computeMeterFare, accumulateTrackMeters } from "./meter.js";
@@ -1877,7 +1877,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.64 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.65 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1900,7 +1900,7 @@ async function collectHealthChecks({ deep = false } = {}) {
     jwt: { ok: Boolean(process.env.JWT_SECRET), detail: "JWT_SECRET" },
     admin_token: { ok: Boolean(process.env.ADMIN_TOKEN), detail: "ADMIN_TOKEN" },
     dispatch_group: { ok: getDispatchGroupIds().length > 0,
-      detail: `派單群組 ${getDispatchGroupIds().length} 個` },
+      detail: `派單群組 ${getDispatchGroupIds().length} 個＋測試單群組 1 個` },
     review_key: { ok: Boolean(process.env.REVIEW_KEY),
       detail: process.env.REVIEW_KEY ? "每日檢討接口已啟用" : "未設定（檢討接口停用）" }
   };
@@ -1938,7 +1938,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.64",
+    version: "5.11.65",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1963,7 +1963,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.64",
+      backendVersion: "5.11.65",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2195,8 +2195,11 @@ async function resolveIntakeOrder(event, mainBotId) {
   if (ruleParsed?.intakeCommand === "cancel") return ruleParsed;
   if (ruleParsed && assessIntakeConfidence(ruleParsed) === "high") return ruleParsed;
 
-  const text = extractIntakeText(event, mainBotId);
-  if (!text || isIntakeFollowUpText(text.trim())) return ruleParsed;
+  const rawText = extractIntakeText(event, mainBotId);
+  if (!rawText || isIntakeFollowUpText(rawText.trim())) return ruleParsed;
+  const testPrefix = (typeof stripTestOrderPrefix === "function" ? stripTestOrderPrefix : (text => ({ isTest: false, text: String(text || "") })) )(rawText.trim());
+  const text = testPrefix.isTest ? testPrefix.text : rawText;
+  if (!text) return ruleParsed;
 
   const notifyAdmin = async (reason, ai) => {
     emitAdminEvent("monitor_alert", {
@@ -2244,7 +2247,8 @@ async function resolveIntakeOrder(event, mainBotId) {
     passengers: ruleParsed?.passengers ?? null,
     rideTime: ruleParsed?.rideTime || "",
     source: "ai",
-    rideDetails: `百回+30\n備註：${notes.join("、")}`
+    isTestOrder: testPrefix.isTest,
+    rideDetails: `百回+30${testPrefix.isTest ? "\n測試單" : ""}\n備註：${notes.join("、")}`
   };
 }
 
@@ -2623,7 +2627,7 @@ async function handleCustomerCancelIntent(event) {
   if (wasDispatched && typeof pushDispatchLineMessages === "function" &&
       typeof getDispatchGroupIds === "function") {
     try {
-      await pushDispatchLineMessages(getDispatchGroupIds(),
+      await pushDispatchLineMessages((typeof getDispatchGroupIdsForOrder === "function" ? getDispatchGroupIdsForOrder : ((order, ids) => ids))(updated, getDispatchGroupIds()),
         `訂單：${orderNo(updated)}\n此單已取消，請勿前往。\n上車地點：${typeof sanitizeDispatchField === "function" ? sanitizeDispatchField(updated.pickup) : updated.pickup}`);
     } catch (error) {
       notifyFailed = true;
@@ -2663,9 +2667,14 @@ async function handleText(event) {
   // （客人按讚/傳表情不視為確認叫車）。
   if (!/[\p{L}\p{N}]/u.test(rawIncomingText)) return;
   // 全形數字/句尾標點的待確認回覆（１、２、1。）視同 1/2，不沉默。
-  const incomingText = /^[１２12][。!！~～\s]*$/u.test(rawIncomingText)
+  const normalizedIncomingText = /^[１２12][。!！~～\s]*$/u.test(rawIncomingText)
     ? rawIncomingText.normalize("NFKC").replace(/[。!！~～\s]/gu, "")
     : rawIncomingText;
+  // v5.11.65：開頭「測試單」剝除標記後照常解析路線，標記帶進訂單，
+  // 派單時只派測試單群組（其餘群組不派）。
+  const testOrderPrefix = (typeof stripTestOrderPrefix === "function" ? stripTestOrderPrefix : (text => ({ isTest: false, text: String(text || "") })) )(normalizedIncomingText);
+  const incomingText = testOrderPrefix.isTest
+    ? testOrderPrefix.text : normalizedIncomingText;
   // 非地點短語（上車通知/有嗎/好的/稍等，v5.7.9）：不解析為地點、
   // 不報錯，單則靜默。v5.8.3 起取消連續跡象自動暫停 2 小時——
   // 真人接手靜音靠 standby/手動聊天旗標/轉真人/司機已接單，
@@ -3169,6 +3178,11 @@ async function handleText(event) {
     parsed = parseRideRequest(rideText);
   }
 
+  if (testOrderPrefix.isTest && parsed) {
+    parsed = { ...parsed, isTestOrder: true,
+      rideDetails: ["測試單", parsed.rideDetails].filter(Boolean).join("\n") };
+  }
+
   // 招呼/禮貌詞剝除後沒有地點：fare-intent 中給引導，一般狀態交 AI/歡迎訊息，
   // 不再把「你好」當地點驗證失敗而沉默。單純「謝謝」等維持不回覆。
   if (!parsed.pickup && !isPendingRideFormReply) {
@@ -3365,12 +3379,15 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
     // 來源車隊：fleet 欄位為主；NTR/SYD 另記 ride_details（migration 未跑時
     // 仍可辨識），OTZ 不加標記以免破壞既有派單格式比對（如「百回+30」）。
     let rideDetails = [
-      mergeRideDetailsWithVehicle(parsed.rideDetails, requirement, surcharge),
+      parsed.isTestOrder ? "測試單" : null,
+      mergeRideDetailsWithVehicle(
+        String(parsed.rideDetails || "").replace(/^測試單(?:\r?\n|$)/u, "") || null,
+        requirement, surcharge),
       fleet === "otz" ? null
         : `來源車隊：${typeof fleetCode === "function" ? fleetCode(fleet) : fleet.toUpperCase()}`
     ].filter(Boolean).join("\n") || null;
     // D1：客人文字不得偽造成系統標記（Intake「百回+30」/測試單「測試單」）。
-    if (!directIntake && rideDetails &&
+    if (!directIntake && !parsed.isTestOrder && rideDetails &&
         ["百回+30", "測試單"].includes(rideDetails.trim())) {
       rideDetails = `備註：${rideDetails.trim()}`;
     }
@@ -3412,7 +3429,7 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
       let intakeSourceFailed = false;
       if (directIntake) {
         try {
-          await saveIntakeSource(order.id, event.source, event.message?.id, getDispatchGroupIds());
+          await saveIntakeSource(order.id, event.source, event.message?.id, (typeof getDispatchGroupIdsForOrder === "function" ? getDispatchGroupIdsForOrder : ((order, ids) => ids))(order, getDispatchGroupIds()));
         } catch (error) {
           // 來源紀錄寫入失敗不可讓已建訂單變孤兒（不派單又回失敗，
           // 群組重傳會重複建單）：照常派單，取消改以單號人工處理。
@@ -4995,7 +5012,7 @@ async function cancelDispatchSearch(event, pending) {
     if (typeof pushDispatchLineMessages === "function" &&
         typeof getDispatchGroupIds === "function") {
       try {
-        await pushDispatchLineMessages(getDispatchGroupIds(),
+        await pushDispatchLineMessages((typeof getDispatchGroupIdsForOrder === "function" ? getDispatchGroupIdsForOrder : ((order, ids) => ids))(order, getDispatchGroupIds()),
           `訂單：${orderNo(order)}\n此單已取消，請勿前往。\n上車地點：${typeof sanitizeDispatchField === "function" ? sanitizeDispatchField(order.pickup) : order.pickup}`);
       } catch (error) {
         notifyFailed = true;
@@ -5179,8 +5196,10 @@ async function cancelIntakeRide(event, command) {
     clearDispatchSearchPromptForOrder(order.id);
     const number = `01-${String(order.id).padStart(5, "0")}`;
     try {
-      const groupIds = [...new Set([...match.groupIds,
-        ...(driverSource?.type === "group" && driverSource.groupId ? [driverSource.groupId] : [])])];
+      const groupIds = (typeof isTestDispatchOrder === "function" ? isTestDispatchOrder(order) : Boolean(order?.is_test || order?.ride_details === "測試單"))
+        ? [(typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee")]
+        : [...new Set([...match.groupIds,
+          ...(driverSource?.type === "group" && driverSource.groupId ? [driverSource.groupId] : [])])];
       await pushDispatchLineMessages(groupIds, `訂單：${number}\n此單已取消，請勿前往。\n上車地點：${typeof sanitizeDispatchField === "function" ? sanitizeDispatchField(order.pickup) : order.pickup}`, {
         mentionUserId: driverSource?.userId,
         mentionGroupId: driverSource?.groupId
@@ -5204,7 +5223,8 @@ async function handleDispatchBotTagged(event, incomingText) {
   // D6：接單/抵達回報僅限派單群組與 Intake 群組，其他群組/私訊不受理。
   // v5.7.5：LINE 群組與 App 同為三車隊共用司機池，跨車隊不擋單。
   const dispatchGroupIds = typeof getDispatchGroupIds === "function"
-    ? getDispatchGroupIds() : ["C72bb1066c19a12f1655218370fb7f30a"];
+    ? [...getDispatchGroupIds(), (typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee")]
+    : ["C72bb1066c19a12f1655218370fb7f30a", (typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee")];
   const inDispatchGroup = event.source?.type === "group" &&
     dispatchGroupIds.includes(event.source.groupId);
   const inIntakeGroup = typeof isIntakeGroup === "function" && isIntakeGroup(event);
@@ -5385,7 +5405,7 @@ function isDispatchBotTagged(event, text) {
     (item.isSelf === true || (event.destination && item.userId === event.destination)));
   if (!selfMention) return false;
   // D6：僅派單群+Intake 群；其他群組即使帶訂單編號也不觸發接單。
-  return isIntakeGroup(event) || getDispatchGroupIds().includes(event.source?.groupId);
+  return isIntakeGroup(event) || getDispatchGroupIds().includes(event.source?.groupId) || event.source?.groupId === (typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee");
 }
 
 function normalizeMainBotMention(event, text) {
@@ -6370,7 +6390,8 @@ app.post("/api/guest/orders", async (req, res) => {
   // v5.11.61：使用者定案重開叫車頁派群組。依後台開關派進群組
   // （預設開，強制暫停留下的舊 false 不算手動關閉，見 guest.js）；
   // 旗標存 extras 供取消時判斷是否需通知群組。
-  const guestDispatchToGroup = config.dispatch_to_group === true;
+  const guestDispatchToGroup = config.dispatch_to_group === true ||
+    (typeof isTestDispatchOrder === "function" && isTestDispatchOrder(order));
   await withV570State(async state => {
     const extras = orderExtrasEntry(state, order.id);
     extras.guest = {
@@ -6540,7 +6561,7 @@ app.post("/api/guest/orders/cancel", async (req, res) => {
   let notifyFailed = false;
   try {
     if (extras?.guest?.group_dispatched !== false) {
-    await pushDispatchLineMessages(getDispatchGroupIds(),
+    await pushDispatchLineMessages((typeof getDispatchGroupIdsForOrder === "function" ? getDispatchGroupIdsForOrder : ((order, ids) => ids))(order, getDispatchGroupIds()),
       `訂單：${orderNo(order)}\n此單已由客人取消，請勿前往。\n` +
       `上車地點：${sanitizeDispatchField(order.pickup)}`);
     }
@@ -7594,10 +7615,11 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
 });
 
 app.post("/api/admin/line/dispatch-test", adminAuth, async (req, res) => {
+  const text = normalizeLineText(req.body.text || "OTZ 派單群組測試\n60/20/2\n上車地點:測試\n下車地點:測試");
   const groupIds = req.body.groupId
     ? [String(req.body.groupId).trim()]
-    : getDispatchGroupIds();
-  const text = normalizeLineText(req.body.text || "OTZ 派單群組測試\n60/20/2\n上車地點:測試\n下車地點:測試");
+    : (typeof stripTestOrderPrefix === "function" ? stripTestOrderPrefix : (text => ({ isTest: false, text: String(text || "") })) )(text).isTest
+      ? [(typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee")] : getDispatchGroupIds();
   try {
     const results = await pushDispatchLineMessages(groupIds, text);
     await createAuditLog({ actor_type: "admin", action: "line.dispatch_test", entity_type: "line", details: { groupIds } });
@@ -7675,7 +7697,7 @@ async function getLineDispatchStatus(orderId = null) {
   };
   const [quota, consumption, bot, ...groups] = await Promise.all([
     read("message/quota"), read("message/quota/consumption"), read("info"),
-    ...groupIds.map(id => read(`group/${encodeURIComponent(id)}/summary`))
+    ...[...groupIds, (typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee")].map(id => read(`group/${encodeURIComponent(id)}/summary`))
   ]);
   const limit = quota.data?.type === "limited" ? quota.data.value : null;
   const used = consumption.data?.totalUsage ?? null;
@@ -7686,11 +7708,14 @@ async function getLineDispatchStatus(orderId = null) {
     validation = { orderId, status: result.status, error: result.status === 200 ? null : result.data };
   }
   return {
-    configured: true, groupIds, intakeGroupIds: getIntakeGroupIds(), validation,
+    configured: true, groupIds, testDispatchGroupId: (typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee"), intakeGroupIds: getIntakeGroupIds(), validation,
     fleets: typeof fleetChannelStatus === "function" ? fleetChannelStatus() : {},
     bot: { status: bot.status, userId: bot.data?.userId ?? null, displayName: bot.data?.displayName ?? null },
-    groups: groups.map((result, index) => ({ groupId: groupIds[index], status: result.status,
-      accessible: result.status === 200 && result.data?.groupId === groupIds[index] })),
+    groups: groups.map((result, index) => {
+      const groupId = [...groupIds, (typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee")][index];
+      return { groupId, status: result.status,
+        accessible: result.status === 200 && result.data?.groupId === groupId };
+    }),
     quota: { status: quota.status, consumptionStatus: consumption.status,
       type: quota.data?.type ?? null, limit, used,
       exhausted: typeof limit === "number" && typeof used === "number" ? used >= limit : null }
@@ -8216,7 +8241,8 @@ app.post("/api/driver/orders/:id/claim", driverJwtAuth, handleDriverClaimOrder);
 // App 接單同步標記 LINE 派單群組（v5.6.6）：無 @All、best-effort，
 // 失敗不影響接單結果；群組司機再回報會被狀態檢查擋下。
 async function notifyDispatchGroupsOrderTaken(order) {
-  const groupIds = typeof getDispatchGroupIds === "function" ? getDispatchGroupIds() : [];
+  const groupIds = typeof getDispatchGroupIds === "function"
+    ? (typeof getDispatchGroupIdsForOrder === "function" ? getDispatchGroupIdsForOrder : ((order, ids) => ids))(order, getDispatchGroupIds()) : [];
   const text = `訂單：${orderNo(order)}\n此單已由司機 App 接走，請勿重複接單。`;
   await Promise.allSettled(groupIds.map(groupId =>
     pushLineMessage(groupId, [{ type: "text", text }],
@@ -9539,7 +9565,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.64",
+    version: "5.11.65",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10241,7 +10267,10 @@ async function getLineNickname(event) {
 async function forwardAllowedWindowMessage(event) {
   // 訊息擷取轉發是 OTZ 主帳號專屬流程，NTR/SYD 不套用。
   if ((typeof currentFleet === "function" ? currentFleet : () => "otz")(event) !== "otz") return;
-  const groupId = String(process.env.LINE_CAPTURE_FORWARD_GROUP_ID || "Cddc86808ba9af00baf20e85a8029b379").trim();
+  const captureBody = event.message?.type === "text" ? String(event.message.text || "") : "";
+  const groupId = (typeof stripTestOrderPrefix === "function" ? stripTestOrderPrefix : (text => ({ isTest: false, text: String(text || "") })) )(captureBody).isTest
+    ? (typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee")
+    : String(process.env.LINE_CAPTURE_FORWARD_GROUP_ID || "Cddc86808ba9af00baf20e85a8029b379").trim();
   if (!groupId || event?.type !== "message") return;
   if (event.source?.type !== "user") return;
 
@@ -10335,7 +10364,8 @@ function formatCapturedLineMessage(values) {
 }
 
 async function pushOrderToDispatchGroup(order) {
-  const groupIds = getDispatchGroupIds();
+  // v5.11.65：測試單只派測試單群組，其餘群組不派（所有入口共用）。
+  const groupIds = (typeof getDispatchGroupIdsForOrder === "function" ? getDispatchGroupIdsForOrder : ((order, ids) => ids))(order, getDispatchGroupIds());
   if (!groupIds.length || !order) return false;
 
   const text = formatDispatchOrderText(order);
@@ -10366,7 +10396,7 @@ async function recordOrderDispatch(order, groupIds, results, error = null) {
 function dispatchFleetHeader(order, options = {}) {
   const brand = typeof fleetBrand === "function"
     ? fleetBrand(typeof orderFleet === "function" ? orderFleet(order) : order?.fleet) : "OTZ車隊";
-  const isTest = options.isTest || order?.is_test || order?.ride_details === "測試單";
+  const isTest = options.isTest || (typeof isTestDispatchOrder === "function" ? isTestDispatchOrder(order) : Boolean(order?.is_test || order?.ride_details === "測試單"));
   return `【${brand}】${isTest ? "測試單" : ""}`;
 }
 
@@ -10563,6 +10593,7 @@ function isDispatchTestAllowed(event) {
   if (event.source?.type !== "group" || !event.source.groupId) return false;
   const dispatchIds = typeof getDispatchGroupIds === "function" ? getDispatchGroupIds() : [];
   return dispatchIds.includes(event.source.groupId) ||
+    event.source.groupId === (typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee") ||
     (typeof isIntakeGroup === "function" && isIntakeGroup(event));
 }
 
@@ -10571,8 +10602,8 @@ async function dispatchTestOrder(event, incomingText = "") {
   if (typeof isDispatchTestAllowed === "function" && !isDispatchTestAllowed(event)) {
     return reply(event.replyToken, "測試派單僅限派單群組或授權帳號使用。");
   }
-  const groupIds = getDispatchGroupIds();
-  if (!groupIds.length) return reply(event.replyToken, "測試單尚未建立：未設定派單群組。");
+  const groupIds = [(typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee")];
+  if (!groupIds[0]) return reply(event.replyToken, "測試單尚未建立：未設定測試單群組。");
   const customerLineId = event.source?.userId;
   if (!customerLineId) return reply(event.replyToken, "無法取得測試發起人的 LINE 帳號，請使用個人帳號重新發起測試。");
   const routeText = String(incomingText || "")
@@ -10623,7 +10654,7 @@ async function dispatchTestOrder(event, incomingText = "") {
   } catch (error) {
     logLinePushError("Test order dispatch failed", error);
     await recordOrderDispatch(order, groupIds, error.results || [], error);
-    return reply(event.replyToken, `測試單已建立，但派送未完成\n訂單：${orderNo(order)}\n請確認 OTZ 主帳號已加入派單群組及訊息額度。`);
+    return reply(event.replyToken, `測試單已建立，但派送未完成\n訂單：${orderNo(order)}\n請確認 OTZ 主帳號已加入測試單群組及訊息額度。`);
   }
   return reply(event.replyToken, `測試單已派出\n訂單：${orderNo(order)}`);
   } catch (error) {
@@ -10799,12 +10830,15 @@ function getDispatchGroupIds() {
     .split(/[,\n\r]+/u)
     .map(groupId => groupId.trim())
     .filter(Boolean);
-  return [...new Set([...configured, "C72bb1066c19a12f1655218370fb7f30a"])];
+  // 測試單群組不收一般訂單，即使誤填進 LINE_DISPATCH_GROUP_ID 也排除。
+  return [...new Set([...configured, "C72bb1066c19a12f1655218370fb7f30a"])]
+    .filter(groupId => groupId !== (typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee"));
 }
 
 function getRideDetectionDisabledSourceIds() {
   return [
     ...getDispatchGroupIds(),
+    (typeof getTestDispatchGroupId === "function" ? getTestDispatchGroupId() : "C0a3744b616c726b4dbea17e6378196ee"),
     ...String(process.env.LINE_NO_RIDE_DETECTION_GROUP_IDS || "")
       .split(/[,\n\r]+/u)
       .map(sourceId => sourceId.trim())

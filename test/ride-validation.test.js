@@ -1231,17 +1231,18 @@ test("explicit test dispatch runs in a group with automatic ride detection disab
   await context.handleLineEvent(request);
   assert.equal(calls.orders.length, 1);
   assert.equal(calls.dispatches.length, 1);
-  assert.equal(calls.dispatches[0].groups.join(","), "test-group");
+  assert.equal(calls.dispatches[0].groups.join(","), "C0a3744b616c726b4dbea17e6378196ee");
   assert.match(calls.dispatches[0].text, /【OTZ車隊】測試單 OTZ-123/u);
   assert.match(calls.replies[0], /測試單已派出/u);
 });
 
-test("test dispatch without targets does not create an order", async t => {
+test("test dispatch uses test group even without normal dispatch groups", async t => {
   const { context, calls, event } = harness(t, { dispatchGroups: [] });
   await context.dispatchTestOrder(event("測試派單"), `測試派單 ${ADDRESS}`);
-  assert.equal(calls.orders.length, 0);
-  assert.equal(calls.dispatches.length, 0);
-  assert.match(calls.replies[0], /未設定派單群組/u);
+  assert.equal(calls.orders.length, 1);
+  assert.equal(calls.dispatches.length, 1);
+  assert.equal(calls.dispatches[0].groups.join(","),
+    "C0a3744b616c726b4dbea17e6378196ee");
 });
 
 for (const options of [{ dispatchError: true }, { emptyDispatchResult: true }]) {
@@ -1330,7 +1331,7 @@ test("formal orders use the dedicated new-group format while keeping the origina
   assert.equal(sent[0].text, "訂單已取消");
 });
 
-test("test orders reach LINE in the fixed new-group format without any all mention", async t => {
+test("test orders reach only the test group", async t => {
   const original = "Cebe9050e93e50d49a29f58cdc28a2fe2";
   const added = "C72bb1066c19a12f1655218370fb7f30a";
   const { context, calls, event } = harness(t);
@@ -1344,20 +1345,15 @@ test("test orders reach LINE in the fixed new-group format without any all menti
     "withDispatchMentionAll", "createDispatchTextMessage", "createDispatchPlainTextMessage", "getLinePushErrorDetails"]);
   await context.dispatchTestOrder(event("測試派單"), `測試派單 ${ADDRESS}到${TEMPLE}`);
   assert.equal(calls.orders.length, 1);
-  assert.equal(requests.length, 2);
-  const oldMessage = requests[0].messages[0];
-  assert.equal(oldMessage.type, "textV2");
-  assert.match(oldMessage.text, /【OTZ車隊】測試單 OTZ-123 60\/20\/2/u);
-  assert.equal(oldMessage.substitution.all.mentionee.type, "all");
-  const newMessage = requests[1].messages[0];
-  assert.equal(requests[1].to, added);
-  assert.equal(newMessage.type, "text");
-  assert.equal(newMessage.text, `【OTZ車隊】測試單 OTZ-123 50/20/2 +20回\n上車:${ADDRESS}\n下車:${TEMPLE}`);
-  assert.equal(newMessage.substitution, undefined);
-  assert.doesNotMatch(newMessage.text, /@all|\{all\}/iu);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].to, "C0a3744b616c726b4dbea17e6378196ee");
+  const message = requests[0].messages[0];
+  assert.equal(message.type, "textV2");
+  assert.match(message.text, /【OTZ車隊】測試單 OTZ-123 60\/20\/2/u);
+  assert.equal(message.substitution.all.mentionee.type, "all");
   assert.equal(calls.dispatchAudits.length, 1);
-  assert.equal(calls.dispatchAudits[0].results[1].groupId, added);
-  assert.equal(calls.dispatchAudits[0].results[1].messageIds[0], `sent-${added}`);
+  assert.equal(calls.dispatchAudits[0].results[0].groupId,
+    "C0a3744b616c726b4dbea17e6378196ee");
   requests.length = 0;
   await context.pushDispatchLineMessage(added, "@All\n正式派單內容");
   assert.equal(requests[0].messages[0].text, "正式派單內容");
@@ -1404,7 +1400,7 @@ test("dispatch diagnostics read membership and quota without sending messages or
   const result = await context.getLineDispatchStatus();
   assert.equal(result.groups[0].accessible, true);
   assert.equal(result.quota.exhausted, true);
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 5);
   assert.ok(requests.every(r => !r.init.method && !r.init.body));
   assert.ok(!JSON.stringify(result).includes("private-token"));
 });

@@ -160,11 +160,16 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
       earlyPickupLocation = { latitude: lat, longitude: lng };
     }
   }
-  const pickupDetail = cleanText(body.pickup, 160);
+  // v5.11.65：叫車頁上車/備註/需求開頭「測試單」只派測試單群組。
+  const testPrefix = /^測試單(?=$|[，,、:：\s])/u;
+  const stripTest = value => String(value || "")
+    .replace(/^測試單[，,、:：\s]*/u, "").trim();
+  const rawPickupDetail = cleanText(body.pickup, 160);
+  const pickupDetail = stripTest(rawPickupDetail);
   const pickup = earlyPickupLocation &&
       (!pickupDetail || /^(?:我的位置|目前位置|所在位置|位置|定位|地點)$/u.test(pickupDetail))
     ? "目前位置"
-    : composeGuestLocation(body, "pickup") ||
+    : composeGuestLocation({ ...body, pickup: pickupDetail }, "pickup") ||
       (earlyPickupLocation ? "目前位置" : "");
   // v5.11.27：下車點非必填（使用者定案）。明細空白即視為未提供，
   // 縣市/行政區下拉殘值不拼成假下車點；有填才驗完整度與同點。
@@ -225,9 +230,13 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
         .filter(v => Object.hasOwn(GUEST_RIDE_OPTIONS, v)))]
     : [];
   const optionLabels = optionKeys.map(v => GUEST_RIDE_OPTIONS[v]);
-  const needsText = cleanText(body.needs, 300);
+  const rawNeedsText = cleanText(body.needs, 300);
+  const needsText = stripTest(rawNeedsText);
   const needs = [...optionLabels, needsText].filter(Boolean).join("、").slice(0, 300);
-  const note = cleanText(body.note, 300);
+  const rawNote = cleanText(body.note, 300);
+  const note = stripTest(rawNote);
+  const isTestOrder = testPrefix.test(rawPickupDetail) ||
+    testPrefix.test(rawNote) || testPrefix.test(rawNeedsText);
   let pickupLocation = null;
   if (body.pickup_location && typeof body.pickup_location === "object") {
     const lat = Number(body.pickup_location.latitude);
@@ -275,6 +284,7 @@ export function normalizeGuestRideInput(body = {}, now = new Date()) {
       phone,
       needs,
       note,
+      is_test_order: isTestOrder,
       mode,
       scheduled_at: scheduledAt
     }
@@ -414,6 +424,7 @@ export function guestCancellationFee(order, fareSettings = {}, now = Date.now())
 
 export function buildGuestRideDetails(input, idempotencyHash) {
   const lines = [
+    input.is_test_order ? "測試單" : null,
     `來源：${GUEST_SOURCE_LABEL}`,
     input.service_label ? `服務類型：${input.service_label}` : null,
     input.service_type === "errand" ? "跑腿費用：+100 元" : null,
