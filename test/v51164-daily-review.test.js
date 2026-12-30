@@ -23,7 +23,7 @@ import { sanitizeAiResult } from "../src/ai.js";
 test("v5.11.64 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.73");
+  assert.equal(pkg.version, "5.11.74");
 });
 
 test("convenience-store landmark ending 全家 is not a placeholder", () => {

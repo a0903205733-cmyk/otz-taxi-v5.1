@@ -650,7 +650,8 @@ export function extractSinglePickupCandidate(value, options = {}) {
   if (!input || input.length > 80 || isRideRequestOnlyText(input)) return null;
   // v5.11.3：抱怨短語（我已經提供完整的了）不是地點，表單進行中
   // 也不得當上車地點解析；由 server 轉真人處理。
-  if (classifyNonLocationPhrase(input)?.kind === "complaint") return null;
+  if (["complaint", "confusion"].includes(
+    classifyNonLocationPhrase(input)?.kind)) return null;
   // v5.11.41：完整地址＋店名兩行，取地址行當上車地點（表單中亦同）。
   const addressLine = extractSingleAddressPickup(input);
   if (addressLine) {
@@ -693,7 +694,33 @@ export function extractSinglePickupCandidate(value, options = {}) {
 export function isShortAckText(value) {
   const text = String(value || "").normalize("NFKC").trim()
     .replace(/[。!！~～、,，\s]+$/u, "");
-  return /^(?:好|好的|好喔|好哦|嗯|嗯嗯|喔|哦|謝謝|謝謝你|謝謝您|感謝|收到|了解|知道了|沒問題|可以|OK|ok|Ok|👍)$/u.test(text);
+  // v5.11.74 真實案例（2026-12-31 03:43）：客人回「好的 謝謝」
+  // 是跟真人講的話，舊版只認單一短確認詞，複合致謝漏網被當
+  // 上車地點回錯誤訊息插話。確認詞＋致謝（或反序）整句錨定歸 ack。
+  return /^(?:好|好的|好喔|好哦|嗯|嗯嗯|喔|哦|謝謝|謝謝你|謝謝您|感謝|收到|了解|知道了|沒問題|可以|OK|ok|Ok|👍)$/u.test(text) ||
+    /^(?:好|好的|好喔|好哦|收到|了解|知道了|沒問題|可以)[，,、!！\s]*(?:謝謝|感謝)(?:你|您)?$/u.test(text) ||
+    /^(?:謝謝|感謝)(?:你|您)?[，,、!！\s]*(?:好|好的|收到|了解|知道了|沒問題)$/u.test(text);
+}
+
+// v5.11.74 真實案例：客人分次給預約時間與上車地址後補「到南洲
+// 火車站」，舊版「到X」不算下車地點（extractSinglePickupCandidate
+// 直接拒、表單解析也沒下車），掉進試算引導重問上下車地點插話。
+// 整句「到/去/前往＋地點」擷取下車候選；到時候/到期/到家了等
+// 非地點與含問句/價格者不認，路線句（東港到左營）不以到開頭不誤傷。
+export function extractDestinationOnlyText(value) {
+  const text = String(value || "").normalize("NFKC").trim()
+    .replace(/[。!！~～\s]+$/u, "");
+  if (!text || text.length > 40 || /[?？嗎呢]/u.test(text)) return null;
+  if (/^(?:到時候|到期|到家|到了|到站了)/u.test(text)) return null;
+  const match = text.match(/^(?:到|去|前往)\s*[：:,，]?\s*(.+)$/u);
+  if (!match) return null;
+  const destination = match[1].trim()
+    .replace(/[，,、\s]*(?:多少錢|多少元|幾多錢|幾錢|謝謝(?:你|您)?)$/u, "")
+    .trim();
+  if (!destination || destination.length < 2 || destination.length > 30) return null;
+  if (/(?:叫車|預約|取消|付款|支付|多少|幾錢|車資|費用|價格)/u.test(destination)) return null;
+  if (classifyNonLocationPhrase(destination)) return null;
+  return destination;
 }
 
 // 裸日期/時間（12/21 12:00、明天4:30）：無預約/叫車字眼，
@@ -730,7 +757,8 @@ export function hasExplicitRideSignal(value, parsed, options = {}) {
   if (!text) return false;
   if (isPaymentNoticeText(text)) return false;
   // v5.11.3：抱怨短語即使在表單進行中也不是叫車地點訊號。
-  if (classifyNonLocationPhrase(text)?.kind === "complaint") return false;
+  if (["complaint", "confusion"].includes(
+    classifyNonLocationPhrase(text)?.kind)) return false;
   if (options.formPending || options.fareIntent || options.labeledForm) return true;
   if (hasRideIntent(text)) return true;
   if (/(?:上車地點|下車地點|上車地址|下車地址|起點|終點|目的地)\s*[：:]/u.test(text)) return true;
@@ -761,7 +789,7 @@ export function hasExplicitRideSignal(value, parsed, options = {}) {
 
 // 非地點短語（v5.7.8）：表單進行中客人回「上車通知/有嗎/好的/稍等」
 // 多半在跟真人客服對話，絕不可解析為上下車地點或報「無法確認地點」。
-// 回傳 {kind: ack|progress|notice|dispatch|complaint} 或 null（可能是地點）。
+// 回傳 {kind: ack|progress|notice|dispatch|complaint|confusion} 或 null（可能是地點）。
 export function classifyNonLocationPhrase(value) {
   const text = String(value || "").normalize("NFKC").trim()
     // v5.11.50 每日檢討：句尾 emoji（有嗎有嗎🥹）也要剝除，否則短語漏網。
@@ -784,6 +812,15 @@ export function classifyNonLocationPhrase(value) {
     /^(?:無法|不能|沒辦法)(?:叫車|下單|填寫|送出|操作)(?:喔|哦|啊|啦|欸|了)?$/u.test(text)
   )) {
     return { kind: "complaint" };
+  }
+  // v5.11.74 真實案例（2026-12-31 03:39–03:44 OTZ 客人）：預約叫車
+  // 後客人問「你好這是什麼意思」，舊版把「這是什麼意思」當上車地點
+  // 回錯誤訊息；之後每則補充（時間/地址/下車點/好的謝謝）機器人都
+  // 回引導或地點錯誤，直到「這樣就可以了嗎」才由 AI 轉真人，使用者
+  // 回報「機器人一直插話」。困惑/確認問句整句錨定歸 confusion，
+  // server 立即轉真人並靜音（滑動 5 分鐘），不再逐則插話。
+  if (/^(?:你好|您好|哈囉|哈嘍)?[，,、\s]*(?:這是什麼意思|什麼意思|看不懂|我看不懂|不懂|搞不懂|這樣就可以了嗎|這樣可以嗎|這樣行嗎|這樣就好了嗎|這樣對嗎|可以了嗎|就這樣嗎)$/u.test(text)) {
+    return { kind: "confusion" };
   }
   // 人數/行李/車型資訊（v5.8.2）：客人回「總共四大兩小」「總共六件行李箱」
   // 多半在回答真人客服提問。長度放寬至 24，kind=ride-info；

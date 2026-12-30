@@ -10,7 +10,7 @@ import {
   parseReservationText, formatTaipeiScheduleLabel, extractSingleAddressPickup,
   extractSinglePickupCandidate, isRideRequestOnlyText,
   isPaymentNoticeText, hasExplicitRideSignal, isShortAckText, isBareReservationTimeText,
-  classifyNonLocationPhrase
+  classifyNonLocationPhrase, extractDestinationOnlyText
 } from "./parser.js";
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
@@ -1892,7 +1892,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.73 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.74 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1953,7 +1953,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.73",
+    version: "5.11.74",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1978,7 +1978,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.73",
+      backendVersion: "5.11.74",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2709,16 +2709,21 @@ async function handleText(event) {
   if (event.source?.type === "user" &&
       typeof classifyNonLocationPhrase === "function") {
     const phrase = classifyNonLocationPhrase(incomingText);
-    if (phrase?.kind === "complaint") {
+    if (phrase?.kind === "complaint" || phrase?.kind === "confusion") {
       // v5.11.3：客人已提供完整地址卻被反覆擋下（我已經提供完整的了）：
       // 不是地點、不再要求重傳，直接轉真人確認已提供的地址。
+      // v5.11.74：困惑/確認問句（這是什麼意思/這樣就可以了嗎）同理
+      // 立即轉真人並靜音，機器人不再逐則回地點錯誤插話；靜音期間
+      // 客人後續訊息由完全靜音閘門擋下（滑動延長 5 分鐘）。
+      const isConfusion = phrase.kind === "confusion";
       if (typeof clearPendingRideFormState === "function") clearPendingRideFormState(event);
       if (typeof resetFareQuoteFailures === "function") resetFareQuoteFailures(event);
       if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
       try {
         if (typeof startHumanHandoff === "function" &&
             typeof getLineSourceKey === "function") {
-          await startHumanHandoff(getLineSourceKey(event), "location-complaint");
+          await startHumanHandoff(getLineSourceKey(event),
+            isConfusion ? "customer-confusion" : "location-complaint");
         }
       } catch (error) {
         console.error("Location complaint human handoff failed:", error);
@@ -2726,10 +2731,14 @@ async function handleText(event) {
       const systemComplaint = /(?:系統|網頁|頁面|連結|表單|按鈕|無法叫車|無法下單)/u
         .test(incomingText);
       return reply(event.replyToken,
-        systemComplaint
-          ? "不好意思，叫車系統讓您不方便，已轉真人客服協助，請稍等喔。"
-          : "不好意思讓您重複提供，已轉真人客服協助確認，請稍等喔，不用再重傳地址了。",
-        { event, meta: { diagnostics: { reason: "location_complaint_escalated" } } });
+        isConfusion
+          ? "不好意思，我先轉真人客服協助確認，請稍等喔，您剛才提供的資料真人客服會一併確認，不用再重傳喔。"
+          : systemComplaint
+            ? "不好意思，叫車系統讓您不方便，已轉真人客服協助，請稍等喔。"
+            : "不好意思讓您重複提供，已轉真人客服協助確認，請稍等喔，不用再重傳地址了。",
+        { event, meta: { diagnostics: {
+          reason: isConfusion ? "customer_confusion_escalated"
+            : "location_complaint_escalated" } } });
     }
     const inFormState = Boolean(getPendingMapsPickup(event) ||
       getPendingRideFormReply(event) || getPendingRideConfirmation(event) ||
@@ -3032,6 +3041,37 @@ async function handleText(event) {
       allowLocationNotice: Boolean(pendingRideFormForPickup?.allowLocationNotice),
       clearRideForm: Boolean(pendingRideFormForPickup),
       clearRideConfirmation: Boolean(rideConfirmation)
+    });
+  }
+  // v5.11.74 真實案例：已給預約時間後補「到南洲火車站」，舊版
+  // 「到X」不算下車地點，掉進試算引導重問上下車地點插話。已有
+  // 預約時間/表單/試算上下文時，「到/去/前往＋地點」認下車地點
+  // 接續流程（驗證失敗計數、第二次轉真人靜音，見
+  // handleReservationSingleLocation）；無上下文不攔截，避免閒聊誤判。
+  const destinationPrefixOnly = event.source?.type === "user" &&
+      !earlyForm.pickup && !earlyForm.destination && !rideConfirmation &&
+      !awaitingDestination &&
+      (rememberedRideTime || pendingRideFormForPickup ||
+        (typeof hasFareQuoteIntentToday === "function" &&
+          hasFareQuoteIntentToday(event))) &&
+      typeof extractDestinationOnlyText === "function"
+    ? extractDestinationOnlyText(incomingText) : null;
+  if (destinationPrefixOnly && rememberedRideTime &&
+      typeof handleReservationSingleLocation === "function") {
+    return handleReservationSingleLocation(event,
+      { pickup: destinationPrefixOnly, explicit: true,
+        passengers: parseRideRequest(incomingText).passengers,
+        rideTime: parseRideRequest(incomingText).rideTime },
+      { originalText: incomingText, reservation: reservationForSingleLocation,
+        rememberedRideTime, knownSide: "destination",
+        clearRideForm: Boolean(pendingRideFormForPickup),
+        clearRideConfirmation: Boolean(rideConfirmation) });
+  }
+  if (destinationPrefixOnly &&
+      typeof handleDestinationOnlyLocation === "function") {
+    return handleDestinationOnlyLocation(event, destinationPrefixOnly, {
+      passengers: parseRideRequest(incomingText).passengers,
+      clearRideForm: Boolean(pendingRideFormForPickup)
     });
   }
   if (earlyForm.destination && !earlyForm.pickup &&
@@ -3559,7 +3599,8 @@ function classifyMutedText(event, incomingText) {
   if (typeof isShortAckText === "function" && isShortAckText(input)) return "human";
   // v5.11.3：抱怨短語（我已經提供完整的了）靜音期間歸真人，不當地點搶答。
   if (typeof classifyNonLocationPhrase === "function" &&
-      classifyNonLocationPhrase(input)?.kind === "complaint") return "human";
+      ["complaint", "confusion"].includes(
+        classifyNonLocationPhrase(input)?.kind)) return "human";
   // 已轉真人/靜音時裸日期時間等真人，不觸發預約引導；
   // 明確說「想預約明天4:30」仍歸 ride 照常記下。
   if (typeof isBareReservationTimeText === "function" &&
@@ -4208,14 +4249,38 @@ async function handleReservationSingleLocation(event, candidate, options = {}) {
     verified = await validateLocation(candidate.pickup, process.env.GOOGLE_MAPS_API_KEY);
   } catch (error) {
     const diagnostics = { ...(error.diagnostics || { reason: "reservation_location_unverified" }),
-      side: "unknown" };
+      side: options.knownSide === "destination" ? "destination" : "unknown" };
     locationDiagnosticsByEvent.set(event, diagnostics);
     rememberPendingRideTime(event, checked);
+    // v5.11.74 真實案例：預約單一地點驗證失敗舊版不計數、不轉真人，
+    // 客人分次補時間/下車點時機器人逐則回引導插話。與其他地點
+    // 驗證路徑一致計數，連續失敗第 2 次起轉真人並靜音。
+    const failures = typeof noteLocationValidationFailure === "function"
+      ? noteLocationValidationFailure(event) : 1;
+    if (failures >= 2) {
+      if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
+      if (typeof clearPendingRideFormReply === "function") clearPendingRideFormReply(event);
+      try {
+        if (typeof startHumanHandoff === "function" &&
+            typeof getLineSourceKey === "function") {
+          await startHumanHandoff(getLineSourceKey(event),
+            "location-validation-unresolved");
+        }
+      } catch (handoffError) {
+        console.error("Location validation human handoff failed:", handoffError);
+      }
+      return reply(event.replyToken,
+        `已記下預約時間：${checked.rideTime}。\n` +
+        "不好意思，我還是無法確認您提供的地點，已轉真人客服協助確認，請稍等喔，不用再重傳地址了。",
+        { event, meta: { diagnostics: { ...diagnostics,
+          reason: "location_validation_escalated", failures } } });
+    }
     return reply(event.replyToken,
       `已記下預約時間：${checked.rideTime}。\n` +
       `但我無法確認地點「${candidate.pickup}」，請提供鄉鎮市區＋完整名稱或地址，並告訴我是上車還是下車地點。`,
       { event, meta: { diagnostics } });
   }
+  if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
   const label = candidate.pickup;
   verified = { ...verified, query: label };
   if (options.clearRideForm) clearPendingRideFormReply(event);
@@ -9620,7 +9685,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.73",
+    version: "5.11.74",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
