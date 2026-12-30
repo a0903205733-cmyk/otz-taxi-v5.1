@@ -5,7 +5,7 @@ import { parseRideRequest } from "../src/parser.js";
 
 process.env.OTZ_API_CACHE = "off";
 
-// v5.11.71：v5.11.70 部署後 07:45 測試派單「左營高鐵站到東港碼頭」
+// v5.11.72：v5.11.70 部署後 07:45 測試派單「左營高鐵站到東港碼頭」
 // 仍回測試單尚未建立；線上 batch validate 新查「左營高鐵」「高鐵左營站」
 // 皆 place name mismatch、「高雄火車站」metadata/type rejected，證明
 // 真實候選 primaryType 不是 transportation_service。別名有明確門牌時

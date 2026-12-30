@@ -264,8 +264,10 @@ export function isLikelyLocation(value) {
   return known.test(text) || address.test(text) || poi.test(text) || scenic.test(text) || organization.test(text) || religious.test(text);
 }
 
+// v5.11.72 每日檢討：全形冒號時間（16：00）舊版不認，
+// 日期時間整串黏進上車/下車地點，測試派單與一般預約都失敗。
 const PERIOD_WORD = "(?:凌晨|半夜|清晨|早上|上午|中午|下午|傍晚|晚上|晚間)";
-const CLOCK_WORD = "(?:\\d{1,2}(?:[:.]\\d{1,2}|點(?:半|\\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)";
+const CLOCK_WORD = "(?:\\d{1,2}(?:[:.：]\\d{1,2}|點(?:半|\\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)";
 
 function extractRideTime(text) {
   // v5.11.64 每日檢討：「地址 1800預約一台」的四位數 HHMM 舊版
@@ -288,7 +290,7 @@ function extractRideTime(text) {
     new RegExp(`(?:上週|上星期|上禮拜|下週|下星期|下禮拜|這週|本週|週|星期|禮拜)[一二三四五六日天]\\s*${PERIOD_WORD}?\\s*${CLOCK_WORD}`),
     new RegExp(`(?:明早|今晚)\\s*${CLOCK_WORD}`),
     new RegExp(`${PERIOD_WORD}\\s*${CLOCK_WORD}`),
-    /\b\d{1,2}:\d{2}\b/,
+    /\d{1,2}[:：]\d{2}(?!\d)/,
     // 裸時鐘（四點半、4點30分）：待確認時客人常只回時間。
     /(?:\d{1,2}|[零〇一二兩三四五六七八九十]{1,3})點(?:半|\d{1,2}分|[零〇一二兩三四五六七八九十]{1,3}分)/
   ];
@@ -300,7 +302,7 @@ function extractRideTime(text) {
 }
 
 function parseClock(text) {
-  let match = String(text).match(/(\d{1,2})[:.](\d{2})(?!\d)/);
+  let match = String(text).match(/(\d{1,2})[:.：](\d{2})(?!\d)/);
   if (match) return validClock(Number(match[1]), Number(match[2]));
   match = String(text).match(/(\d{1,2})點(?:\s*(半|\d{1,2})分?)?/);
   if (match) return validClock(Number(match[1]), match[2] === "半" ? 30 : Number(match[2] || 0));

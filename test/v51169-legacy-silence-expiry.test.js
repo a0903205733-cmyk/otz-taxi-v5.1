@@ -22,7 +22,7 @@ function loadFunction(context, name) {
 test("v5.11.69 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.71");
+  assert.equal(pkg.version, "5.11.72");
 });
 
 test("legacy 60min expiry converts to start+5min; user case recovers", () => {
