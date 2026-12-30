@@ -157,6 +157,18 @@ const LANDMARK_ALIASES = [
     names: ["屏東菸廠", "屏菸", "屏菸1936", "屏菸1936文化基地", "屏東菸葉廠"]
   },
   {
+    // v5.11.73 NTR 真實案例（2026-12-30）：客人「屏東市自立南路121號
+    // 到屏東監理站」下車點驗證失敗（Google 顯示名是機關全稱、名稱
+    // 比對全滅），客人改裸「監理站」後被配到外縣市監理站，報出
+    // 361 公里 7,820 元。屏東監理站收進別名，查詢帶屏東縣屏東市
+    // 消歧義，顯示名全稱收 resultNames。
+    name: "屏東監理站", city: "屏東縣", district: "屏東市",
+    types: ["local_government_office", "city_hall"],
+    names: ["屏東監理站"],
+    resultNames: ["交通部公路局高雄區監理所屏東監理站",
+      "高雄區監理所屏東監理站", "屏東監理站"]
+  },
+  {
     name: "輔英科技大學附設醫院", city: "屏東縣", district: "東港鎮", types: ["hospital"],
     names: ["輔英醫院", "東港輔英醫院", "輔英科技大學附設醫院", "東港輔英"]
   },
@@ -1012,6 +1024,11 @@ function placeNameScore(query, place) {
 // 東山簡稱不唯一，單獨出現不判 supplied，須有台南前綴才認東山區。
 function suppliedPlaceArea(query) {
   const text = normalize(query);
+  // 裸泛稱設施名尾字是「市」不是鄉鎮（夜市/超市/門市），
+  // 不可當 supplied 鄉鎮，否則候選地區永遠衝突。
+  if (["夜市", "超市", "門市", "早市", "市集"].includes(text)) {
+    return { city: "", district: "" };
+  }
   const cityFull = text.match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0] || "";
   const afterCity = text.slice(cityFull.length);
   const districtFull = afterCity.match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0] || "";
@@ -1352,6 +1369,74 @@ export async function validateLocationWithAreaFallback(value, areaText, apiKey, 
   }
 }
 
+// v5.11.73 距離異常攔截（NTR 2026-12-30 真實案例）：裸路名
+// （自立南路）與裸設施名（監理站）各自驗證都「成功」，但 Google
+// 配到外縣市同名路/同名設施，屏東市內短程報出 361 公里 7,820 元。
+// 單邊驗證看不出錯，兩邊座標距離才看得出：直線距離異常遠、且至少
+// 一邊是沒帶縣市鄉鎮的泛稱片段時，先以另一邊已確認的縣市鄉鎮重查
+// 泛稱邊（同縣市優先）；重查仍異常就攔下請客人補完整地點，不報天價。
+// 兩邊都明寫縣市/鄉鎮或已知地標別名的長途（東港到台北）不受影響。
+const DISTANCE_ANOMALY_KM = 120;
+const TAIWAN_CITY_SHORTS = ["台北", "臺北", "新北", "桃園", "台中", "臺中",
+  "台南", "臺南", "高雄", "基隆", "新竹", "嘉義", "苗栗", "彰化", "南投",
+  "雲林", "屏東", "宜蘭", "花蓮", "台東", "臺東", "澎湖", "金門", "連江"];
+
+function haversineKm(a, b) {
+  if (!a || !b) return null;
+  const rad = value => value * Math.PI / 180;
+  const dLat = rad(b.latitude - a.latitude);
+  const dLng = rad(b.longitude - a.longitude);
+  const h = Math.sin(dLat / 2) ** 2 +
+    Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) *
+    Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+// 客人文字本身有沒有錨點：明寫縣市/鄉鎮、已知地標別名、座標，
+// 或縣市簡稱開頭（台中火車站）。有錨點的一邊不當泛稱片段重查。
+function locationQueryAnchored(query, verified) {
+  if (verified?.kind === "coordinates") return true;
+  const text = normalize(query);
+  if (!text) return true;
+  if (landmarkAlias(text)) return true;
+  const supplied = suppliedPlaceArea(text);
+  if (supplied.city || supplied.district) return true;
+  return TAIWAN_CITY_SHORTS.some(city =>
+    text.startsWith(city) && text.length - city.length >= 2);
+}
+
+// 泛稱片段：沒錨點的裸路名（自立南路/中山路12號）、裸設施名
+// （監理站/夜市）或短店名。這類文字全台同名者眾，配到哪一縣市
+// 全看 Google 排名，不能單獨信任其座標。
+function isGenericLocationFragment(query, verified) {
+  if (locationQueryAnchored(query, verified)) return false;
+  const text = normalize(query);
+  if (/(?:路|街|大道)(?:\d+段)?(?:\d+巷)?(?:\d+弄)?(?:\d+(?:-\d+)?號)?$/u.test(text)) return true;
+  if (text.length <= 5) return true;
+  return /(?:監理站|車站|火車站|醫院|學校|國小|國中|高中|大學|市場|夜市|碼頭|機場|郵局|銀行|派出所|消防局|衛生所|圖書館|體育場|停車場)$/u.test(text);
+}
+
+async function retryGenericWithArea(query, otherVerified, apiKey, options) {
+  const area = areaPrefixFromVerified(otherVerified);
+  if (!area) return null;
+  // area 固定為「縣市全稱（3字）＋鄉鎮市區」；鄉鎮不可用貪婪尾綴
+  // 比對，否則「屏東縣屏東市」會切成「東縣屏東市」。
+  const district = area.match(/^[\p{Script=Han}]{2}[縣市]([\p{Script=Han}]{1,4}[區鄉鎮市])$/u)?.[1] || "";
+  const districtShort = district.replace(/[區鄉鎮市]$/u, "");
+  // 兩種重查寫法：縣市鄉鎮全稱（地址路名靠它消歧義）與鄉鎮簡稱
+  // （屏東＋監理站＝屏東監理站，命中地標別名）。依序試，成功即用。
+  const variants = [...new Set([`${area}${query}`,
+    districtShort ? `${districtShort}${query}` : "",
+    district ? `${district}${query}` : ""])].filter(Boolean);
+  for (const variant of variants) {
+    try {
+      const result = await validateLocation(variant, apiKey, options);
+      return { ...result, query };
+    } catch { /* 試下一種寫法 */ }
+  }
+  return null;
+}
+
 export async function validateRideLocations(parsed, apiKey, options = {}) {
   if (!parsed?.pickup) throw unverified("pickup missing");
   const preVerified = parsed.verifiedLocations;
@@ -1392,6 +1477,41 @@ export async function validateRideLocations(parsed, apiKey, options = {}) {
       pickupError.side = "pickup";
       if (pickupError.diagnostics) pickupError.diagnostics.side = "pickup";
       throw pickupError;
+    }
+  }
+  if (destination?.location && pickup?.location) {
+    let distanceKm = haversineKm(pickup.location, destination.location);
+    if (distanceKm !== null && distanceKm > DISTANCE_ANOMALY_KM) {
+      const pickupGeneric = isGenericLocationFragment(parsed.pickup, pickup);
+      const destinationGeneric =
+        isGenericLocationFragment(parsed.destination, destination);
+      // 同縣市優先：泛稱邊以另一邊縣市鄉鎮重查，距離回到合理範圍才接受。
+      if (destinationGeneric && !pickupGeneric) {
+        const retry = await retryGenericWithArea(
+          parsed.destination, pickup, apiKey, options);
+        if (retry?.location &&
+            haversineKm(pickup.location, retry.location) <= DISTANCE_ANOMALY_KM) {
+          destination = retry;
+          distanceKm = haversineKm(pickup.location, destination.location);
+        }
+      } else if (pickupGeneric && !destinationGeneric) {
+        const retry = await retryGenericWithArea(
+          parsed.pickup, destination, apiKey, options);
+        if (retry?.location &&
+            haversineKm(retry.location, destination.location) <= DISTANCE_ANOMALY_KM) {
+          pickup = retry;
+          distanceKm = haversineKm(pickup.location, destination.location);
+        }
+      }
+      if (distanceKm > DISTANCE_ANOMALY_KM && (pickupGeneric || destinationGeneric)) {
+        const side = destinationGeneric ? "destination" : "pickup";
+        const error = unverified("distance anomaly generic location", true, {
+          side, distance_km: Math.round(distanceKm),
+          generic_side: pickupGeneric && destinationGeneric ? "both" : side
+        });
+        error.side = side;
+        throw error;
+      }
     }
   }
   return { ...parsed, pickup: pickup.query || parsed.pickup,

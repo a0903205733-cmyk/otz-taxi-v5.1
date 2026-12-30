@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { parseRideRequest, parseScheduledAt } from "../src/parser.js";
 import { parseIntakeOrderText } from "../src/group-intake.js";
 
-// v5.11.72 每日檢討（2026-12-30，依 12-29 10:59–12-30 10:41
+// v5.11.73 每日檢討（2026-12-30，依 12-29 10:59–12-30 10:41
 // 去識別化紀錄）：
 // (1) 全形冒號時間「12/30 16：00」不認，日期時間黏進地點，
 //     測試派單連試兩次都建不了單；一般客人預約同樣受影響。
@@ -14,10 +14,10 @@ import { parseIntakeOrderText } from "../src/group-intake.js";
 // 反方向：上車站等真詞不剝標籤、標籤冒號不誤判時間、
 // 真地點回歸不誤殺。
 
-test("v5.11.72 version", () => {
+test("v5.11.73 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.72");
+  assert.equal(pkg.version, "5.11.73");
 });
 
 test("fullwidth colon date-time is extracted, not glued to pickup", () => {

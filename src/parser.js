@@ -264,7 +264,7 @@ export function isLikelyLocation(value) {
   return known.test(text) || address.test(text) || poi.test(text) || scenic.test(text) || organization.test(text) || religious.test(text);
 }
 
-// v5.11.72 每日檢討：全形冒號時間（16：00）舊版不認，
+// v5.11.73 每日檢討：全形冒號時間（16：00）舊版不認，
 // 日期時間整串黏進上車/下車地點，測試派單與一般預約都失敗。
 const PERIOD_WORD = "(?:凌晨|半夜|清晨|早上|上午|中午|下午|傍晚|晚上|晚間)";
 const CLOCK_WORD = "(?:\\d{1,2}(?:[:.：]\\d{1,2}|點(?:半|\\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)";

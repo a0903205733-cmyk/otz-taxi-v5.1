@@ -215,7 +215,7 @@ export function parseIntakeOrderText(text) {
       if (header[3]) notes.push(`代碼${header[3]}`);
       continue;
     }
-    // v5.11.72：付款行常帶裝飾符號（⊹ 🗒️街口<代碼>），
+    // v5.11.73：付款行常帶裝飾符號（⊹ 🗒️街口<代碼>），
     // 舊版不認、黏進下車地點。只剝行首非文字裝飾。
     const paymentOnly = line.match(new RegExp(
       `^[^\\p{L}\\p{N}]*(${PAYMENT_PATTERN})\\s*(\\d{5,})?$`, "iu"));
@@ -228,7 +228,7 @@ export function parseIntakeOrderText(text) {
     if (dest) { destination = dest[1].trim(); continue; }
     const pick = line.match(/^(?:上車(?:地點|點)?)\s*[：:]\s*(.+)$/u);
     if (pick) { pickup = pick[1].trim(); continue; }
-    // v5.11.72 每日檢討：無冒號標籤（上車<地址>／下車<地址>緊貼）
+    // v5.11.73 每日檢討：無冒號標籤（上車<地址>／下車<地址>緊貼）
     // 舊版整行當地址，派單顯示「上車:上車…」。只在餘下像地址且
     // 不以站/點/處/口/時/間/地開頭（上車站等真詞）時剝標籤。
     const bareLabel = line.match(/^(上車|下車)(?![站點處口時間地])\s*(.+)$/u);
