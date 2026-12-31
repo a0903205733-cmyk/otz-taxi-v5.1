@@ -437,7 +437,11 @@ function matchesAddressText(source, formatted, components, district, route) {
     if (inputIndex < 0 || outputIndex < 0 || input.slice(inputIndex) !== output.slice(outputIndex)) return false;
     const inputVillage = input.slice(0, inputIndex);
     const outputVillage = output.slice(0, outputIndex);
-    const isVillage = text => /^[\p{Script=Han}]{1,8}[村里]$/u.test(text) && !/[縣市區鄉鎮]/u.test(text);
+    // v5.11.75 每日檢討：里名本身可含區鄉鎮市字（例：鎮海里），
+    // 舊版一律排除，完整地址與 Google formatted 完全一致也被擋。
+    // 只要求整段以村/里結尾；客人寫的鄉鎮與候選不符時下方
+    // district 佐證仍會擋下，不靠里名排除。
+    const isVillage = text => /^[\p{Script=Han}]{1,8}[村里]$/u.test(text);
     if ((inputVillage && !isVillage(inputVillage)) || (outputVillage && !isVillage(outputVillage))) return false;
     // 里名差異（例：客人寫內關帝里、Google 回關帝里）不擋：鄉鎮、路名與
     // 門牌已精確吻合時，里鄰只是輔助資訊。但只有里名+路名、沒給鄉鎮不接受。
@@ -490,14 +494,52 @@ function matchesAddress(query, result) {
 // 優先挑門牌完全符合者（正確筆排第二也選它），無完全符合才用
 // 主號相同放寬；路名/門牌主號/鄉鎮任一不符、無門牌
 // component、推測組件一律仍拒絕，交 server 計數轉真人。
-function completeAddressParts(query) {
-  if (!extractSingleAddressPickup(query)) return null;
+// v5.11.75 每日檢討：鄉鎮名與路名首字同為區鄉鎮市字時（例：
+// 東港鎮＋鎮海路），貪婪比對把路名首字吃進鄉鎮（東港鎮鎮＋海路），
+// 與 Google components 的鄉鎮對不上，完整地址被整筆拒絕。鄉鎮
+// 切分改逐一嘗試所有可能長度（長到短，維持舊行為優先），由
+// components 佐證哪個切分成立；錯誤切分佐證不過、不會誤接受。
+function districtPrefixVariants(text) {
+  const variants = [];
+  for (let length = 5; length >= 2; length -= 1) {
+    const prefix = String(text || "").slice(0, length);
+    if (/^[\p{Script=Han}]{1,4}[區鄉鎮市]$/u.test(prefix)) {
+      variants.push(prefix);
+    }
+  }
+  return variants;
+}
+
+function completeAddressPartsVariants(query) {
+  if (!extractSingleAddressPickup(query)) return [];
   const source = normalize(query);
-  const match = source.match(
-    /^(?:台灣)?(?:([\p{Script=Han}]{2,3}[縣市]))?([\p{Script=Han}]{1,4}[區鄉鎮市])(?:[\p{Script=Han}]{1,6}[村里])?([\p{Script=Han}]{1,8}(?:路|街|大道)(?:\d+段)?(?:\d+巷)?(?:\d+弄)?)(\d+(?:-\d+)?)號(?:\d{1,3}(?:樓|f)(?:之\d+)?|\d{1,4}室)?$/u);
-  if (!match) return null;
-  return { source, city: match[1] || "", district: match[2],
-    road: match[3], house: match[4] };
+  const afterTaiwan = source.replace(/^台灣/u, "");
+  const city = afterTaiwan.match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0] || "";
+  const variants = [];
+  // 縣轄市（屏東市民生路）開頭同時像縣市與鄉鎮，兩種切分都試，
+  // 由下方整串 regex 與 components 佐證決定。
+  const districtCandidates = [...new Set([
+    ...(city ? districtPrefixVariants(afterTaiwan.slice(city.length)) : []),
+    ...districtPrefixVariants(afterTaiwan)
+  ])];
+  for (const district of districtCandidates) {
+    const pattern = new RegExp(
+      `^(?:台灣)?(?:([\\p{Script=Han}]{2,3}[縣市]))?` +
+      `([\\p{Script=Han}]{${district.length - 1}}[區鄉鎮市])` +
+      `(?:[\\p{Script=Han}]{1,6}[村里])?` +
+      `([\\p{Script=Han}]{1,8}(?:路|街|大道)(?:\\d+段)?(?:\\d+巷)?(?:\\d+弄)?)` +
+      `(\\d+(?:-\\d+)?)號(?:\\d{1,3}(?:樓|f)(?:之\\d+)?|\\d{1,4}室)?$`, "u");
+    const match = source.match(pattern);
+    if (match && match[2] === district) {
+      variants.push({ source, city: match[1] || "", district: match[2],
+        road: match[3], house: match[4] });
+    }
+  }
+  return variants;
+}
+
+function completeAddressParts(query) {
+  return completeAddressPartsVariants(query)[0] || null;
 }
 
 function corroboratedCompleteAddress(parts, result) {
@@ -551,10 +593,15 @@ function corroboratedCompleteAddress(parts, result) {
   // 也可能帶樓層；但 formatted 若明寫別的縣市/鄉鎮仍拒絕。
   const formattedCity = formatted.replace(/^\d{3,6}/u, "")
     .replace(/^台灣/u, "").match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0];
-  const formattedDistrict = formatted
+  const formattedAfterCity = formatted
     .replace(/^\d{3,6}/u, "").replace(/^台灣/u, "")
-    .replace(/^[\p{Script=Han}]{2,3}[縣市]/u, "")
-    .match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0];
+    .replace(/^[\p{Script=Han}]{2,3}[縣市]/u, "");
+  // v5.11.75：formatted 鄉鎮後接鎮海里/鎮海路時貪婪比對會多吃
+  // 一字（東港鎮鎮）；supplied 鄉鎮正是 formatted 前綴時以它為準。
+  const formattedDistrict = parts.district &&
+      formattedAfterCity.startsWith(parts.district)
+    ? parts.district
+    : formattedAfterCity.match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0];
   if ((parts.city && formattedCity && formattedCity !== parts.city) ||
       (formattedDistrict && formattedDistrict !== parts.district) ||
       !formattedHouses.some(houseCompatible) ||
@@ -614,17 +661,23 @@ function exactHouseMatch(parts, result) {
 }
 
 function completeAddressFallback(query, results) {
-  const parts = completeAddressParts(query);
-  if (!parts || !results.length) return null;
+  const variants = completeAddressPartsVariants(query);
+  if (!variants.length || !results.length) return null;
   // v5.11.10：同一次 Geocoding 回應的全部候選逐筆佐證，不再只看
   // 第一筆。Google 地圖 App 搜尋會列候選讓人挑，API 只回清單，
   // 挑選責任在這裡：門牌完全符合者優先（排第幾筆都選），
   // 無完全符合才退回主號相同、之號不同的放寬（v5.11.8 規則）。
+  // v5.11.75：鄉鎮切分逐一嘗試（東港鎮＋鎮海路），任一切分佐證
+  // 成立即用該切分判讀門牌。
   const corroborated = results
-    .map((result, index) => ({ result, index }))
-    .filter(item => corroboratedCompleteAddress(parts, item.result));
+    .map((result, index) => ({ result, index,
+      parts: variants.find(parts =>
+        corroboratedCompleteAddress(parts, result)) }))
+    .filter(item => item.parts);
   if (!corroborated.length) return null;
-  const exact = corroborated.filter(item => exactHouseMatch(parts, item.result));
+  const exact = corroborated.filter(item =>
+    exactHouseMatch(item.parts, item.result));
+  const parts = exact[0]?.parts || variants[0];
   // v5.11.10 使用者規則：完全符合優先（多筆取排名最前者）；
   // 沒有完全符合時不在這裡挑後面候選，交 firstCandidateFallback 選第一筆。
   if (!exact.length) return null;
@@ -681,8 +734,13 @@ function relaxedAddressCandidate(query, results) {
   const houseNumber = source.match(/(\d+(?:-\d+)?)號/u)?.[1] || null;
   const road = source.match(/([\p{Script=Han}]{1,12}(?:路|街|大道)(?:\d+段)?(?:\d+巷)?(?:\d+弄)?)/u)?.[1] || "";
   const suppliedCity = source.match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0] || "";
-  const suppliedDistrict = source.slice(suppliedCity.length)
-    .match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0] || "";
+  // v5.11.75：鄉鎮/路名切分逐一嘗試（東港鎮＋鎮海路），任一切分
+  // 與 formatted/components 相符即算 supplied 鄉鎮吻合。
+  const queryVariants = addressQueryPartsVariants(query);
+  const suppliedDistricts = [...new Set(queryVariants
+    .map(parts => parts.district).filter(Boolean))];
+  const suppliedRoads = [...new Set(queryVariants
+    .map(parts => parts.road).filter(Boolean))];
   const scored = results.map((result, index) => {
     const formatted = normalize(result.formatted_address);
     const components = result.address_components || [];
@@ -691,11 +749,14 @@ function relaxedAddressCandidate(query, results) {
     if (!hasText(result.place_id) || !formatted ||
         !inServiceArea(components, result.formatted_address, location)) return null;
     if (suppliedCity && !formatted.includes(suppliedCity)) return null;
-    if (suppliedDistrict && !formatted.includes(suppliedDistrict) &&
-        !components.flatMap(componentNames).includes(suppliedDistrict)) return null;
+    const districtMatches = suppliedDistricts.some(district =>
+      formatted.includes(district) ||
+      components.flatMap(componentNames).includes(district));
+    if (suppliedDistricts.length && !districtMatches) return null;
     let score = 0;
-    if (road && formatted.includes(road)) score += 3;
-    else if (road) return null;
+    if ((road && formatted.includes(road)) ||
+        suppliedRoads.some(name => formatted.includes(name))) score += 3;
+    else if (road || suppliedRoads.length) return null;
     const street = components.find(c => c.types?.includes("street_number"));
     const streetNames = street ? componentNames(street)
       .map(v => v.replace(/^no\.?/iu, "").replace(/號$/u, "").replace(/之/gu, "-")) : [];
@@ -713,7 +774,7 @@ function relaxedAddressCandidate(query, results) {
       else if (mainMatches && sub) score += 3;
       else if (streetNames.length) return null;
     }
-    if (suppliedDistrict) score += 1;
+    if (districtMatches) score += 1;
     if (result.geometry?.location_type === "ROOFTOP") score += 1;
     return { result, score, location, index };
   }).filter(Boolean).sort((a, b) => b.score - a.score || a.index - b.index);
@@ -762,19 +823,41 @@ function providerAddressSummary(results) {
 // v5.11.10 使用者規則：候選中門牌完全符合優先；沒有完全符合就選
 // 第一個候選（之號/主號不同不再擋）。安全底線：第一筆路名或鄉鎮
 // 與客人地址明顯不符（完全無關）時仍拒絕，避免估到別條路。
-function addressQueryParts(query) {
+function addressQueryPartsVariants(query) {
   const source = normalize(query);
   const house = source.match(/(\d+(?:-\d+)?)號/u)?.[1] || "";
-  const city = source.replace(/^台灣/u, "")
-    .match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0] || "";
-  const afterCity = source.replace(/^台灣/u, "").slice(city.length);
-  const district = afterCity.match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0] || "";
-  const rest = afterCity.slice(district.length)
-    .replace(/^[\p{Script=Han}]{1,6}[村里](?=[\p{Script=Han}]{1,8}(?:路|街|大道))/u, "");
-  const roadFull = rest.match(/^[\p{Script=Han}]{1,8}(?:路|街|大道)(?:\d+段)?(?:\d+巷)?(?:\d+弄)?/u)?.[0] || "";
-  const road = roadFull.match(/^[\p{Script=Han}]+(?:路|街|大道)/u)?.[0] || "";
+  const afterTaiwan = source.replace(/^台灣/u, "");
+  const city = afterTaiwan.match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0] || "";
   const floor = source.match(/(\d{1,6})(?:樓|室)$/u)?.[1] || "";
-  return { source, house, city, district, road, roadFull, floor };
+  // v5.11.75：鄉鎮切分逐一嘗試（東港鎮＋鎮海路、屏東市＋民生路），
+  // 長切分優先維持舊行為，正確切分由 candidateRelated 佐證。
+  // 縣市後已有鄉鎮切分時不再把縣市本身當鄉鎮（高雄市苓雅區），
+  // 否則錯誤鄉鎮候選會靠 formatted 含縣市名誤判相關；縣市後無
+  // 鄉鎮切分（屏東市民生路）才試縣轄市當鄉鎮。
+  const interpretations = city &&
+      districtPrefixVariants(afterTaiwan.slice(city.length)).length
+    ? [{ city, rest: afterTaiwan.slice(city.length) }]
+    : city
+      ? [{ city, rest: afterTaiwan.slice(city.length) },
+         { city: "", rest: afterTaiwan }]
+      : [{ city: "", rest: afterTaiwan }];
+  const variants = [];
+  for (const { city: cityName, rest: afterCity } of interpretations) {
+    const districts = districtPrefixVariants(afterCity);
+    for (const district of districts.length ? districts : [""]) {
+      const rest = afterCity.slice(district.length)
+        .replace(/^[\p{Script=Han}]{1,6}[村里](?=[\p{Script=Han}]{1,8}(?:路|街|大道))/u, "");
+      const roadFull = rest.match(/^[\p{Script=Han}]{1,8}(?:路|街|大道)(?:\d+段)?(?:\d+巷)?(?:\d+弄)?/u)?.[0] || "";
+      const road = roadFull.match(/^[\p{Script=Han}]+(?:路|街|大道)/u)?.[0] || "";
+      variants.push({ source, house, city: cityName, district, road,
+        roadFull, floor });
+    }
+  }
+  return variants;
+}
+
+function addressQueryParts(query) {
+  return addressQueryPartsVariants(query)[0];
 }
 
 function candidateRelated(parts, result) {
@@ -811,7 +894,9 @@ function candidateRelated(parts, result) {
     c.types?.some(type => ["administrative_area_level_1",
       "administrative_area_level_3", "neighborhood", "sublocality"].includes(type)))
     .flatMap(componentNames).sort((a, b) => b.length - a.length);
-  for (let i = 0; i < 4; i += 1) {
+  // v5.11.75：郵遞區號＋台灣＋縣市＋鄉鎮＋村里共 5 段前綴，
+  // 舊上限 4 段剝不完，formatted 路名誤判成村里＋路名而拒絕。
+  for (let i = 0; i < areaNames.length + 2; i += 1) {
     const prefix = areaNames.find(name => formattedRest.startsWith(name));
     if (!prefix) break;
     formattedRest = formattedRest.slice(prefix.length);
@@ -851,18 +936,26 @@ function candidateResult(query, results, index, match, exactCount) {
 }
 
 function exactOrFirstCandidate(query, results) {
-  const parts = addressQueryParts(query);
+  const variants = addressQueryPartsVariants(query)
+    .filter(parts => parts.house && parts.district);
   // 沒給鄉鎮市區時維持舊嚴格規則（唯一完全符合才接受），
   // 避免同路名在別鄉鎮的第一筆被誤選。
-  if (!parts.house || !parts.district || !results.length) return null;
+  if (!variants.length || !results.length) return null;
+  const related = result => variants.some(parts =>
+    candidateRelated(parts, result));
   const exactIndexes = results.map((result, index) => ({ result, index }))
-    .filter(({ result }) => candidateRelated(parts, result) &&
-      exactHouseMatch({ house: parts.house }, result))
+    .filter(({ result }) => related(result) &&
+      exactHouseMatch({ house: variants[0].house }, result))
     .map(item => item.index);
   if (exactIndexes.length) {
     return candidateResult(query, results, exactIndexes[0], "exact", exactIndexes.length);
   }
-  if (!candidateRelated(parts, results[0])) return null;
+  // 選第一筆仍須有門牌證據（street_number 或 formatted 門牌）；
+  // 只有路名層級的候選座標太粗，不因鄉鎮切分修復而放寬。
+  const firstHasHouse = (results[0].address_components || [])
+      .some(c => c.types?.includes("street_number")) ||
+    /\d+(?:-\d+)?號/u.test(normalize(results[0].formatted_address));
+  if (!related(results[0]) || !firstHasHouse) return null;
   return candidateResult(query, results, 0, "first", 0);
 }
 

@@ -650,8 +650,9 @@ export function extractSinglePickupCandidate(value, options = {}) {
   if (!input || input.length > 80 || isRideRequestOnlyText(input)) return null;
   // v5.11.3：抱怨短語（我已經提供完整的了）不是地點，表單進行中
   // 也不得當上車地點解析；由 server 轉真人處理。
-  if (["complaint", "confusion"].includes(
-    classifyNonLocationPhrase(input)?.kind)) return null;
+  // v5.11.75：非地點短語一律不是上車候選（「上車了喔」舊版被剝
+  // 「上車」標籤後剩「了喔」當地點）。
+  if (classifyNonLocationPhrase(input)) return null;
   // v5.11.41：完整地址＋店名兩行，取地址行當上車地點（表單中亦同）。
   const addressLine = extractSingleAddressPickup(input);
   if (addressLine) {
@@ -757,7 +758,7 @@ export function hasExplicitRideSignal(value, parsed, options = {}) {
   if (!text) return false;
   if (isPaymentNoticeText(text)) return false;
   // v5.11.3：抱怨短語即使在表單進行中也不是叫車地點訊號。
-  if (["complaint", "confusion"].includes(
+  if (["complaint", "confusion", "relay"].includes(
     classifyNonLocationPhrase(text)?.kind)) return false;
   if (options.formPending || options.fareIntent || options.labeledForm) return true;
   if (hasRideIntent(text)) return true;
@@ -822,6 +823,17 @@ export function classifyNonLocationPhrase(value) {
   if (/^(?:你好|您好|哈囉|哈嘍)?[，,、\s]*(?:這是什麼意思|什麼意思|看不懂|我看不懂|不懂|搞不懂|這樣就可以了嗎|這樣可以嗎|這樣行嗎|這樣就好了嗎|這樣對嗎|可以了嗎|就這樣嗎)$/u.test(text)) {
     return { kind: "confusion" };
   }
+  // v5.11.75 每日檢討：客人「麻煩幫我跟司機說等一下喔」是請真人
+  // 轉達給已派司機，舊版掉進 AI，AI 宣稱「我已轉達給真人客服」
+  // （實際沒轉達）。整句錨定的轉達請求歸 relay，server 直接轉
+  // 真人並靜音，不由 AI 代答；一般叫車備註（請司機到門口等）
+  // 不在此列，避免打斷訂單流程。
+  if (text.length <= 40 &&
+      /^(?:麻煩|請)?(?:幫我|幫忙)?(?:跟|向)司機(?:說|講|轉告|告知)/u.test(text) ||
+      text.length <= 40 &&
+      /^(?:麻煩|請)?(?:幫我|幫忙)?(?:轉告|告知)司機/u.test(text)) {
+    return { kind: "relay" };
+  }
   // 人數/行李/車型資訊（v5.8.2）：客人回「總共四大兩小」「總共六件行李箱」
   // 多半在回答真人客服提問。長度放寬至 24，kind=ride-info；
   // 是否靜默由 server 依表單狀態判定（機器人表單詢問中照常處理）。
@@ -854,7 +866,15 @@ export function classifyNonLocationPhrase(value) {
   }
   // v5.11.45 每日檢討：客人「車上了」是跟真人回報已上車，
   // 舊版漏網走 AI 回覆＋轉真人。整句錨定，真地點不誤殺。
-  if (/^(?:車上了|上車了|已上車|我上車了|我們上車了|客上|客人上車了|下車了|已下車|到家了|到了謝謝)$/u.test(text)) {
+  // v5.11.75 每日檢討：「上車了喔」加了尾詞就漏網走 AI 回
+  // 「已轉真人客服」插話；上/下車回報允許喔/哦/啦/囉尾詞。
+  if (/^(?:車上了|上車了|已上車|我上車了|我們上車了|客上|客人上車了|下車了|已下車|到家了|到了謝謝)(?:喔|哦|啦|囉)?$/u.test(text)) {
+    return { kind: "progress" };
+  }
+  // v5.11.75 每日檢討：客人單傳「等等」舊版漏網走 AI 泛用回覆
+  // ＋轉真人，與「稍等/等一下」靜默設計不一致。等等/等一下下
+  // 整句錨定歸 progress 單則靜默（不累計、不自動暫停）。
+  if (/^(?:等等|等一下下|等我一下下)(?:喔|哦|啦|囉)?$/u.test(text)) {
     return { kind: "progress" };
   }
   if (/^(?:稍等|等一下|等我一下|派車|幫我派車|找車|尋車中|還在找車|幫我找車)$/u.test(text)) {
