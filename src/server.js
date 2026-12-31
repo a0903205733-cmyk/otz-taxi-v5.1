@@ -1892,7 +1892,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.75 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.76 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1953,7 +1953,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.75",
+    version: "5.11.76",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1978,7 +1978,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.75",
+      backendVersion: "5.11.76",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -3618,6 +3618,12 @@ function classifyMutedText(event, incomingText) {
   // v5.11.3：抱怨短語（我已經提供完整的了）靜音期間歸真人，不當地點搶答。
   if (typeof classifyNonLocationPhrase === "function" &&
       ["complaint", "confusion", "relay"].includes(
+        classifyNonLocationPhrase(input)?.kind)) return "human";
+  // v5.11.76 每日訓練反方向檢查：進度/致謝短語（我到了/等很久了）
+  // 靜音期間歸真人；「我到了」舊版被拆成路線（我→了）歸 ride，
+  // 真人接手時機器人可能插話回地點錯誤。
+  if (typeof classifyNonLocationPhrase === "function" &&
+      ["ack", "progress", "notice", "dispatch"].includes(
         classifyNonLocationPhrase(input)?.kind)) return "human";
   // 已轉真人/靜音時裸日期時間等真人，不觸發預約引導；
   // 明確說「想預約明天4:30」仍歸 ride 照常記下。
@@ -9703,7 +9709,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.75",
+    version: "5.11.76",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

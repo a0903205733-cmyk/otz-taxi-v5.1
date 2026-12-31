@@ -675,6 +675,9 @@ export function extractSinglePickupCandidate(value, options = {}) {
     .trim();
   if (!pickup || pickup.length < 2 || pickup.length > 60) return null;
   if (/^(?:好|好的|收到|謝謝|感謝|嗯|喔|ok|OK|立即|現在|馬上|立刻|即時|一般車|不用|跳過|都可以|隨便)$/iu.test(pickup)) return null;
+  // v5.11.76 每日訓練模擬：「今晚8點要車」時間抽走後剩「要車」被當
+  // 上車地點候選。叫車動詞整句不是地點；地名含「要車」字串不受影響。
+  if (/^(?:要車|訂車|約車|用車|派車)$/u.test(pickup)) return null;
   if (/(?:叫車|有車|多少|幾錢|車資|費用|價格|價錢|收費|怎麼|如何|可以|請問|嗎|呢|謝謝|預約|取消|付款|支付|行李|寵物|輪椅|兒童座椅|特殊需求)/u.test(pickup)) return null;
   if (/[。；;]/u.test(pickup)) return null;
 
@@ -699,6 +702,9 @@ export function isShortAckText(value) {
   // 是跟真人講的話，舊版只認單一短確認詞，複合致謝漏網被當
   // 上車地點回錯誤訊息插話。確認詞＋致謝（或反序）整句錨定歸 ack。
   return /^(?:好|好的|好喔|好哦|嗯|嗯嗯|喔|哦|謝謝|謝謝你|謝謝您|感謝|收到|了解|知道了|沒問題|可以|OK|ok|Ok|👍)$/u.test(text) ||
+    // v5.11.76 每日訓練模擬：辛苦了/麻煩你了是致謝，舊版漏網被當
+    // 上車地點候選。整句錨定歸 ack 靜默，真地點（辛苦路）不誤殺。
+    /^(?:辛苦了|辛苦你了|辛苦您了|麻煩你了|麻煩您了|麻煩了|拜託了)$/u.test(text) ||
     /^(?:好|好的|好喔|好哦|收到|了解|知道了|沒問題|可以)[，,、!！\s]*(?:謝謝|感謝)(?:你|您)?$/u.test(text) ||
     /^(?:謝謝|感謝)(?:你|您)?[，,、!！\s]*(?:好|好的|收到|了解|知道了|沒問題)$/u.test(text);
 }
@@ -767,6 +773,12 @@ export function hasExplicitRideSignal(value, parsed, options = {}) {
       (parsed?.pickup || parsed?.destination)) return true;
   const pickup = String(parsed?.pickup || "").trim();
   const destination = String(parsed?.destination || "").trim();
+  // v5.11.76 每日訓練模擬：「服務範圍到哪」「營業到幾點」被拆成
+  // 路線進地點驗證回錯誤，FAQ 攔截因 destination 非空被跳過。
+  // 下車點是疑問詞、或上車點是服務範圍/營業等一般問題主題時，
+  // 不是路線訊號，交 FAQ/AI 回答；真路線（東港到左營高鐵）不受影響。
+  if (destination && /^(?:哪|哪裡|哪邊|幾點|什麼時候|何時|多久)$/u.test(destination)) return false;
+  if (/^(?:服務範圍|營業時間|營業)$/u.test(pickup)) return false;
   if (pickup && destination) {
     if (isLikelyLocation(pickup) || isLikelyLocation(destination) ||
         extractSingleAddressPickup(pickup) || extractSingleAddressPickup(destination)) return true;
@@ -823,6 +835,12 @@ export function classifyNonLocationPhrase(value) {
   if (/^(?:你好|您好|哈囉|哈嘍)?[，,、\s]*(?:這是什麼意思|什麼意思|看不懂|我看不懂|不懂|搞不懂|這樣就可以了嗎|這樣可以嗎|這樣行嗎|這樣就好了嗎|這樣對嗎|可以了嗎|就這樣嗎)$/u.test(text)) {
     return { kind: "confusion" };
   }
+  // v5.11.76 每日訓練模擬：同類困惑/確認問句變體（我不懂/有收到嗎/
+  // 有看到嗎/訂好了嗎）舊版漏網，「有看到嗎」甚至被拆成路線進地點
+  // 驗證。整句錨定歸 confusion 轉真人，不當地點、不逐則插話。
+  if (/^(?:我不懂|不懂啦|不懂欸|所以呢|有收到嗎|有看到嗎|這樣有成功嗎|成功了嗎|訂好了嗎|有訂到嗎|有成功嗎)$/u.test(text)) {
+    return { kind: "confusion" };
+  }
   // v5.11.75 每日檢討：客人「麻煩幫我跟司機說等一下喔」是請真人
   // 轉達給已派司機，舊版掉進 AI，AI 宣稱「我已轉達給真人客服」
   // （實際沒轉達）。整句錨定的轉達請求歸 relay，server 直接轉
@@ -875,6 +893,12 @@ export function classifyNonLocationPhrase(value) {
   // ＋轉真人，與「稍等/等一下」靜默設計不一致。等等/等一下下
   // 整句錨定歸 progress 單則靜默（不累計、不自動暫停）。
   if (/^(?:等等|等一下下|等我一下下)(?:喔|哦|啦|囉)?$/u.test(text)) {
+    return { kind: "progress" };
+  }
+  // v5.11.76 每日訓練模擬：等很久了/司機在哪/我到了舊版漏網，
+  // 「我到了」被拆成路線（我→了）進地點驗證。整句錨定歸 progress
+  // 單則靜默，與既有進度短語一致；真地點不誤殺。
+  if (/^(?:等很久了|等超久了|等好久了?|司機在哪|司機在哪裡|我到了|我們到了|我到門口了|我在門口了)(?:喔|哦|啦|囉)?$/u.test(text)) {
     return { kind: "progress" };
   }
   if (/^(?:稍等|等一下|等我一下|派車|幫我派車|找車|尋車中|還在找車|幫我找車)$/u.test(text)) {

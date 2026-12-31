@@ -17,7 +17,7 @@ import { parseIntakeOrderText } from "../src/group-intake.js";
 test("v5.11.73 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.75");
+  assert.equal(pkg.version, "5.11.76");
 });
 
 test("fullwidth colon date-time is extracted, not glued to pickup", () => {
