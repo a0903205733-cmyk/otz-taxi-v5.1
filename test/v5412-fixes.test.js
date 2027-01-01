@@ -119,7 +119,7 @@ function baseContext(extra = {}) {
     "replyEscalationByRule", "replyUnverifiedRideGuidance", "isReservationOnlyText",
     "replyAiCustomerService", "replyAiOrWelcome", "replyFareQuoteGuidance",
     "isFareQuoteKeyword", "isFareQuoteInlineRequest",
-    "noteFareQuoteFailure", "resetFareQuoteFailures", "handleText",
+    "noteFareQuoteFailure", "resetFareQuoteFailures", "handleText", "continueVerifiedRoute",
     "classifyMutedText", "handleMutedText", "reply", "replyMessages",
     "startHumanHandoff", "stopHumanHandoff", "handlePostback"
   ]) loadFunction(context, name);

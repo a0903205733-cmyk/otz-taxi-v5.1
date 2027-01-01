@@ -27,15 +27,15 @@ test("v5.4.11 歷史學習 FAQ：高頻問法有標準回覆且不編價格", ()
     ["國內線出口等可以嗎", /國內線或國際線/],
     ["高鐵站哪裡等", /高鐵四樓/],
     ["我要去小琉球怎麼搭", /東港碼頭搭船/],
-    ["有司機電話嗎", /不另外提供/],
-    ["司機到了會打電話嗎", /車牌和顏色/],
-    ["兩個人兩個行李箱可以嗎", /行李可以載/],
+    ["有司機電話嗎", /電話不提供/],
+    ["司機到了會打電話嗎", /車牌\/顏色/],
+    ["兩個人兩個行李箱可以嗎", /行李件數/],
     ["可以帶寵物嗎", /提前告知/],
-    ["有兒童座椅嗎", /不敢先跟您保證/],
+    ["有兒童座椅嗎", /不保證有/],
     ["帶輪椅可以嗎", /摺疊/],
-    ["飛機改時間了可以改嗎", /新的落地時間/],
-    ["還要等多久", /配到車會馬上給您車牌/],
-    ["要禁菸車", /排除抽菸的司機/]
+    ["飛機改時間了可以改嗎", /新落地時間/],
+    ["還要等多久", /配到車馬上給車牌/],
+    ["要禁菸車", /排除抽菸司機/]
   ];
   for (const [question, pattern] of cases) {
     const reply = generalFaqReplyText(question);
@@ -50,7 +50,7 @@ test("v5.4.11 歷史學習 FAQ：高頻問法有標準回覆且不編價格", ()
   // 既有 FAQ 不退化。
   assert.match(generalFaqReplyText("車隊是24小時的嗎"), /24 小時/);
   assert.match(generalFaqReplyText("可以LINE Pay嗎"), /LINE Pay/);
-  assert.match(generalFaqReplyText("取消要收費嗎"), /不收取消費/);
+  assert.match(generalFaqReplyText("取消要收費嗎"), /取消不收費/);
 });
 
 function aliasPlace({ id, name, district, primaryType, types }) {

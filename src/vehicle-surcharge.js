@@ -129,6 +129,10 @@ export function mergeRideDetailsWithVehicle(rideDetails, requirement, surcharge)
     .trim();
   const label = vehicleRequirementLabel(requirement);
   if (!label) return cleaned || null;
-  const surchargeText = surcharge?.total > 0 ? `（加價 ${surcharge.total} 元）` : "";
+  // 假日加成另行標記「假日+50」，不併入車型加價金額避免跳錶重複計算。
+  const vehicleTotal = (surcharge?.items || [])
+    .filter(item => item.key !== "holiday")
+    .reduce((sum, item) => sum + item.amount, 0);
+  const surchargeText = vehicleTotal > 0 ? `（加價 ${vehicleTotal} 元）` : "";
   return [cleaned, `車型需求：${label}${surchargeText}`].filter(Boolean).join("\n");
 }

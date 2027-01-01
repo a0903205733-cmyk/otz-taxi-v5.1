@@ -104,6 +104,7 @@ test("pending confirmation: asking seven-seater replies 950 and keeps state; swi
     estimateRideFare: async () => null
   });
   loadFunction(context, "handleText");
+  loadFunction(context, "continueVerifiedRoute");
 
   await context.handleText(event("七人座多少錢"));
   assert.equal(replies.length, 1);
@@ -207,6 +208,7 @@ test("no route vehicle question explains surcharge and guides to provide locatio
     rememberFareQuoteIntent: () => { fareIntent = true; }
   });
   loadFunction(context, "handleText");
+  loadFunction(context, "continueVerifiedRoute");
   await context.handleText(event("七人座多少錢"));
   assert.equal(replies.length, 1);
   assert.ok(replies[0].text.includes("七人座加價 350 元"), replies[0].text);

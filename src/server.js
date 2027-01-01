@@ -15,11 +15,12 @@ import {
 } from "./parser.js";
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
-import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback, isKnownSinglePickupLocation, toTraditionalLabel } from "./locations.js";
+import { validateRideLocations, validateLocation, validateCoordinates, validateMapsLinkPlace, validateLocationWithAreaFallback, isKnownSinglePickupLocation, toTraditionalLabel, searchLocationCandidates } from "./locations.js";
 import { isIntakeGroup, getIntakeGroupIds, getMainBotId, parseIntakeMention, formatIntakeDispatch, extractIntakeText, assessIntakeConfidence, isIntakeFollowUpText, isPlaceLikePickup, getTestDispatchGroupId, stripTestOrderPrefix, isTestDispatchOrder, getDispatchGroupIdsForOrder } from "./group-intake.js";
 import { askAiIntakeParse } from "./intake-ai.js";
 import { calculateDonggangTownFare, calculateFare, isDonggangNightFareTime, isDonggangTownTrip } from "./fare.js";
 import { meterRatesForFleet, parseOrderSurcharge, computeMeterFare, accumulateTrackMeters } from "./meter.js";
+import { holidaySurchargeFor } from "./holidays.js";
 import {
   MONTHLY_FEE_RECORDS_SETTING, MONTHLY_FEE_CONFIG_SETTING,
   MONTHLY_FEE_LOCKED_CODE, MONTHLY_FEE_LOCKED_MESSAGE,
@@ -41,7 +42,7 @@ import {
   dispatchMissCount, shouldAlertDispatchMissStreak,
   TRACK_MAX_INPUT_POINTS, TRACK_RETENTION_MS
 } from "./v570.js";
-import { askAiCustomerService, shouldEscalateByRule, sanitizeAiResult, isHumanServiceRequest, isOversizeVehicleOrBargainRequest } from "./ai.js";
+import { askAiCustomerService, shouldEscalateByRule, sanitizeAiResult, isHumanServiceRequest, isOversizeVehicleOrBargainRequest, askAiPickLocationCandidate } from "./ai.js";
 import { quoteFlex, orderNo, dispatchFlex } from "./messages.js";
 import {
   normalizeFleet, fleetBrand, fleetCode, getFleetChannelConfig,
@@ -165,6 +166,41 @@ function fleetSurcharge(requirement, fareSettings) {
   return typeof fleetSurchargeAmounts === "function"
     ? computeVehicleSurcharge(requirement, fleetSurchargeAmounts(fareSettings || currentFareSettings()))
     : computeVehicleSurcharge(requirement);
+}
+
+// 假日加成（使用者 2027-01-01 定案）：國定假日/補假/連假全程/颱風假
+// （後台開關）試算 +50，三車隊適用，只加一次；先算公式含低消與車型
+// 加價，再加這 50。以搭車日期判定（預約看預約日、立即看今天）。
+// OTZ_DISABLE_HOLIDAY_SURCHARGE=1 僅供自動測試固定金額，正式環境不設定。
+const TYPHOON_SURCHARGE_SETTING = "typhoon_surcharge_enabled";
+function applyHolidaySurcharge(surcharge, rideDate, settings) {
+  if (!surcharge || !Array.isArray(surcharge.items)) return surcharge;
+  if (surcharge.items.some(item => item.key === "holiday")) return surcharge;
+  if (process.env.OTZ_DISABLE_HOLIDAY_SURCHARGE === "1") return surcharge;
+  const cfg = settings || (typeof cachedSettings !== "undefined" ? cachedSettings : {}) || {};
+  const result = typeof holidaySurchargeFor === "function"
+    ? holidaySurchargeFor(rideDate || new Date(), {
+        typhoonEnabled: cfg[TYPHOON_SURCHARGE_SETTING] === true })
+    : { amount: 0 };
+  if (result.amount > 0) {
+    surcharge.items.push({ key: "holiday", label: "假日加成",
+      amount: result.amount, reason: result.reason,
+      holiday_name: result.holidayName || null });
+    surcharge.total += result.amount;
+    surcharge.label = surcharge.items.map(item => item.label).join("、");
+  }
+  return surcharge;
+}
+function rideDateForParsed(parsed) {
+  if (parsed?.scheduledAt) return new Date(parsed.scheduledAt);
+  if (parsed?.rideTime && typeof parseReservationText === "function") {
+    const r = parseReservationText(parsed.rideTime);
+    if (r?.scheduledAt) return new Date(r.scheduledAt);
+  }
+  return new Date();
+}
+function hasHolidaySurcharge(surcharge) {
+  return Boolean(surcharge?.items?.some(item => item.key === "holiday"));
 }
 
 // ---- v5.7.2 司機歸屬車隊 / 每車隊回金（v5.7.5 共用司機池）----
@@ -334,7 +370,12 @@ const pendingQuoteOrders = new Map();
 const pendingVehicleRequirements = new Map();
 const pendingRideTimes = new Map();
 const pendingMapsPickups = new Map();
+// v5.11.80 AI 候選判斷：地點驗證失敗時 AI 從 Google 候選挑一筆
+// 傳客人確認（或列 2-3 筆讓客人選），確認前不建單。狀態只在記憶體，
+// 與待確認叫車同 TTL；客人改傳新地點/取消/找真人時清除走原流程。
+const pendingLocationCandidates = new Map();
 const locationDiagnosticsByEvent = new WeakMap();
+const locationErrorByEvent = new WeakMap();
 const pendingRideFormReplies = new Map();
 const pendingDispatchSearchPrompts = new Map();
 const recentRideDispatches = new Map();
@@ -1061,7 +1102,11 @@ async function deductRebateForOrder(order, finalFare) {
   const fleet = orderFleet(order);
   const rule = await rebateRuleForFleet(fleet);
   const multiplier = rule.multiplier;
-  const effectiveFare = Math.max(Number(finalFare) || 0, rule.min_fare);
+  // 假日+50 不計入回金（使用者 2027-01-01 定案）：先扣掉再套低消。
+  const holidayAmount = /^假日\+50$/mu.test(String(order.ride_details || ""))
+    ? 50 : 0;
+  const effectiveFare = Math.max(
+    (Number(finalFare) || 0) - holidayAmount, rule.min_fare);
   let outcome = null;
   await withV570State(async state => {
     const extras = orderExtrasEntry(state, order.id);
@@ -1897,7 +1942,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.79 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.80 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1958,7 +2003,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.79",
+    version: "5.11.80",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -2578,7 +2623,7 @@ async function handleLocationMessage(event) {
     pendingMapsPickups.set(key, { verified, label, createdAt: Date.now(), source: "line-location" });
   }
   return reply(event.replyToken,
-    `收到上車地點：${label}。請問要叫車嗎？如提供下車地點，我可以幫您試算車資。`,
+    `收到上車地點：${label}。要叫車嗎？傳下車地點可試算。`,
     { event, meta: { diagnostics: { reason: "line_location_pickup_received", has_coordinates: true, reverse_address: Boolean(reverseAddress) } } });
 }
 
@@ -2617,7 +2662,7 @@ async function handleCustomerCancelIntent(event) {
         .catch(error => console.error("Cancel handoff failed:", error?.message || error));
     }
     return reply(event.replyToken,
-      "好的，我已通知真人客服協助確認取消，請稍等喔。\n如果有訂單編號也可以直接傳給我。");
+      "已通知真人客服確認取消，請稍等。有訂單編號可直接傳。");
   }
   const wasDispatched = ["pending", "accepted"].includes(order.status);
   const assignedDriverId = order.assigned_driver_id;
@@ -2676,7 +2721,7 @@ async function handleCustomerCancelIntent(event) {
 // 三車隊統一叫車表單：固定開頭、不拼客人 LINE 顯示名稱，
 // 上下車必填，時間/人數/行李/特殊需求一併收集。
 function rideRequestFormText() {
-  return "客人請提供您的上下車地點\n" +
+  return "請提供上下車地點\n" +
     "🔴➡️ 時間（立即／預約）：\n" +
     "🔴➡️ 上車地點（必填）：\n" +
     "🔴➡️ 下車地點（必填）：\n" +
@@ -2707,6 +2752,23 @@ async function handleText(event) {
   const testOrderPrefix = (typeof stripTestOrderPrefix === "function" ? stripTestOrderPrefix : (text => ({ isTest: false, text: String(text || "") })) )(normalizedIncomingText);
   const incomingText = testOrderPrefix.isTest
     ? testOrderPrefix.text : normalizedIncomingText;
+  // v5.11.80 AI 候選確認：機器人剛問「是這裡嗎/請選編號」時，
+  // 客人回是/不是/編號/都不對優先處理（蓋過待確認 1/2）；
+  // 回其他內容視為改傳新地點或找真人，清掉候選狀態走原流程，
+  // 致謝/進度短語維持靜默、候選狀態保留。
+  if (event.source?.type === "user" &&
+      typeof getPendingLocationCandidates === "function") {
+    const candidatePending = getPendingLocationCandidates(event);
+    if (candidatePending) {
+      if (await handleLocationCandidateAnswer(
+          event, candidatePending, incomingText)) return;
+      const phraseKind = typeof classifyNonLocationPhrase === "function"
+        ? classifyNonLocationPhrase(incomingText)?.kind : null;
+      if (!["ack", "progress"].includes(phraseKind)) {
+        clearPendingLocationCandidates(event);
+      }
+    }
+  }
   // 非地點短語（上車通知/有嗎/好的/稍等，v5.7.9）：不解析為地點、
   // 不報錯，單則靜默。v5.8.3 起取消連續跡象自動暫停 2 小時——
   // 真人接手靜音靠 standby/手動聊天旗標/轉真人/司機已接單，
@@ -2728,7 +2790,7 @@ async function handleText(event) {
         console.error("Driver relay human handoff failed:", error);
       }
       return reply(event.replyToken,
-        "好的，我先轉真人客服協助轉達給司機，請稍等喔。",
+        "已轉真人客服轉達司機，請稍等。",
         { event, meta: { diagnostics: {
           reason: "driver_relay_escalated" } } });
     }
@@ -2755,10 +2817,10 @@ async function handleText(event) {
         .test(incomingText);
       return reply(event.replyToken,
         isConfusion
-          ? "不好意思，我先轉真人客服協助確認，請稍等喔，您剛才提供的資料真人客服會一併確認，不用再重傳喔。"
+          ? "已轉真人客服確認，資料不用再重傳，請稍等。"
           : systemComplaint
-            ? "不好意思，叫車系統讓您不方便，已轉真人客服協助，請稍等喔。"
-            : "不好意思讓您重複提供，已轉真人客服協助確認，請稍等喔，不用再重傳地址了。",
+            ? "已轉真人客服協助，請稍等。"
+            : "已轉真人客服確認，不用再重傳，請稍等。",
         { event, meta: { diagnostics: {
           reason: isConfusion ? "customer_confusion_escalated"
             : "location_complaint_escalated" } } });
@@ -2836,8 +2898,8 @@ async function handleText(event) {
     const rideConfirmationForLong = getPendingRideConfirmation(event);
     if (rideConfirmationForLong) rideConfirmationForLong.createdAt = Date.now();
     return reply(event.replyToken,
-      "您的訊息有點長，我先不逐字判讀喔。\n" +
-      "叫車請直接傳上下車地點（例：「東港到左營高鐵」），或分段傳給我；" +
+      "訊息太長，我不逐字判讀。\n" +
+      "叫車請傳上下車地點（例：東港到左營高鐵）；" +
       "需要真人協助請輸入「聯絡客服」。" +
       (rideConfirmationForLong
         ? "\n您待確認的叫車先保留，輸入\"1\"確認、\"2\"取消。"
@@ -2888,7 +2950,7 @@ async function handleText(event) {
       console.error("Payment notice handoff failed:", error);
     }
     return reply(event.replyToken,
-      "收到，我已通知真人客服確認收款，請稍等喔。" +
+      "已通知真人客服確認收款，請稍等。" +
       (rideConfirmationForPayment
         ? "\n您待確認的叫車先保留，真人客服會一併跟您確認；要先確認叫車也可以輸入\"1\"，不要叫車輸入\"2\"。"
         : ""),
@@ -2977,7 +3039,7 @@ async function handleText(event) {
     return reply(event.replyToken,
       typeof rideRequestFormText === "function"
         ? rideRequestFormText()
-        : "客人請提供您的上下車地點\n🔴➡️ 時間（立即／預約）：\n🔴➡️ 上車地點（必填）：\n🔴➡️ 下車地點（必填）：\n🔴➡️ 人數 ：\n🔴➡️ 行李 ：\n🔴➡️ 特殊需求：");
+        : "請提供上下車地點\n🔴➡️ 時間（立即／預約）：\n🔴➡️ 上車地點（必填）：\n🔴➡️ 下車地點（必填）：\n🔴➡️ 人數 ：\n🔴➡️ 行李 ：\n🔴➡️ 特殊需求：");
   }
   const existingPickupPending = getPendingMapsPickup(event);
   const singleAddress = event.source?.type === "user" &&
@@ -3202,8 +3264,8 @@ async function handleText(event) {
     rememberFareQuoteIntent(event);
     return reply(event.replyToken,
       `已記下預約時間：${formatTaipeiScheduleLabel(checked.scheduledAt)}。\n` +
-      "請提供上下車地點，例如「東港到左營高鐵」，我幫您試算車資。\n" +
-      "提醒：預約不保證有車，我們會提早媒合，派車後通知您。");
+      "請傳上下車地點（例：東港到左營高鐵），我試算。\n" +
+      "預約不保證有車，派車後通知。");
   }
 
   if (!rideConfirmation && !hasLabeledForm && event.source?.type === "user" &&
@@ -3226,7 +3288,7 @@ async function handleText(event) {
     if (event.source?.type !== "user") return;
     if (typeof getPendingQuoteOrder === "function" && getPendingQuoteOrder(event)) {
       return reply(event.replyToken,
-        "您有一筆報價待確認喔，請點報價卡上的「確認叫車」或「取消」按鈕完成操作。");
+        "報價待確認，請點卡片「確認叫車」或「取消」。");
     }
     const expiredAt = typeof pendingRideConfirmationExpiries !== "undefined" &&
       typeof getRideConfirmationKey === "function"
@@ -3236,8 +3298,8 @@ async function handleText(event) {
         "待確認叫車已過期，請重新提供上下車地點，我再幫您試算車資。");
     }
     return reply(event.replyToken,
-      "目前沒有待確認的叫車喔，可能已過期或尚未建立。\n" +
-      "請重新提供上下車地點（例：「東港到左營高鐵」），我幫您試算車資。");
+      "沒有待確認叫車（可能已過期）。\n" +
+      "請重傳上下車地點（例：東港到左營高鐵），我試算。");
   }
 
   if (isDispatchTestCommand(incomingText)) {
@@ -3328,6 +3390,26 @@ async function handleText(event) {
   if (!verified) {
     // 表單流程已送出地點澄清訊息時不重複回覆（replyToken 只能用一次）。
     if (formNoticePending) return;
+    // v5.11.80 AI 候選判斷：先查 Google 候選交 AI 挑、傳客人確認；
+    // 無候選/AI 失敗才走下方原本引導與失敗計數。
+    if (event.source?.type === "user" &&
+        typeof tryOfferLocationCandidates === "function") {
+      const locationError = typeof locationErrorByEvent !== "undefined" ? locationErrorByEvent.get(event) || null : null;
+      const failedSide = locationError?.side ||
+        locationError?.diagnostics?.side ||
+        (parsed.destination ? "destination" : "pickup");
+      const offered = await tryOfferLocationCandidates(event, {
+        query: parsed[failedSide] || parsed.pickup,
+        side: failedSide,
+        otherLocation: failedSide === "pickup"
+          ? (parsed.destination || "") : (parsed.pickup || ""),
+        otherVerified: locationError?.otherVerified || null,
+        error: locationError,
+        resume: { type: "route", parsed, isFareQuoteRequest,
+          isPendingRideFormReply, incomingText }
+      });
+      if (offered) return;
+    }
     // fare-intent/問價時地點驗證不過不要沉默：引導客人補完整地點並保留 intent。
     if (isFareQuoteRequest && !rideConfirmation) {
       clearPendingRideConfirmation(event);
@@ -3343,7 +3425,16 @@ async function handleText(event) {
     clearPendingRideConfirmation(event);
     return;
   }
-  parsed = verified;
+  return continueVerifiedRoute(event, verified,
+    { isFareQuoteRequest, isPendingRideFormReply, incomingText });
+}
+
+// v5.11.80：路線雙邊驗證通過後的接續（試算/待確認/報價建單），
+// 自 handleText 抽出，AI 候選客人確認後也接回這裡，行為不變。
+async function continueVerifiedRoute(event, parsedInput, options = {}) {
+  let parsed = parsedInput;
+  const { isFareQuoteRequest = false, isPendingRideFormReply = false,
+    incomingText = "" } = options;
   if (isFareQuoteRequest && !parsed.destination) {
     return replyFareQuoteGuidance(event, incomingText);
   }
@@ -3471,6 +3562,11 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
     // 車型/人數加價：七人座+350、休旅+100、五人以上+100（七人座不疊加五人）。
     const requirement = resolveVehicleRequirement(event, parsed);
     const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
+    if (hasDestination && typeof applyHolidaySurcharge === "function") {
+      applyHolidaySurcharge(surcharge,
+        schedule.scheduledAt ? new Date(schedule.scheduledAt) : new Date(),
+        settings);
+    }
     const baseEstimatedFare = fare.estimatedFare;
     const totalEstimatedFare = baseEstimatedFare + surcharge.total;
     // 來源車隊：fleet 欄位為主；NTR/SYD 另記 ride_details（migration 未跑時
@@ -3481,7 +3577,9 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
         String(parsed.rideDetails || "").replace(/^測試單(?:\r?\n|$)/u, "") || null,
         requirement, surcharge),
       fleet === "otz" ? null
-        : `來源車隊：${typeof fleetCode === "function" ? fleetCode(fleet) : fleet.toUpperCase()}`
+        : `來源車隊：${typeof fleetCode === "function" ? fleetCode(fleet) : fleet.toUpperCase()}`,
+      typeof hasHolidaySurcharge === "function" && hasHolidaySurcharge(surcharge)
+        ? "假日+50" : null
     ].filter(Boolean).join("\n") || null;
     // D1：客人文字不得偽造成系統標記（Intake「百回+30」/測試單「測試單」）。
     if (!directIntake && !parsed.isTestOrder && rideDetails &&
@@ -3570,7 +3668,7 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
         `✅ 已建立叫車單\n訂單：${orderNo(order)}\n` +
           `${formatCustomerRideSummary({ pickup: parsed.pickup, destination, rideDetails, estimatedFare: hasDestination ? baseEstimatedFare : null, vehicleRequirement: requirement, vehicleSurcharge: surcharge, scheduledAt: schedule.scheduledAt, isReservation: schedule.isReservation })}\n` +
           (schedule.isReservation
-            ? "提醒：預約不保證有車，我們會提早媒合，有司機接單會通知您；不需要車請主動告知取消。"
+            ? "預約不保證有車，接單通知；不用車請告知取消。"
             : getRideSearchNotice())
       );
     }
@@ -3581,7 +3679,9 @@ async function createLineRideOrder(event, parsed, isFareQuoteRequest, settings, 
     return replyMessages(event.replyToken, [quoteFlex({
       ...order,
       vehicle_label: vehicleRequirementLabel(requirement) || null,
-      vehicle_surcharge: surcharge.total
+      vehicle_surcharge: surcharge.total -
+        (typeof hasHolidaySurcharge === "function" && hasHolidaySurcharge(surcharge) ? 50 : 0),
+      holiday_surcharge: typeof hasHolidaySurcharge === "function" && hasHolidaySurcharge(surcharge) ? 50 : 0
     }, settings)], { event, orderId: order.id });
   } catch (error) {
     if (error.code === "LOCATION_UNVERIFIED") {
@@ -3802,7 +3902,7 @@ async function replyAiCustomerService(event, incomingText, options = {}) {
     }
   }
   let aiReplyText = ai.escalate && !/真人|客服/u.test(ai.reply)
-    ? `${ai.reply}\n已轉真人客服，請稍等喔`
+    ? `${ai.reply}\n已轉真人客服，請稍等`
     : ai.reply;
   if (options.appendText && !aiReplyText.includes(options.appendText)) {
     aiReplyText = `${aiReplyText}\n${options.appendText}`;
@@ -3822,7 +3922,7 @@ async function replyAiOrWelcome(event, incomingText, settings) {
     !/(?:上車地點|特殊要求|備註)/u.test(welcome);
   return reply(event.replyToken, usableWelcome ? welcome :
     (typeof rideRequestFormText === "function" ? rideRequestFormText() :
-      "客人請提供您的上下車地點\n🔴➡️ 時間（立即／預約）：\n🔴➡️ 上車地點（必填）：\n🔴➡️ 下車地點（必填）：\n🔴➡️ 人數 ：\n🔴➡️ 行李 ：\n🔴➡️ 特殊需求："));
+      "請提供上下車地點\n🔴➡️ 時間（立即／預約）：\n🔴➡️ 上車地點（必填）：\n🔴➡️ 下車地點（必填）：\n🔴➡️ 人數 ：\n🔴➡️ 行李 ：\n🔴➡️ 特殊需求："));
 }
 
 // 明確的一般問題（營業時間、付款、取消、特殊需求等），不是地點也不是路線。
@@ -3842,22 +3942,25 @@ function generalFaqReplyText(text) {
   const input = typeof normalizeSimplifiedText === "function"
     ? normalizeSimplifiedText(String(text || "")) : String(text || "");
   if (/24\s*小時|營業|半夜|凌晨.*(?:有車|叫車)|幾點.*(?:開始|營業)/u.test(input)) {
-    return "有喔，我們是 24 小時服務，半夜也可以叫車或預約。";
+    return "24 小時服務，半夜可叫車/預約。";
   }
   const fareCfg = typeof currentFareSettings === "function"
     ? currentFareSettings() : { base_fare: 60, per_km: 20, per_minute: 2, min_fare: 100, donggang_night_fare: 150, donggang_night_fare_enabled: true };
+  if (/(?:假日|國定假日|連假|颱風).*(?:加價|加成|多少|車資)|(?:加價|加成).*(?:假日|連假|颱風)/u.test(input)) {
+    return "國定假日/補假/連假全程/颱風假，車資 +50（只加一次）；一般週末不加。";
+  }
   if (/(?:深夜|夜間|半夜|凌晨).*(?:加價|加成|多少)|加價|加成/u.test(input)) {
     return fareCfg.donggang_night_fare_enabled
-      ? `東港鎮內 00:00–06:00 單趟 ${fareCfg.donggang_night_fare} 元，其他地區夜間不另外加價，依里程試算喔。`
-      : "夜間不另外加價，依里程試算喔。";
+      ? `東港鎮內 00:00–06:00 單趟 ${fareCfg.donggang_night_fare} 元，其他地區夜間不加價，依里程試算。`
+      : "夜間不加價，依里程試算。";
   }
   if (/付款|支付|刷卡|付現|現金|找零|line\s*pay|街口|轉帳/iu.test(input)) {
-    return "付款收現金、轉帳、LINE Pay、街口支付喔。";
+    return "收現金、轉帳、LINE Pay、街口支付。";
   }
   // v5.11.78 每日訓練模擬：車資怎麼算/起跳多少/有低消嗎舊版 FAQ
   // 不命中（只認費用怎麼算），掉進 AI 或地點解析。金額仍讀設定。
   if (/收費方式|怎麼收費|價格|價錢|費用怎麼算|車資怎麼算|怎麼算錢|起跳|低消/u.test(input)) {
-    return `起跳 ${fareCfg.base_fare} 元、每公里 ${fareCfg.per_km} 元、每分鐘 ${fareCfg.per_minute} 元，低消 ${fareCfg.min_fare} 元${fareCfg.donggang_night_fare_enabled ? `；東港鎮內 00:00–06:00 單趟 ${fareCfg.donggang_night_fare} 元` : ""}。提供上下車地點我直接幫您試算喔。`;
+    return `起跳 ${fareCfg.base_fare} 元、每公里 ${fareCfg.per_km} 元、每分鐘 ${fareCfg.per_minute} 元、低消 ${fareCfg.min_fare} 元${fareCfg.donggang_night_fare_enabled ? `；東港鎮內00:00–06:00單趟${fareCfg.donggang_night_fare} 元` : ""}。傳上下車地點我試算。`;
   }
   // 等待政策（SYD：免費5分鐘/逾時2元每分/逾15分鐘離開收200；OTZ 無此規則回 null 交 AI）
   if (/等待|等候|免費.*等|司機到了.*等|等.*分鐘/u.test(input) &&
@@ -3869,74 +3972,74 @@ function generalFaqReplyText(text) {
     // 車隊隔離：NTR/SYD 有取消費200/預約20分鐘告知；OTZ 維持免費。
     return typeof fleetCancellationPolicyText === "function"
       ? fleetCancellationPolicyText(fareCfg)
-      : "取消叫車不收取消費喔，直接跟我們說一聲就可以。";
+      : "取消不收費，說一聲即可。";
   }
   if (/保證.*有車|一定有車|預約.*保證/u.test(input)) {
-    return "預約不保證一定有車喔，我們會提早媒合，有司機接單會馬上告知。";
+    return "預約不保證有車，會提早媒合，接單馬上告知。";
   }
   // 機場接機集合（歷史 66 則）：出口接機，客人報幾號出口司機直接過去。
   if (/(?:機場|接機).*(?:出口|集合|哪裡等|哪邊等)|(?:出口|集合).*(?:機場|接機)|國內線|國際線/u.test(input)) {
-    return "機場接機在出口接喔，您跟我們說國內線或國際線、幾號出口，司機會直接過去；落地拿完行李再跟我們說一聲就可以。";
+    return "機場在出口接：請報國內線或國際線＋幾號出口，拿完行李再通知。";
   }
   // 左營高鐵集合（使用者 2026-12-20 確認）：慣用集合點是高鐵四樓。
   if (/高鐵.*(?:出口|集合|哪裡等|哪邊等|哪裡上車|哪邊上車|上車地點)|(?:出口|集合).*高鐵/u.test(input)) {
-    return "左營高鐵請到高鐵四樓集合上車喔，司機會到四樓接您；到了跟我們說一聲就可以。";
+    return "左營高鐵請到高鐵四樓集合，到了通知一聲。";
   }
   // 東港碼頭/小琉球（歷史 94 則）：載到東港碼頭搭船，不載到島上。
   if (/小琉球|碼頭.*(?:集合|搭船|船班)|船班/u.test(input)) {
-    return "去小琉球是載到東港碼頭搭船喔，您提供上車地點和船班時間，我幫您安排；回程下船也可以先預約。";
+    return "小琉球載到東港碼頭搭船。請傳上車地點＋船班時間，回程可先預約。";
   }
   // 司機聯絡（歷史 24 則）：不提供司機電話，統一客服聯絡，給車牌顏色。
   if (/司機.*(?:電話|聯絡|打給)|(?:電話|聯絡).*司機/u.test(input)) {
-    return "聯絡都由我們這邊統一聯絡喔，司機電話不另外提供；配到車會給您車牌和顏色，司機到了也會打電話給您。";
+    return "司機電話不提供，由客服聯絡；配車給車牌/顏色，司機到會打給您。";
   }
   // 行李（歷史 232 則，多為件數告知）：大件/多件先確認車型，不保證一台載得下。
   if (/行李/u.test(input)) {
-    return `行李可以載喔，請告訴我們幾個人、幾件行李（大行李箱請註明尺寸），人多行李多會幫您確認大車，七人座 +${fareCfg.seven_seater_surcharge ?? 350} 元、五人以上 +${fareCfg.extra_passengers_surcharge ?? 100} 元。`;
+    return `請報人數＋行李件數（大件註明尺寸），人多確認大車，七人座 +${fareCfg.seven_seater_surcharge ?? 350} 元、五人以上 +${fareCfg.extra_passengers_surcharge ?? 100} 元。`;
   }
   // 寵物/兒童座椅/輪椅（歷史寵物 9 則、兒童座椅無明確紀錄、輪椅 0 則）：
   // 只收集需求確認司機意願，不承諾一定有座椅或一定載。
   if (/寵物|帶狗|帶貓|毛孩/u.test(input)) {
-    return "帶寵物請提前告知喔（種類、大小、是否有籠子），我們幫您確認願意載的司機。";
+    return "帶寵物請提前告知種類/大小/有無籠子，我確認司機。";
   }
   if (/兒童座椅|安全座椅|嬰兒座椅|寶寶座椅/u.test(input)) {
-    return "兒童座椅需求先幫您記下喔，請告訴我們小朋友年齡，我們確認有座椅的司機後回覆您，不敢先跟您保證。";
+    return "兒童座椅請報小朋友年齡，我確認司機，不保證有。";
   }
   if (/輪椅/u.test(input)) {
-    return "帶輪椅可以先幫您確認喔，請告訴我們輪椅能不能摺疊、需不需要協助上下車，我們找合適的司機。";
+    return "輪椅請告知能否摺疊、需否協助上下車，我確認司機。";
   }
   // 改時間（歷史 45 則）：直接配合，提醒提早說；航班改時間重新確認落地。
   if (/改時間|提早.*(?:出發|叫車|到)|延後|航班.*改|飛機.*(?:改|延後|提早)/u.test(input)) {
-    return "可以改時間喔，您告訴我們新的時間就可以；機場接送請給新的落地時間，我們會預留拿行李的時間。";
+    return "可改時間，傳新時間即可；機場請給新落地時間。";
   }
   // 等車時間（歷史 19 則）：派單需等待，不保證抵達分鐘數。
   if (/等多久|還要等|多久.*(?:到|來)|幾分鐘.*(?:到|來)/u.test(input)) {
     const cancelNote = Number(fareCfg.cancellation_fee || 0) > 0
       ? `取消規則：預約請在出發前 ${fareCfg.reservation_cancel_notice_minutes} 分鐘告知，逾時取消酌收 ${fareCfg.cancellation_fee} 元。`
-      : "久候也可以跟我們說取消，不收取消費。";
-    return `派單需要等待一下喔，配到車會馬上給您車牌、顏色和預計抵達時間；${cancelNote}`;
+      : "久候可取消，不收費。";
+    return `配到車馬上給車牌/顏色/預計抵達；${cancelNote}`;
   }
   // 抽煙/禁菸（歷史 4 則）：有抽煙需求先告知；要禁菸車可排除抽菸司機。
   if (/抽煙|抽菸|禁菸/u.test(input)) {
-    return "有抽煙需求請先告知喔；如果要禁菸車也跟我們說，我們會幫您排除抽菸的司機。";
+    return "禁菸車可排除抽菸司機；抽煙請先告知，我安排。";
   }
   // v5.11.78 每日訓練模擬：有七人座嗎/五個人坐得下嗎舊版交 AI
   // 自由回答，加價金額可能答錯。只攔整句詢問，表單含七人座需求
   // 不在此攔；金額讀設定（七人座/五人以上為使用者已確認規則）。
   if (/^(?:請問)?有?七人座嗎[?？。!！~～\s]*$/u.test(input.trim()) ||
       /坐得下嗎/u.test(input)) {
-    return `有七人座喔（+${fareCfg.seven_seater_surcharge ?? 350} 元），五人以上 +${fareCfg.extra_passengers_surcharge ?? 100} 元；您告訴我們人數和行李，我幫您確認合適車型。`;
+    return `有七人座（+${fareCfg.seven_seater_surcharge ?? 350} 元），五人以上 +${fareCfg.extra_passengers_surcharge ?? 100} 元；請報人數＋行李。`;
   }
   // 跑腿（2026-12-26 每日檢討）：「有跑腿服務嗎」曾被下方 /跑.*嗎/
   // 服務範圍規則攔走、答非所問。跑腿費用 +100 為使用者 2026-12-23
   // 確認規則（叫車頁 errand 同額），先於服務範圍回答。
   if (/跑腿/u.test(input)) {
-    return "有跑腿服務喔，車資依取件與送達地點里程試算，再加跑腿費用 100 元。您提供取件和送達地點，我幫您試算喔。";
+    return "有跑腿：里程試算＋100 元。請傳取件＋送達地點，我試算。";
   }
   // v5.11.78 每日訓練模擬：最遠到哪裡被拆成路線、可以去台南嗎/
   // 可以跨縣市嗎 FAQ 不命中。服務範圍問題直接回答不進地點驗證。
   if (/服務範圍|有到|跑.*嗎|最遠|跨縣市|(?:可以|能)去(?:台南|高雄|屏東|台中|台北|嘉義|台東|墾丁|左營|機場)/u.test(input)) {
-    return "我們以東港、潮州、林邊、佳冬、枋寮及南高屏接送為主，您提供上下車地點我幫您確認。";
+    return "以東港、潮州、林邊、佳冬、枋寮及南高屏為主，傳上下車地點我確認。";
   }
   return null;
 }
@@ -3945,7 +4048,7 @@ function generalFaqReplyText(text) {
 // pending 上下文）→ 引導文字，永遠有回應；pending 保留並提醒回 1/2。
 async function replyPendingGeneralMessage(event, rideConfirmation, incomingText) {
   const reminder = rideConfirmation
-    ? "您待確認的叫車還在，要叫車請輸入\"1\"，不要叫車請輸入\"2\"。"
+    ? "待確認叫車還在，要叫車輸入\"1\"，不要叫車請輸入\"2\"。"
     : "";
   const faq = generalFaqReplyText(incomingText);
   if (faq) {
@@ -3962,8 +4065,8 @@ async function replyPendingGeneralMessage(event, rideConfirmation, incomingText)
   }
   const guidance = rideConfirmation
     ? "收到，我先記下您的訊息。"
-    : "收到，請提供上下車地點，例如「東港到左營高鐵」，我幫您試算車資並叫車；" +
-      "其他問題也可以直接問我喔。";
+    : "請傳上下車地點（例：東港到左營高鐵），我試算；" +
+      "其他問題直接問我。";
   return reply(event.replyToken, reminder ? `${guidance}\n${reminder}` : guidance, { event });
 }
 
@@ -3979,8 +4082,8 @@ async function replyEscalationByRule(event, incomingText, rideConfirmation) {
     : /包車/u.test(incomingText) ? "包車"
     : /應徵|地區[：:]/u.test(incomingText) ? "應徵資料" : "";
   const head = topic
-    ? `${topic}由專人為您確認，已轉真人客服，請稍等喔。`
-    : "已轉真人客服協助，請稍等喔。";
+    ? `${topic}由專人為您確認，已轉真人客服，請稍等。`
+    : "已轉真人客服，請稍等。";
   const tail = rideConfirmation
     ? "\n您待確認的叫車先保留，真人客服會一併跟您確認；要先確認叫車也可以輸入\"1\"，不要叫車輸入\"2\"。"
     : "";
@@ -4019,22 +4122,22 @@ async function replyUnverifiedRideGuidance(event, rideConfirmation, parsed) {
       ? "\n您原來的待確認叫車還在，真人客服會一併跟您確認。"
       : "";
     return reply(event.replyToken,
-      "不好意思，我還是無法確認您的上下車地點，已轉真人客服協助，請稍等喔。" +
-      `您提供的地址真人客服會一併確認，不用再重傳喔。${reminder}`,
+      "無法確認上下車地點，已轉真人客服，請稍等。" +
+      `不用再重傳。${reminder}`,
       { event, meta: { diagnostics: { ...(diagnostics || {}),
         reason: "location_validation_escalated", failures } } });
   }
   const meta = diagnostics ? { diagnostics } : {};
   const reminder = rideConfirmation
-    ? "\n您原來的待確認叫車還在，要叫車請輸入\"1\"，不要叫車請輸入\"2\"。"
+    ? "\n原待確認叫車還在，要叫車輸入\"1\"，不要叫車請輸入\"2\"。"
     : "";
   const missing = diagnostics?.side === "pickup" ? "上車地點"
     : diagnostics?.side === "destination" ? "下車地點"
     : !parsed?.pickup ? "上車地點"
     : !parsed?.destination ? "下車地點" : "上下車地點";
   return reply(event.replyToken,
-    `目前無法確認${missing}，請提供更完整的地點（鄉鎮市區＋完整名稱或地址），` +
-    `例如「上車：東港鎮海宮／下車：左營高鐵站」，我幫您試算車資並叫車。${reminder}`,
+    `無法確認${missing}，請傳更完整地點（鄉鎮＋完整名稱/地址），` +
+    `例：上車：東港鎮海宮／下車：左營高鐵站。${reminder}`,
     { event, meta });
 }
 
@@ -4084,16 +4187,16 @@ async function replyFareQuoteGuidance(event, incomingText, unverified = false) {
     }
     return reply(
       event.replyToken,
-      "不好意思，我還無法確認您的上下車地點，已轉真人客服協助，請稍等喔。\n" +
-        "也可以直接提供完整地點，例如「東港鎮海宮到左營高鐵站」，我馬上幫您試算車資。",
+      "無法確認上下車地點，已轉真人客服，請稍等。\n" +
+        "或傳完整地點（例：東港鎮海宮到左營高鐵站）我試算。",
       { event, meta }
     );
   }
   return reply(
     event.replyToken,
     unverified
-      ? `目前無法確認${diagnostics?.side === "pickup" ? "上車地點" : diagnostics?.side === "destination" ? "下車地點" : "上下車地點"}，請提供更完整的地點，例如「東港鎮海宮到左營高鐵站」，我幫您試算車資。`
-      : "請提供上下車地點，例如「東港到左營高鐵」，我幫您試算車資。",
+      ? `目前無法確認${diagnostics?.side === "pickup" ? "上車地點" : diagnostics?.side === "destination" ? "下車地點" : "上下車地點"}，請提供更完整的地點，例如「東港鎮海宮到左營高鐵站」，我試算。`
+      : "請傳上下車地點（例：東港到左營高鐵），我試算。",
     { event, meta }
   );
 }
@@ -4120,7 +4223,7 @@ async function handleMapsLinkText(event, incomingText, link) {
   if (link.kind === "line-chat") {
     return reply(
       event.replyToken,
-      "這是 LINE 聊天連結，不是地點喔。\n請直接提供上車地點，或傳 Google Maps 連結、LINE 定位給我，我幫您確認。",
+      "這是 LINE 聊天連結，不是地點。請傳上車地點、Maps 連結或 LINE 定位。",
       { event, meta: { diagnostics: { reason: "line_chat_link_not_location" } } }
     );
   }
@@ -4163,7 +4266,7 @@ async function handleMapsLinkText(event, incomingText, link) {
   }
   return reply(
     event.replyToken,
-    `收到上車地點：${label}。請問要叫車嗎？如提供下車地點，我可以幫您試算車資。`,
+    `收到上車地點：${label}。要叫車嗎？傳下車地點可試算。`,
     { event, meta: { diagnostics: { reason: "maps_link_pickup_received",
       has_coordinates: Boolean(resolved.location) } } }
   );
@@ -4171,11 +4274,452 @@ async function handleMapsLinkText(event, incomingText, link) {
 
 // 單一上車地點（完整地址、明確地標、鄉鎮）：驗證後進待補下車狀態，
 // 接 v5.4.13 逐步表單（下車→時間→人數車型→報價），不要沉默。
+// v5.11.80 AI 候選判斷（使用者核准）：地點驗證失敗/不明確時不直接
+// 回錯誤或轉真人，先用 Google 候選（同一次查詢已有優先，沒有才
+// 補查，總補查上限 2 次）交 Gemini 判斷；AI 只能挑編號、不能編
+// 地址。AI 有把握挑中 → 傳客人確認（附鄉鎮＋路名＋完整地址區別
+// 資訊）；AI 沒把握 → 列 2-3 筆讓客人選；AI 掛掉/無候選 → 回
+// false，呼叫端退回原本流程。客人確認才接續建單流程，訂單保留
+// 客人原始寫法、座標用確認候選的；都不對 → 原本失敗處理
+// （計數、第二次轉真人靜音不變）。
+const LOCATION_CANDIDATE_MAX_SUPPLEMENT_SEARCHES = 2;
+
+function getPendingLocationCandidates(event) {
+  const key = getRideConfirmationKey(event);
+  if (!key) return null;
+  const pending = pendingLocationCandidates.get(key);
+  if (!pending) return null;
+  if (Date.now() - pending.createdAt > RIDE_CONFIRMATION_TTL_MS) {
+    pendingLocationCandidates.delete(key);
+    return null;
+  }
+  return pending;
+}
+
+function clearPendingLocationCandidates(event) {
+  const key = getRideConfirmationKey(event);
+  if (key) pendingLocationCandidates.delete(key);
+}
+
+function candidateAreaText(candidate) {
+  const address = String(candidate?.formattedAddress || "")
+    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, "");
+  const city = address.match(/^[\p{Script=Han}]{2,3}[縣市]/u)?.[0] || "";
+  const district = address.slice(city.length)
+    .match(/^[\p{Script=Han}]{1,4}[區鄉鎮市]/u)?.[0] || "";
+  const road = address.slice(city.length + district.length)
+    .match(/^[\p{Script=Han}]{1,6}[村里]?([\p{Script=Han}]{1,8}(?:路|街|大道)(?:\d+段)?)/u)?.[1] || "";
+  return [city, district, road].filter(Boolean).join("");
+}
+
+function candidateDisplayLabel(candidate) {
+  const toTrad = typeof toTraditionalLabel === "function"
+    ? toTraditionalLabel : (value => value);
+  const address = toTrad(String(candidate?.formattedAddress || "")
+    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, ""));
+  const name = toTrad(String(candidate?.name || "").trim());
+  const area = toTrad(candidateAreaText(candidate));
+  if (name && area && !name.includes(area)) return `${name}（${area}）`;
+  return name || address;
+}
+
+function candidateFullAddress(candidate) {
+  const toTrad = typeof toTraditionalLabel === "function"
+    ? toTraditionalLabel : (value => value);
+  return toTrad(String(candidate?.formattedAddress || "")
+    .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, ""));
+}
+
+function enrichCandidates(candidates, otherVerified) {
+  const otherLocation = otherVerified?.location || null;
+  return (candidates || []).map(candidate => {
+    const enriched = { ...candidate, area: candidateAreaText(candidate) };
+    if (otherLocation && candidate.location &&
+        typeof haversineKm === "function") {
+      const km = haversineKm(otherLocation.latitude, otherLocation.longitude,
+        candidate.location.latitude, candidate.location.longitude);
+      if (Number.isFinite(km)) enriched.distanceKm = Math.round(km * 10) / 10;
+    }
+    return enriched;
+  });
+}
+
+function mergeCandidates(existing, extra) {
+  const seen = new Set(existing.map(candidate =>
+    candidate.placeId || candidate.formattedAddress));
+  const merged = [...existing];
+  for (const candidate of extra || []) {
+    const key = candidate.placeId || candidate.formattedAddress;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(candidate);
+    if (merged.length >= 5) break;
+  }
+  return merged;
+}
+
+// 回 true 表示已回覆客人（確認/選單），呼叫端不要再回錯誤訊息；
+// 回 false 表示無候選/AI 失敗，呼叫端照原本失敗流程走。
+async function tryOfferLocationCandidates(event, offer) {
+  const { query, side = "pickup", otherLocation = "", otherVerified = null,
+    error = null, resume } = offer || {};
+  if (event.source?.type !== "user" || !query || !resume) return false;
+  if (typeof askAiPickLocationCandidate !== "function") return false;
+  const reason = error?.diagnostics?.reason || "";
+  if (["not a location fragment", "API key missing", "pickup missing"]
+      .includes(reason)) return false;
+  if (/HTTP|provider/u.test(error?.message || "")) return false;
+  let supplementSearches = 0;
+  let candidates = Array.isArray(error?.candidates) ? error.candidates : [];
+  if (!candidates.length &&
+      typeof searchLocationCandidates === "function") {
+    supplementSearches += 1;
+    candidates = await searchLocationCandidates(
+      query, process.env.GOOGLE_MAPS_API_KEY,
+      { biasLocation: otherVerified?.location || null }).catch(() => []);
+  }
+  if (!candidates.length) return false;
+  candidates = enrichCandidates(candidates.slice(0, 5), otherVerified);
+  let pick = await askAiPickLocationCandidate(
+    { query, side, otherLocation, candidates }).catch(() => null);
+  if (!pick) return false;
+  // AI 沒把握且提出改寫查詢：補查（總補查上限內）後再挑一次。
+  if (!(pick.index >= 0 && pick.confident) &&
+      Array.isArray(pick.rewrites) && pick.rewrites.length &&
+      typeof searchLocationCandidates === "function") {
+    let added = false;
+    for (const rewrite of pick.rewrites) {
+      if (supplementSearches >= LOCATION_CANDIDATE_MAX_SUPPLEMENT_SEARCHES) break;
+      if (rewrite === query) continue;
+      supplementSearches += 1;
+      const extra = await searchLocationCandidates(
+        rewrite, process.env.GOOGLE_MAPS_API_KEY,
+        { biasLocation: otherVerified?.location || null }).catch(() => []);
+      const before = candidates.length;
+      candidates = enrichCandidates(mergeCandidates(candidates, extra),
+        otherVerified);
+      if (candidates.length > before) added = true;
+    }
+    if (added) {
+      const secondPick = await askAiPickLocationCandidate(
+        { query, side, otherLocation, candidates }).catch(() => null);
+      if (secondPick) pick = secondPick;
+    }
+  }
+  const sideLabel = side === "destination" ? "下車地點"
+    : side === "pickup" ? "上車地點" : "地點";
+  const key = getRideConfirmationKey(event);
+  if (!key) return false;
+  const diagnostics = {
+    reason: "location_candidate_offered", side,
+    candidate_count: candidates.length,
+    ai_index: pick.index, ai_confident: Boolean(pick.confident),
+    supplement_searches: supplementSearches
+  };
+  if (pick.index >= 0 && pick.confident &&
+      candidates[pick.index]) {
+    const candidate = candidates[pick.index];
+    pendingLocationCandidates.set(key, {
+      createdAt: Date.now(), mode: "confirm-one", query, side,
+      candidates, suggestedIndex: pick.index, resume
+    });
+    await reply(event.replyToken,
+      `${sideLabel}「${query}」是這裡嗎？\n` +
+      `「${candidateDisplayLabel(candidate)}」\n` +
+      `地址：${candidateFullAddress(candidate)}\n` +
+      "是回「是」，不是回「不是」。",
+      { event, meta: { diagnostics } });
+    return true;
+  }
+  const listed = candidates.slice(0, 3);
+  pendingLocationCandidates.set(key, {
+    createdAt: Date.now(), mode: "choose-list", query, side,
+    candidates: listed, suggestedIndex: -1, resume
+  });
+  const lines = listed.map((candidate, index) =>
+    `${index + 1}. ${candidateDisplayLabel(candidate)}\n` +
+    `   地址：${candidateFullAddress(candidate)}`).join("\n");
+  await reply(event.replyToken,
+    `我查了一下地圖，${sideLabel}「${query}」可能是下面幾個地點，` +
+    "請回編號選一個：\n" + lines +
+    "\n都不對回「都不對」，或傳更完整地點。",
+    { event, meta: { diagnostics } });
+  return true;
+}
+
+function parseLocationCandidateAnswer(pending, incomingText) {
+  const text = String(incomingText || "").trim().normalize("NFKC")
+    .replace(/[。!！~～\s]/gu, "");
+  if (/^(?:都不對|都不是|沒有|都沒有|以上皆非)$/u.test(text)) {
+    return { kind: "none" };
+  }
+  if (pending.mode === "confirm-one") {
+    if (/^(?:是|是的|對|對的|正確|沒錯|yes|y|1)$/iu.test(text)) {
+      return { kind: "confirm", index: pending.suggestedIndex };
+    }
+    if (/^(?:不是|不對|否|no|n|2)$/iu.test(text)) {
+      return { kind: "reject-one" };
+    }
+    return null;
+  }
+  const number = text.match(/^([1-9])$/u);
+  if (number) {
+    const index = Number(number[1]) - 1;
+    if (index < pending.candidates.length) return { kind: "confirm", index };
+  }
+  return null;
+}
+
+async function handleLocationCandidateAnswer(event, pending, incomingText) {
+  const answer = parseLocationCandidateAnswer(pending, incomingText);
+  if (!answer) return false;
+  pending.createdAt = Date.now();
+  if (answer.kind === "reject-one") {
+    // AI 挑的不是：列其他候選（排除已否認那筆）讓客人選；
+    // 沒有其他候選就走都不對的原本失敗處理。
+    const rest = pending.candidates
+      .filter((_, index) => index !== pending.suggestedIndex).slice(0, 3);
+    if (!rest.length) {
+      clearPendingLocationCandidates(event);
+      return rejectAllLocationCandidates(event, pending);
+    }
+    pending.mode = "choose-list";
+    pending.candidates = rest;
+    pending.suggestedIndex = -1;
+    const lines = rest.map((candidate, index) =>
+      `${index + 1}. ${candidateDisplayLabel(candidate)}\n` +
+      `   地址：${candidateFullAddress(candidate)}`).join("\n");
+    await reply(event.replyToken,
+      "那是哪個？回編號：\n" + lines +
+      "\n都不對回「都不對」，或傳更完整地點。",
+      { event, meta: { diagnostics: {
+        reason: "location_candidate_rejected_one", side: pending.side } } });
+    return true;
+  }
+  if (answer.kind === "none") {
+    clearPendingLocationCandidates(event);
+    return rejectAllLocationCandidates(event, pending);
+  }
+  const candidate = pending.candidates[answer.index];
+  clearPendingLocationCandidates(event);
+  return resumeWithConfirmedCandidate(event, pending, candidate);
+}
+
+// 都不對：回到原本失敗處理（計數、第二次轉真人靜音），不無限迴圈。
+async function rejectAllLocationCandidates(event, pending) {
+  const resume = pending.resume || {};
+  const sideLabel = pending.side === "destination" ? "下車地點"
+    : pending.side === "pickup" ? "上車地點" : "地點";
+  const failures = typeof noteLocationValidationFailure === "function"
+    ? noteLocationValidationFailure(event) : 1;
+  if (failures >= 2) {
+    if (typeof resetLocationValidationFailures === "function") {
+      resetLocationValidationFailures(event);
+    }
+    if (typeof clearPendingRideFormReply === "function") {
+      clearPendingRideFormReply(event);
+    }
+    try {
+      await startHumanHandoff(getLineSourceKey(event),
+        "location-validation-unresolved");
+    } catch (error) {
+      console.error("Location candidate reject handoff failed:", error);
+    }
+    await reply(event.replyToken,
+      `無法確認${sideLabel}，已轉真人客服，不用再重傳。`,
+      { event, meta: { diagnostics: {
+        reason: "location_candidate_all_rejected_escalated",
+        side: pending.side, failures } } });
+    return true;
+  }
+  await reply(event.replyToken,
+    `請傳更完整${sideLabel}（鄉鎮＋完整名稱/地址），` +
+    "或傳 Maps 連結/LINE 定位。",
+    { event, meta: { diagnostics: {
+      reason: "location_candidate_all_rejected", side: pending.side,
+      failures } } });
+  return true;
+}
+
+async function resumeWithConfirmedCandidate(event, pending, candidate) {
+  const resume = pending.resume || {};
+  if (typeof resetLocationValidationFailures === "function") {
+    resetLocationValidationFailures(event);
+  }
+  // 訂單保留客人原始寫法（query），座標用確認候選的。
+  const verified = {
+    query: pending.query,
+    kind: candidate.kind || "place",
+    placeId: candidate.placeId || null,
+    formattedAddress: candidate.formattedAddress,
+    location: candidate.location,
+    diagnostics: { provider_selected_match: "ai_candidate_confirmed" }
+  };
+  // 去識別化學習記錄：原始寫法→確認地點（無姓名電話），供之後
+  // 在地別名字典學習；這版只記錄、不自動改別名表。
+  const learnDiagnostics = {
+    reason: "location_candidate_confirmed", side: pending.side,
+    original_query: pending.query,
+    confirmed_name: candidate.name || "",
+    confirmed_address: candidate.formattedAddress || "",
+    ai_suggested: pending.mode === "confirm-one"
+  };
+  console.log("Location candidate confirmed:",
+    JSON.stringify(learnDiagnostics));
+
+  if (resume.type === "single-pickup") {
+    const options = resume.options || {};
+    const key = getRideConfirmationKey(event);
+    if (options.clearRideForm) clearPendingRideFormReply(event);
+    if (options.clearRideConfirmation) clearPendingRideConfirmation(event);
+    const vehicleSignal = parseVehicleRequirement(options.originalText || pending.query);
+    if (vehicleSignal) rememberPendingVehicleRequirement(event, vehicleSignal);
+    const reservation = parseReservationText(options.originalText || "");
+    if (reservation?.scheduledAt) {
+      const checked = checkReservationTime(reservation);
+      if (!checked.error) rememberPendingRideTime(event, checked);
+    }
+    if (key) pendingMapsPickups.set(key, {
+      verified, label: pending.query, createdAt: Date.now(),
+      source: options.source || "address",
+      seed: { passengers: options.passengers || null,
+        rideTime: options.rideTime || "",
+        immediate: Boolean(options.immediate),
+        rideDetails: options.rideDetails || "" }
+    });
+    return reply(event.replyToken,
+      `收到上車地點：${candidateDisplayLabel(candidate)}。` +
+      "要叫車嗎？傳下車地點可試算。",
+      { event, meta: { diagnostics: learnDiagnostics } });
+  }
+  if (resume.type === "destination-only") {
+    const options = resume.options || {};
+    const key = getRideConfirmationKey(event);
+    if (options.clearRideForm) clearPendingRideFormReply(event);
+    if (key) pendingMapsPickups.set(key, {
+      verified, label: pending.query, createdAt: Date.now(),
+      source: "destination-only", step: "await-pickup",
+      destinationVerified: verified, destinationLabel: pending.query,
+      seed: { passengers: options.passengers || null, rideTime: "" }
+    });
+    return reply(event.replyToken,
+      `收到下車地點：${candidateDisplayLabel(candidate)}。請傳上車地點，我試算。`,
+      { event, meta: { diagnostics: learnDiagnostics } });
+  }
+  if (resume.type === "reservation-single") {
+    const { candidate: singleCandidate, options } = resume;
+    const reservation = options.reservation?.scheduledAt
+      ? options.reservation : options.rememberedRideTime;
+    const checked = checkReservationTime(reservation);
+    if (checked.error) {
+      return reply(event.replyToken,
+        `${checked.error}\n地點「${pending.query}」我先記下，請重新提供預約時間，並告訴我它是上車還是下車地點。`,
+        { event, meta: { diagnostics: learnDiagnostics } });
+    }
+    if (options.clearRideForm) clearPendingRideFormReply(event);
+    if (options.clearRideConfirmation) clearPendingRideConfirmation(event);
+    const vehicleSignal = parseVehicleRequirement(options.originalText || "");
+    if (vehicleSignal) rememberPendingVehicleRequirement(event, vehicleSignal);
+    rememberPendingRideTime(event, checked);
+    const key = getRideConfirmationKey(event);
+    const mapsPending = {
+      verified, label: pending.query, createdAt: Date.now(),
+      source: "reservation-single-location",
+      step: options.knownSide === "destination" ? "await-pickup" : "location-side",
+      seed: {
+        passengers: singleCandidate.passengers || null,
+        rideTime: checked.rideTime,
+        scheduledAt: checked.scheduledAt,
+        isReservation: checked.isReservation
+      }
+    };
+    if (options.knownSide === "destination") {
+      mapsPending.destinationVerified = verified;
+      mapsPending.destinationLabel = pending.query;
+    }
+    if (key) pendingMapsPickups.set(key, mapsPending);
+    if (options.knownSide === "destination") {
+      return reply(event.replyToken,
+        `已記下預約時間：${checked.rideTime}，下車地點：${candidateDisplayLabel(candidate)}。\n請傳上車地點，我試算。`,
+        { event, meta: { diagnostics: learnDiagnostics } });
+    }
+    return reply(event.replyToken,
+      `已記下預約時間：${checked.rideTime}，地點：${candidateDisplayLabel(candidate)}。\n` +
+      `請問「${pending.query}」是上車還是下車地點？也請補另一邊地點。\n` +
+      `例如回「下車：東港碼頭」（${pending.query}上車）或「上車：東港碼頭」（${pending.query}下車）。`,
+      { event, meta: { diagnostics: learnDiagnostics } });
+  }
+  if (resume.type === "reservation-route") {
+    const parsed = { ...resume.parsed,
+      verifiedLocations: { ...(resume.parsed.verifiedLocations || {}),
+        [pending.side]: verified } };
+    return completeReservationRoute(event, resume.pendingSnapshot,
+      parsed, resume.incomingText || "");
+  }
+  // route（含 maps-destination）：確認邊帶入 verifiedLocations，
+  // 另一邊照常驗證、距離異常攔截照常跑，再接回試算/待確認。
+  const parsed = { ...resume.parsed,
+    verifiedLocations: { ...(resume.parsed?.verifiedLocations || {}),
+      [pending.side]: verified } };
+  let verifiedRoute;
+  try {
+    verifiedRoute = await validateRideLocations(
+      parsed, process.env.GOOGLE_MAPS_API_KEY);
+  } catch (error) {
+    const failedSide = error.side ||
+      (pending.side === "pickup" ? "destination" : "pickup");
+    // 另一邊也判斷不了：再 offer 一次候選（已確認邊保留）；
+    // 同一邊距離異常等情況不重複 offer，避免迴圈。
+    if (failedSide !== pending.side && parsed[failedSide]) {
+      const offered = await tryOfferLocationCandidates(event, {
+        query: parsed[failedSide], side: failedSide,
+        otherLocation: pending.query, otherVerified: verified,
+        error,
+        resume: { ...resume, parsed }
+      });
+      if (offered) return true;
+    }
+    const failures = typeof noteLocationValidationFailure === "function"
+      ? noteLocationValidationFailure(event) : 1;
+    if (failures >= 2) {
+      if (typeof resetLocationValidationFailures === "function") {
+        resetLocationValidationFailures(event);
+      }
+      try {
+        await startHumanHandoff(getLineSourceKey(event),
+          "location-validation-unresolved");
+      } catch (handoffError) {
+        console.error("Location candidate resume handoff failed:", handoffError);
+      }
+      return reply(event.replyToken,
+        "無法確認上下車地點，已轉真人客服，不用再重傳。",
+        { event, meta: { diagnostics: {
+          ...(error.diagnostics || {}),
+          reason: "location_validation_escalated", failures } } });
+    }
+    return reply(event.replyToken,
+      `目前無法確認${failedSide === "pickup" ? "上車地點" : "下車地點"}，` +
+      "請提供更完整的地點（鄉鎮市區＋完整名稱或地址）。",
+      { event, meta: { diagnostics: error.diagnostics || {} } });
+  }
+  if (resume.clearMapsPending) clearPendingMapsPickup(event);
+  return continueVerifiedRoute(event, verifiedRoute, {
+    isFareQuoteRequest: Boolean(resume.isFareQuoteRequest),
+    isPendingRideFormReply: Boolean(resume.isPendingRideFormReply),
+    incomingText: resume.incomingText || ""
+  });
+}
+
 async function handleSingleAddressPickup(event, address, options = {}) {
   let verified;
   try {
     verified = await validateLocation(address, process.env.GOOGLE_MAPS_API_KEY);
   } catch (error) {
+    // v5.11.80 AI 候選判斷：先 offer 候選確認，無候選/AI 失敗才計數引導。
+    if (typeof tryOfferLocationCandidates === "function" && await tryOfferLocationCandidates(event, {
+      query: address, side: "pickup", error,
+      resume: { type: "single-pickup", options }
+    })) return;
     const diagnostics = { ...(error.diagnostics || { reason: "pickup_unverified" }), side: "pickup" };
     locationDiagnosticsByEvent.set(event, diagnostics);
     // v5.11.3：單一上車地點連續驗證失敗第 2 次起轉真人，不無限迴圈。
@@ -4194,7 +4738,7 @@ async function handleSingleAddressPickup(event, address, options = {}) {
         console.error("Location validation human handoff failed:", handoffError);
       }
       return reply(event.replyToken,
-        "不好意思，我還是無法確認您的上車地點，已轉真人客服協助，請稍等喔，不用再重傳地址了。",
+        "無法確認上車地點，已轉真人客服，不用再重傳。",
         { event, meta: { diagnostics: { ...diagnostics,
           reason: "location_validation_escalated", failures } } });
     }
@@ -4203,7 +4747,7 @@ async function handleSingleAddressPickup(event, address, options = {}) {
       return replyLocationClarificationOnce(event, error.confirmationMessage);
     }
     return reply(event.replyToken,
-      `目前無法確認上車地點「${address}」，請提供鄉鎮市區＋完整名稱或地址（路名與門牌），或傳 Google Maps 連結、LINE 定位給我。`,
+      `目前無法確認上車地點「${address}」，請提供鄉鎮市區＋完整名稱或地址（路名與門牌），或傳 Maps 連結/LINE 定位。`,
       { event, meta: { diagnostics } });
   }
   if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
@@ -4226,7 +4770,7 @@ async function handleSingleAddressPickup(event, address, options = {}) {
     seed: { passengers: options.passengers || null, rideTime: options.rideTime || "", immediate: Boolean(options.immediate), rideDetails: options.rideDetails || "" }
   });
   return reply(event.replyToken,
-    `收到上車地點：${label}。請問要叫車嗎？如提供下車地點，我可以幫您試算車資。`,
+    `收到上車地點：${label}。要叫車嗎？傳下車地點可試算。`,
     { event, meta: { diagnostics: {
       reason: options.source === "single-pickup"
         ? "single_pickup_received" : "single_address_pickup_received" } } });
@@ -4240,6 +4784,10 @@ async function handleDestinationOnlyLocation(event, destination, options = {}) {
   try {
     verified = await validateLocation(destination, process.env.GOOGLE_MAPS_API_KEY);
   } catch (error) {
+    if (typeof tryOfferLocationCandidates === "function" && await tryOfferLocationCandidates(event, {
+      query: destination, side: "destination", error,
+      resume: { type: "destination-only", options }
+    })) return;
     const diagnostics = { ...(error.diagnostics || { reason: "destination_unverified" }),
       side: "destination" };
     locationDiagnosticsByEvent.set(event, diagnostics);
@@ -4258,12 +4806,12 @@ async function handleDestinationOnlyLocation(event, destination, options = {}) {
         console.error("Location validation human handoff failed:", handoffError);
       }
       return reply(event.replyToken,
-        "不好意思，我還是無法確認您的下車地點，已轉真人客服協助，請稍等喔，不用再重傳地址了。",
+        "無法確認下車地點，已轉真人客服，不用再重傳。",
         { event, meta: { diagnostics: { ...diagnostics,
           reason: "location_validation_escalated", failures } } });
     }
     return reply(event.replyToken,
-      `目前無法確認下車地點「${destination}」，請提供鄉鎮市區＋完整名稱或地址（路名與門牌），或傳 Google Maps 連結、LINE 定位給我。`,
+      `目前無法確認下車地點「${destination}」，請提供鄉鎮市區＋完整名稱或地址（路名與門牌），或傳 Maps 連結/LINE 定位。`,
       { event, meta: { diagnostics } });
   }
   if (typeof resetLocationValidationFailures === "function") resetLocationValidationFailures(event);
@@ -4279,7 +4827,7 @@ async function handleDestinationOnlyLocation(event, destination, options = {}) {
     seed: { passengers: options.passengers || null, rideTime: "" }
   });
   return reply(event.replyToken,
-    `收到下車地點：${label}。請提供上車地點，我幫您試算車資。`,
+    `收到下車地點：${label}。請傳上車地點，我試算。`,
     { event, meta: { diagnostics: { reason: "destination_only_received" } } });
 }
 
@@ -4297,6 +4845,13 @@ async function handleReservationSingleLocation(event, candidate, options = {}) {
   try {
     verified = await validateLocation(candidate.pickup, process.env.GOOGLE_MAPS_API_KEY);
   } catch (error) {
+    rememberPendingRideTime(event, checked);
+    if (typeof tryOfferLocationCandidates === "function" && await tryOfferLocationCandidates(event, {
+      query: candidate.pickup,
+      side: options.knownSide === "destination" ? "destination" : "pickup",
+      error,
+      resume: { type: "reservation-single", candidate, options }
+    })) return;
     const diagnostics = { ...(error.diagnostics || { reason: "reservation_location_unverified" }),
       side: options.knownSide === "destination" ? "destination" : "unknown" };
     locationDiagnosticsByEvent.set(event, diagnostics);
@@ -4320,7 +4875,7 @@ async function handleReservationSingleLocation(event, candidate, options = {}) {
       }
       return reply(event.replyToken,
         `已記下預約時間：${checked.rideTime}。\n` +
-        "不好意思，我還是無法確認您提供的地點，已轉真人客服協助確認，請稍等喔，不用再重傳地址了。",
+        "無法確認地點，已轉真人客服，不用再重傳。",
         { event, meta: { diagnostics: { ...diagnostics,
           reason: "location_validation_escalated", failures } } });
     }
@@ -4355,7 +4910,7 @@ async function handleReservationSingleLocation(event, candidate, options = {}) {
   if (key) pendingMapsPickups.set(key, pending);
   if (options.knownSide === "destination") {
     return reply(event.replyToken,
-      `已記下預約時間：${checked.rideTime}，下車地點：${label}。\n請提供上車地點，我幫您試算車資。`,
+      `已記下預約時間：${checked.rideTime}，下車地點：${label}。\n請傳上車地點，我試算。`,
       { event, meta: { diagnostics: { reason: "reservation_destination_received" } } });
   }
   return reply(event.replyToken,
@@ -4404,7 +4959,7 @@ async function completeReservationRoute(event, pending, parsedInput, incomingTex
   return reply(event.replyToken,
     "偵測到叫車地址：\n" +
       `${formatCustomerRideSummary(confirmedParsed)}\n` +
-      "提醒：預約不保證有車，我們會提早媒合，派車後通知您。\n" +
+      "預約不保證有車，派車後通知。\n" +
       "是否要叫車？\n要叫車請輸入\"1\"\n不要叫車請輸入\"2\"",
     confirmedParsed.estimateDiagnostics
       ? { event, meta: { diagnostics: confirmedParsed.estimateDiagnostics } }
@@ -4461,6 +5016,16 @@ async function handleReservationLocationSide(event, pending, incomingText) {
         { ...route, passengers, rideTime: pending.seed?.rideTime || "", verifiedLocations },
         process.env.GOOGLE_MAPS_API_KEY);
     } catch (error) {
+      const failedSide = error.side || error.diagnostics?.side || "pickup";
+      if (typeof tryOfferLocationCandidates === "function" && await tryOfferLocationCandidates(event, {
+        query: route[failedSide], side: failedSide,
+        otherLocation: failedSide === "pickup" ? route.destination : route.pickup,
+        otherVerified: error.otherVerified || null, error,
+        resume: { type: "reservation-route", pendingSnapshot: pending,
+          parsed: { ...route, passengers,
+            rideTime: pending.seed?.rideTime || "" },
+          incomingText: input }
+      })) return;
       const diagnostics = { ...(error.diagnostics || {}),
         side: error.diagnostics?.side || "unknown" };
       locationDiagnosticsByEvent.set(event, diagnostics);
@@ -4519,13 +5084,13 @@ async function handleReservationLocationSide(event, pending, incomingText) {
     if (knownSide === "pickup") {
       pending.step = undefined;
       return reply(event.replyToken,
-        `已確認「${pending.label}」是上車地點，預約時間：${pending.seed?.rideTime || ""}。\n請提供下車地點，我幫您試算車資。`);
+        `已確認「${pending.label}」是上車地點，預約時間：${pending.seed?.rideTime || ""}。\n請傳下車地點，我試算。`);
     }
     pending.step = "await-pickup";
     pending.destinationVerified = pending.verified;
     pending.destinationLabel = pending.label;
     return reply(event.replyToken,
-      `已確認「${pending.label}」是下車地點，預約時間：${pending.seed?.rideTime || ""}。\n請提供上車地點，我幫您試算車資。`);
+      `已確認「${pending.label}」是下車地點，預約時間：${pending.seed?.rideTime || ""}。\n請傳上車地點，我試算。`);
   }
 
   other = other.replace(/[，,、\s]*(?:多少錢|多少元|幾多錢|幾錢)[呢嗎啊]?[?？。!！~～\s]*$/u, "").trim();
@@ -4535,6 +5100,17 @@ async function handleReservationLocationSide(event, pending, incomingText) {
       other, pending.verified, process.env.GOOGLE_MAPS_API_KEY);
   } catch (error) {
     const otherSide = knownSide === "pickup" ? "destination" : "pickup";
+    const parsedTemplate = knownSide === "pickup"
+      ? { pickup: pending.label, destination: other,
+          verifiedLocations: { pickup: pending.verified } }
+      : { pickup: other, destination: pending.label,
+          verifiedLocations: { destination: pending.verified } };
+    if (typeof tryOfferLocationCandidates === "function" && await tryOfferLocationCandidates(event, {
+      query: other, side: otherSide, otherLocation: pending.label,
+      otherVerified: pending.verified, error,
+      resume: { type: "reservation-route", pendingSnapshot: pending,
+        parsed: { ...parsedTemplate, passengers }, incomingText: input }
+    })) return;
     const diagnostics = { ...(error.diagnostics || {}), side: otherSide };
     locationDiagnosticsByEvent.set(event, diagnostics);
     return reply(event.replyToken,
@@ -4571,13 +5147,23 @@ async function handleReservationAwaitPickup(event, pending, incomingText) {
     extractSingleAddressPickup(input);
   if (!candidate) {
     return reply(event.replyToken,
-      `下車地點是「${pending.destinationLabel}」${pending.seed?.rideTime ? `，預約時間：${pending.seed.rideTime}` : ""}。\n請提供上車地點，我幫您試算車資。`);
+      `下車地點是「${pending.destinationLabel}」${pending.seed?.rideTime ? `，預約時間：${pending.seed.rideTime}` : ""}。\n請傳上車地點，我試算。`);
   }
   let pickupVerified;
   try {
     pickupVerified = await validateLocationWithAreaFallback(
       candidate, pending.destinationVerified, process.env.GOOGLE_MAPS_API_KEY);
   } catch (error) {
+    if (typeof tryOfferLocationCandidates === "function" && await tryOfferLocationCandidates(event, {
+      query: candidate, side: "pickup",
+      otherLocation: pending.destinationLabel,
+      otherVerified: pending.destinationVerified, error,
+      resume: { type: "reservation-route", pendingSnapshot: pending,
+        parsed: { pickup: candidate, destination: pending.destinationLabel,
+          passengers: parsedText.passengers || null,
+          verifiedLocations: { destination: pending.destinationVerified } },
+        incomingText: input }
+    })) return;
     const diagnostics = { ...(error.diagnostics || {}), side: "pickup" };
     locationDiagnosticsByEvent.set(event, diagnostics);
     return reply(event.replyToken,
@@ -4715,7 +5301,7 @@ async function handleMapsPickupDestination(event, incomingText) {
     return reply(event.replyToken,
       "偵測到叫車地址：\n" +
         `${formatCustomerRideSummary(vehicleParsed)}\n` +
-        "下車地點可選，提供下車地點我可以幫您試算車資。\n" +
+        "下車地點可選，傳了可試算。\n" +
         "是否要叫車？\n" +
         "要叫車請輸入\"1\"\n" +
         "不要叫車請輸入\"2\"");
@@ -4736,7 +5322,7 @@ async function handleMapsPickupDestination(event, incomingText) {
     rememberPendingRideTime(event, checked);
     return reply(event.replyToken,
       `已記下預約時間：${formatTaipeiScheduleLabel(checked.scheduledAt)}。\n` +
-      `上車地點是「${pending.label}」，請提供下車地點，我幫您試算車資。`);
+      `上車地點是「${pending.label}」，請傳下車地點，我試算。`);
   }
   const parsedText = parsedTextEarly;
   // 剝除句首目的地 前綴：「下東港」→東港、「下東港鎮海宮」→東港鎮海宮、
@@ -4767,7 +5353,7 @@ async function handleMapsPickupDestination(event, incomingText) {
   if (!pendingRoute &&
       (!destinationCandidate || destinationCandidate === pending.label)) {
     return reply(event.replyToken,
-      `上車地點是「${pending.label}」。\n請提供下車地點，例如「左營高鐵站」，我幫您試算車資。`);
+      `上車地點是「${pending.label}」。\n請提供下車地點，例如「左營高鐵站」，我試算。`);
   }
   let destinationVerified;
   try {
@@ -4794,6 +5380,25 @@ async function handleMapsPickupDestination(event, incomingText) {
     const failedCandidate = failedSide === "pickup"
       ? pickupCandidate : destinationCandidate;
     const failedLabel = failedSide === "pickup" ? "上車地點" : "下車地點";
+    // v5.11.80 AI 候選判斷：補下車（或新路線任一邊）失敗先 offer 候選。
+    if (typeof tryOfferLocationCandidates === "function" && await tryOfferLocationCandidates(event, {
+      query: failedCandidate, side: failedSide,
+      otherLocation: failedSide === "pickup"
+        ? destinationCandidate : pickupCandidate,
+      otherVerified: error.otherVerified ||
+        (failedSide === "destination" ? pending.verified : null),
+      error,
+      resume: { type: "route", clearMapsPending: true,
+        parsed: { pickup: pickupCandidate, destination: destinationCandidate,
+          passengers: parsedText.passengers || pending.seed?.passengers || null,
+          rideTime: parsedText.rideTime || pending.seed?.rideTime || "",
+          rideDetails: pending.seed?.rideDetails || "",
+          verifiedLocations: failedSide === "destination"
+            ? { pickup: pending.verified } : {} },
+        isFareQuoteRequest: isFareQuoteInlineRequest(incomingText) ||
+          hasFareQuoteIntentToday(event),
+        incomingText }
+    })) return;
     const diagnostics = { ...(error.diagnostics || {}), side: failedSide };
     locationDiagnosticsByEvent.set(event, diagnostics);
     // v5.11.3：補下車地點連續驗證失敗第 2 次起轉真人，不無限迴圈。
@@ -4813,8 +5418,8 @@ async function handleMapsPickupDestination(event, incomingText) {
       }
       return reply(event.replyToken,
         pendingRoute
-          ? `${failedLabel}我還是無法確認，已轉真人客服協助，請稍等喔，不用再重傳地址了。`
-          : `上車地點「${pending.label}」已收到，下車地點我還是無法確認，已轉真人客服協助，請稍等喔，不用再重傳地址了。`,
+          ? `無法確認${failedLabel}，已轉真人客服，不用再重傳。`
+          : `上車「${pending.label}」已收到，無法確認下車地點，已轉真人客服，不用再重傳。`,
         { event, meta: { diagnostics: { ...diagnostics,
           reason: "location_validation_escalated", failures } } });
     }
@@ -4921,6 +5526,7 @@ async function getVerifiedRideInput(parsed, event) {
     return verified;
   } catch (error) {
     if (event && error.diagnostics) locationDiagnosticsByEvent.set(event, error.diagnostics);
+    if (event && typeof locationErrorByEvent !== "undefined") locationErrorByEvent.set(event, error);
     if (event && error.confirmationMessage) await replyLocationClarificationOnce(event, error.confirmationMessage);
     console.log("Ignored unverified ride locations:", error.code || "VALIDATION_FAILED",
       error.diagnostics ? JSON.stringify(error.diagnostics) : "");
@@ -4982,6 +5588,7 @@ function clearPendingRideFormReply(event) {
 function clearPendingRideFormState(event) {
   if (typeof clearPendingRideFormReply === "function") clearPendingRideFormReply(event);
   if (typeof clearPendingMapsPickup === "function") clearPendingMapsPickup(event);
+  if (typeof clearPendingLocationCandidates === "function") clearPendingLocationCandidates(event);
   if (typeof clearFareQuoteIntent === "function") clearFareQuoteIntent(event);
 }
 
@@ -5380,7 +5987,7 @@ async function handlePostback(event) {
       `✅ 叫車已確認\n訂單：${orderNo(updatedOrder)}\n` +
         `${formatCustomerRideSummary({ pickup: updatedOrder.pickup, destination: updatedOrder.destination, estimatedFare: null, scheduledAt: updatedOrder.scheduled_at, isReservation: updatedOrder.is_reservation, rideDetails: updatedOrder.ride_details })}\n` +
         (updatedOrder.is_reservation
-          ? "提醒：預約不保證有車，我們會提早媒合，有司機接單會通知您；不需要車請主動告知取消。"
+          ? "預約不保證有車，接單通知；不用車請告知取消。"
           : `已進入派單系統\n${getRideSearchNotice()}`) }]) : reply(event.replyToken, `✅ 叫車已確認\n訂單：${orderNo(updatedOrder)}`));
   } catch (error) {
     console.error("Postback handling failed:", error);
@@ -5891,6 +6498,9 @@ async function computeGuestQuote(input) {
     surcharge.items.push({ key: "errand", label: "跑腿費用", amount: 100 });
     surcharge.total += 100;
   }
+  applyHolidaySurcharge(surcharge,
+    schedule.scheduledAt ? new Date(schedule.scheduledAt) : new Date(),
+    fareSettings);
   const estimatedFare = fare.estimatedFare + surcharge.total;
   return {
     input: { ...input, pickup: verified.pickup, destination: verified.destination },
@@ -5921,6 +6531,7 @@ async function computeGuestQuote(input) {
       service_fee: input.service_type === "errand" ? 100 : 0,
       surcharge_items: surcharge.items,
       surcharge_total: surcharge.total,
+      holiday_surcharge: typeof hasHolidaySurcharge === "function" && hasHolidaySurcharge(surcharge) ? 50 : 0,
       estimated_fare: estimatedFare,
       is_reservation: schedule.isReservation,
       scheduled_at: schedule.scheduledAt,
@@ -6504,9 +7115,12 @@ app.post("/api/guest/orders", async (req, res) => {
       }
       const areas = String(
         process.env.SERVICE_AREAS || "東港,潮州,林邊,佳冬,枋寮").split(",");
-      const rideDetails = mergeRideDetailsWithVehicle(
-        buildGuestRideDetails(computed.input, idempotencyHash),
-        computed.requirement, computed.surcharge);
+      const rideDetails = [
+        mergeRideDetailsWithVehicle(
+          buildGuestRideDetails(computed.input, idempotencyHash),
+          computed.requirement, computed.surcharge),
+        hasHolidaySurcharge(computed.surcharge) ? "假日+50" : null
+      ].filter(Boolean).join("\n") || null;
       const order = await createOrder({
         fleet: input.fleet,
         customer_line_id: lineBookingValid
@@ -7747,7 +8361,9 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
       // v5.7.2：每車隊回金乘數與固定加額（物件，部分更新合併）。
       FLEET_REBATE_SETTING,
       // v5.9.1：客人網頁入口開關與客服連結。
-      GUEST_CONFIG_SETTING
+      GUEST_CONFIG_SETTING,
+      // v5.11.80：颱風假車資 +50 後台開關（布林）。
+      TYPHOON_SURCHARGE_SETTING
     ]);
     const entries = Object.entries(req.body || {}).filter(([key]) => allowed.has(key));
 
@@ -7788,6 +8404,10 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
         if (typeof value !== "number" || !numericRules[key](value)) {
           return res.status(400).json({ error: `設定 ${key} 須為有效數值` });
         }
+      } else if (key === TYPHOON_SURCHARGE_SETTING) {
+        if (typeof value !== "boolean") {
+          return res.status(400).json({ error: "颱風假開關須為布林值" });
+        }
       } else if (key === "ignored_keywords") {
         if (!Array.isArray(value) || value.length > 50 ||
             value.some(item => typeof item !== "string" || item.length > 50)) {
@@ -7808,6 +8428,12 @@ app.put("/api/admin/settings", adminAuth, async (req, res) => {
       cachedSettings = { ...cachedSettings,
         [GUEST_CONFIG_SETTING]: guestConfigEntry[1] };
       guestConfigCache = { at: 0, value: null };
+    }
+    const typhoonEntry = entries.find(
+      ([key]) => key === TYPHOON_SURCHARGE_SETTING);
+    if (typhoonEntry) {
+      cachedSettings = { ...cachedSettings,
+        [TYPHOON_SURCHARGE_SETTING]: typhoonEntry[1] };
     }
     await createAuditLog({
       actor_type: "admin", action: "settings.update", entity_type: "settings",
@@ -9799,7 +10425,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.79",
+    version: "5.11.80",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -10420,7 +11046,7 @@ async function replyMessages(replyToken, messages, options = {}) {
     (typeof lineEventContext !== "undefined" ? lineEventContext.getStore() : null);
   if (noteEvent && typeof handoffNoteEvents !== "undefined" &&
       handoffNoteEvents.has(noteEvent)) {
-    const note = "真人客服也會一併確認喔。";
+    const note = "真人客服也會確認。";
     const texts = messages.filter(message => message?.type === "text");
     if (!texts.some(message => /真人客服也會一併確認|已轉真人客服/u.test(message.text || ""))) {
       messages = texts.length
@@ -11133,6 +11759,11 @@ function isRideDetectionDisabledSource(event) {
 function formatCustomerRideSummary(values) {
   const surcharge = values.vehicleSurcharge ||
     (typeof fleetSurcharge === "function" ? fleetSurcharge(values.vehicleRequirement) : computeVehicleSurcharge(values.vehicleRequirement));
+  if (typeof applyHolidaySurcharge === "function" &&
+      Number.isFinite(values.estimatedFare) && values.estimatedFare > 0) {
+    applyHolidaySurcharge(surcharge,
+      values.scheduledAt ? new Date(values.scheduledAt) : new Date());
+  }
   const hasFare = Number.isFinite(values.estimatedFare) && values.estimatedFare > 0;
   const fareLine = hasFare
     ? `預估車資：約 ${values.estimatedFare + surcharge.total} 元`
@@ -11244,6 +11875,10 @@ async function replyPendingPriceQuestion(event, rideConfirmation) {
     }
   }
   const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(parsed.vehicleRequirement) : computeVehicleSurcharge(parsed.vehicleRequirement));
+  if (typeof applyHolidaySurcharge === "function") {
+    applyHolidaySurcharge(surcharge,
+      typeof rideDateForParsed === "function" ? rideDateForParsed(parsed) : new Date());
+  }
   const fareText = estimatedFare !== null
     ? `這趟預估車資約 ${estimatedFare + surcharge.total} 元（依里程試算，實際以跳表為主）。` +
       (surcharge.total > 0
@@ -11342,6 +11977,10 @@ async function replyPendingVehicleChange(event, rideConfirmation, signal) {
     else if (estimate?.estimateDiagnostics) parsed.estimateDiagnostics = estimate.estimateDiagnostics;
   }
   const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
+  if (typeof applyHolidaySurcharge === "function") {
+    applyHolidaySurcharge(surcharge,
+      typeof rideDateForParsed === "function" ? rideDateForParsed(parsed) : new Date());
+  }
   rideConfirmation.parsed = attachRideTime(event, {
     ...parsed,
     ...(estimatedFare !== null ? { estimatedFare } : {}),
@@ -11474,7 +12113,7 @@ async function replyPendingReservationTime(event, rideConfirmation, reservation,
   return reply(event.replyToken,
     `已記下預約時間：${checked.rideTime}。\n` +
     `${formatCustomerRideSummary(rideConfirmation.parsed)}\n` +
-    "提醒：預約不保證有車，我們會提早媒合，派車後通知您。\n" +
+    "預約不保證有車，派車後通知。\n" +
     "確認請輸入\"1\"，取消請輸入\"2\"");
 }
 
@@ -11495,10 +12134,21 @@ async function replyQuoteReservationTime(event, reservation) {
     rememberPendingRideTime(event, checked);
     rememberFareQuoteIntent(event);
     return reply(event.replyToken,
-      `已記下預約時間：${checked.rideTime}。\n請提供上下車地點，我幫您試算車資。`);
+      `已記下預約時間：${checked.rideTime}。\n請傳上下車地點，我試算。`);
   }
   const requirement = pending.requirement;
   const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
+  // 改時間可能跨假日邊界：假日+50 依新搭車日重判。
+  if (typeof applyHolidaySurcharge === "function") {
+    applyHolidaySurcharge(surcharge,
+      checked.scheduledAt ? new Date(checked.scheduledAt) : new Date());
+  }
+  const syncedDetails = [
+    String(order.ride_details || "").split("\n")
+      .filter(line => line.trim() !== "假日+50").join("\n").trim(),
+    typeof hasHolidaySurcharge === "function" && hasHolidaySurcharge(surcharge)
+      ? "假日+50" : null
+  ].filter(Boolean).join("\n") || null;
   // 改預約時間可能跨東港深夜150時段邊界，報價卡金額須依新時間重估，
   // 否則客人確認的是舊時段價格。
   if (order.pickup && order.destination && typeof estimateRideFare === "function") {
@@ -11522,13 +12172,15 @@ async function replyQuoteReservationTime(event, reservation) {
           ride_time: checked.rideTime,
           is_reservation: checked.isReservation,
           scheduled_at: checked.scheduledAt,
-          estimated_fare: pending.baseEstimatedFare + surcharge.total
+          estimated_fare: pending.baseEstimatedFare + surcharge.total,
+          ride_details: syncedDetails
         })
       : await updateOrder(order.id, {
           ride_time: checked.rideTime,
           is_reservation: checked.isReservation,
           scheduled_at: checked.scheduledAt,
-          estimated_fare: pending.baseEstimatedFare + surcharge.total
+          estimated_fare: pending.baseEstimatedFare + surcharge.total,
+          ride_details: syncedDetails
         });
   } catch (error) {
     console.error("Quote reservation time update failed:", error?.message || error);
@@ -11542,12 +12194,14 @@ async function replyQuoteReservationTime(event, reservation) {
   return replyMessages(event.replyToken, [
     { type: "text", text:
       `已記下預約時間：${checked.rideTime}。\n` +
-      "提醒：預約不保證有車，我們會提早媒合，派車後通知您。\n" +
+      "預約不保證有車，派車後通知。\n" +
       "確認沒問題請按下方「確認叫車」。" },
     quoteFlex({
       ...updatedOrder,
       vehicle_label: vehicleRequirementLabel(requirement) || null,
-      vehicle_surcharge: surcharge.total
+      vehicle_surcharge: surcharge.total -
+        (typeof hasHolidaySurcharge === "function" && hasHolidaySurcharge(surcharge) ? 50 : 0),
+      holiday_surcharge: typeof hasHolidaySurcharge === "function" && hasHolidaySurcharge(surcharge) ? 50 : 0
     }, typeof cachedSettings !== "undefined" ? cachedSettings : null)
   ], { event, orderId: order.id });
 }
@@ -11593,6 +12247,10 @@ async function replyQuoteVehicleChange(event, signal) {
   }
   const requirement = mergeVehicleRequirement(pending.requirement, signal);
   const surcharge = (typeof fleetSurcharge === "function" ? fleetSurcharge(requirement) : computeVehicleSurcharge(requirement));
+  if (typeof applyHolidaySurcharge === "function") {
+    applyHolidaySurcharge(surcharge,
+      order.scheduled_at ? new Date(order.scheduled_at) : new Date());
+  }
   const totalEstimatedFare = pending.baseEstimatedFare + surcharge.total;
   let updatedOrder;
   try {
@@ -11628,7 +12286,9 @@ async function replyQuoteVehicleChange(event, signal) {
     quoteFlex({
       ...updatedOrder,
       vehicle_label: label || null,
-      vehicle_surcharge: surcharge.total
+      vehicle_surcharge: surcharge.total -
+        (typeof hasHolidaySurcharge === "function" && hasHolidaySurcharge(surcharge) ? 50 : 0),
+      holiday_surcharge: typeof hasHolidaySurcharge === "function" && hasHolidaySurcharge(surcharge) ? 50 : 0
     }, typeof cachedSettings !== "undefined" ? cachedSettings : null)
   ], { event, orderId: order.id });
 }

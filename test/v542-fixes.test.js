@@ -115,9 +115,10 @@ test("ride form prompt starts with the clean learned greeting, no nickname glue"
     getLineNickname: async () => "輝”>Σ"
   });
   loadFunction(context, "handleText");
+  loadFunction(context, "continueVerifiedRoute");
   await context.handleText(event("我想叫車"));
   assert.equal(replies.length, 1);
-  assert.ok(replies[0].text.startsWith("客人請提供您的上下車地點\n"));
+  assert.ok(replies[0].text.startsWith("請提供上下車地點\n"));
   assert.ok(!replies[0].text.includes("輝"));
 });
 
@@ -134,6 +135,7 @@ test("price question during pending confirmation answers fare and keeps state", 
     clearPendingRideConfirmation: () => { cleared += 1; }
   });
   loadFunction(context, "handleText");
+  loadFunction(context, "continueVerifiedRoute");
   for (const text of ["多少錢", "車資多少", "請問費用", "幾多錢"]) {
     await context.handleText(event(text));
   }

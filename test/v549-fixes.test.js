@@ -128,6 +128,7 @@ test("pending confirmation: reservation time replies summary and keeps state; ch
     estimateRideFare: async () => null
   });
   loadFunction(context, "handleText");
+  loadFunction(context, "continueVerifiedRoute");
 
   await context.handleText(event("想預約明天早上4:30"));
   assert.equal(replies.length, 1);
@@ -174,11 +175,12 @@ test("standalone reservation time is remembered and attached to later route", as
     rememberFareQuoteIntent() {}
   });
   loadFunction(context, "handleText");
+  loadFunction(context, "continueVerifiedRoute");
 
   await context.handleText(event("想預約明天早上4:30"));
   assert.equal(replies.length, 1);
   assert.ok(replies[0].text.includes("已記下預約時間："), replies[0].text);
-  assert.ok(replies[0].text.includes("請提供上下車地點"), replies[0].text);
+  assert.ok(replies[0].text.includes("請傳上下車地點"), replies[0].text);
   assert.ok(replies[0].text.includes("預約不保證有車"), replies[0].text);
 
   const attached = context.attachRideTime(event("東港到左營高鐵"),

@@ -139,7 +139,7 @@ function formContext() {
     "completeReservationRoute", "handleReservationLocationSide",
     "handleReservationAwaitPickup", "handlePickupFormStep",
     "handleMapsPickupDestination", "classifyMutedText", "replyAiCustomerService",
-    "handleText"
+    "handleText", "continueVerifiedRoute"
   ]) loadFunction(context, name);
   return { context, replies, confirmations, aiCalls: () => aiCalls };
 }

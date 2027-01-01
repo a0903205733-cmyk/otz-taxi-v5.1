@@ -247,7 +247,7 @@ isGeneralQuestionText: () => false,
 getPendingQuoteOrder: () => null,
 rememberFareQuoteIntent() {},
 reply: async (_t, text) => replies.push(text)
-}), ["isCustomerCancelIntent", "handleText"]);
+}), ["isCustomerCancelIntent", "handleText", "continueVerifiedRoute"]);
 const event = text => ({ type: "message", message: { type: "text", text},
 source: { type: "user", userId: "owner"}, replyToken: "r"});
 return { context, replies, event};
@@ -574,8 +574,8 @@ assert.ok(warnings.some(msg => msg.includes("CAPTURE_USER_IDS")));
 test("A1 root legacy server.js removed; version 5.6.6", () => {
 assert.equal(existsSync(new URL("../server.js", import.meta.url)), false);
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-assert.equal(pkg.version, "5.11.79");
-assert.match(serverSource, /V5\.11\.79/u);
+assert.equal(pkg.version, "5.11.80");
+assert.match(serverSource, /V5\.11\.80/u);
 });
 
 test("A2 stripPasswordHash recurses arrays and SSE payloads", () => {

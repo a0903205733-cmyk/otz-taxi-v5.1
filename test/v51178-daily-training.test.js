@@ -10,7 +10,7 @@ import {
   shouldEscalateByRule
 } from "../src/ai.js";
 
-// v5.11.79 每日訓練（2027-01-01，模擬客人訊息 102 則）：
+// v5.11.80 每日訓練（2027-01-01，模擬客人訊息 102 則）：
 // (1) 叫車意圖變體不觸發叫車 Flex、表單狀態被當地點；
 // (2) 時間/人數＋要車剩「要車」當上車點、八個人未轉真人、
 //     從X出發到Y 上車黏出發尾綴；
@@ -23,10 +23,10 @@ import {
 // 反方向：真地點/真路線不誤殺、七個人不轉真人、備註句不誤判。
 // 未打 Google、未派單、未改價格與經營規則。
 
-test("v5.11.79 version", () => {
+test("v5.11.80 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.79");
+  assert.equal(pkg.version, "5.11.80");
 });
 
 test("ride intent variants trigger booking, not location parsing", () => {

@@ -49,7 +49,7 @@ function stubGeocode(t, resultsOrFn) {
 
 test("v5.11.3 version", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.79");
+  assert.equal(pkg.version, "5.11.80");
 });
 
 test("form with village and zhi-number destination parses intact", () => {
@@ -187,7 +187,7 @@ function serverContext(extra = {}) {
   loadFunctions(context, ["getDailyFareQuoteIntentKey", "getTaipeiDateKey",
     "noteFareQuoteFailure", "resetFareQuoteFailures",
     "noteLocationValidationFailure", "resetLocationValidationFailures",
-    "replyUnverifiedRideGuidance", "replyFareQuoteGuidance", "handleText"]);
+    "replyUnverifiedRideGuidance", "replyFareQuoteGuidance", "handleText", "continueVerifiedRoute"]);
   const event = text => ({ type: "message", message: { type: "text", text },
     source: { type: "user", userId: "test-user" }, replyToken: "test-reply" });
   return { context, calls, event };
@@ -198,7 +198,7 @@ test("form validation failure escalates to human on the second failure", async (
   const parsed = { pickup: PICKUP, destination: DEST };
   await context.replyUnverifiedRideGuidance(event("form"), null, parsed);
   assert.equal(calls.handoffs.length, 0);
-  assert.match(calls.replies[0], /目前無法確認上下車地點/u);
+  assert.match(calls.replies[0], /無法確認上下車地點/u);
   await context.replyUnverifiedRideGuidance(event("form"), null, parsed);
   assert.deepEqual(calls.handoffs,
     [{ sourceKey: "otz:user:test-user", reason: "location-validation-unresolved" }]);
@@ -207,7 +207,7 @@ test("form validation failure escalates to human on the second failure", async (
   // 轉真人後計數重置：下一次失敗重新從引導開始，不連續誤轉。
   await context.replyUnverifiedRideGuidance(event("form"), null, parsed);
   assert.equal(calls.handoffs.length, 1);
-  assert.match(calls.replies[2], /目前無法確認上下車地點/u);
+  assert.match(calls.replies[2], /無法確認上下車地點/u);
 });
 
 test("fare-quote validation failure escalates on second failure without AI loop", async () => {

@@ -10,7 +10,7 @@ import {
   isHumanServiceRequest, sanitizeAiResult, shouldEscalateByRule
 } from "../src/ai.js";
 
-// v5.11.79 不限時全面訓練（2027-01-01 使用者在場交辦）：
+// v5.11.80 不限時全面訓練（2027-01-01 使用者在場交辦）：
 // 模擬客人訊息 721 則（550 項斷言探測＋171 則邊界探測），涵蓋叫車/
 // 預約/問價/路線/地點/困惑/致謝/進度/轉真人/取消改單/付款/特殊需求/
 // 簡繁混打/錯字口語/emoji/英文/催促抱怨/殺價/群組格式/AI 護欄。
@@ -19,10 +19,10 @@ import {
 const cand = t => extractSinglePickupCandidate(t, { formPending: true });
 const kind = t => classifyNonLocationPhrase(t)?.kind ?? null;
 
-test("v5.11.79 version", () => {
+test("v5.11.80 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.79");
+  assert.equal(pkg.version, "5.11.80");
 });
 
 test("ride intent variants trigger booking, not location parsing", () => {

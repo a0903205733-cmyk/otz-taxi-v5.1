@@ -247,7 +247,7 @@ function handleTextHarness(options = {}) {
     pendingRideConfirmationExpiries: options.expiries || new Map(),
     getRideConfirmationKey: () => "user:test",
     reply: async (_token, text) => replies.push(text)
-  }), ["handleText", "isCustomerCancelIntent", "isFareQuoteKeyword",
+  }), ["handleText", "continueVerifiedRoute", "isCustomerCancelIntent", "isFareQuoteKeyword",
     "isFareQuoteInlineRequest"]);
   const event = text => ({
     type: "message", message: { type: "text", text },
@@ -269,7 +269,7 @@ test("round8: overlong message guided, pending preserved", async () => {
   const { context, replies, event } = handleTextHarness({ rideConfirmation });
   await context.handleText(event("東港到左營" + "啊".repeat(3000)));
   assert.equal(replies.length, 1);
-  assert.match(replies[0], /訊息有點長/);
+  assert.match(replies[0], /訊息太長/);
   assert.match(replies[0], /待確認的叫車先保留/);
   assert.ok(rideConfirmation.createdAt > 0);
 });
@@ -278,13 +278,13 @@ test("round8: standalone 1/2 after state loss guides instead of silence", async 
   // 重啟/pending 消失後回 1：明確告知無待確認，不假裝已叫車
   const lost = handleTextHarness();
   await lost.context.handleText(lost.event("1"));
-  assert.match(lost.replies.at(-1), /沒有待確認的叫車/);
+  assert.match(lost.replies.at(-1), /沒有待確認叫車/);
   await lost.context.handleText(lost.event("２"));
-  assert.match(lost.replies.at(-1), /沒有待確認的叫車/);
+  assert.match(lost.replies.at(-1), /沒有待確認叫車/);
   // 報價卡待確認時打字 1：引導點按鈕
   const quote = handleTextHarness({ quoteOrder: { orderId: 1 } });
   await quote.context.handleText(quote.event("1"));
-  assert.match(quote.replies.at(-1), /報價卡/);
+  assert.match(quote.replies.at(-1), /報價待確認/);
   // 已過期記錄：過期文案
   const expired = handleTextHarness({
     expiries: new Map([["user:test", Date.now()]]) });

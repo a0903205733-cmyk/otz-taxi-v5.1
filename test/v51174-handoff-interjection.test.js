@@ -24,7 +24,7 @@ const serverSource = readFileSync(
 test("v5.11.74 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.79");
+  assert.equal(pkg.version, "5.11.80");
 });
 
 test("confusion phrases escalate to human, not location errors", () => {

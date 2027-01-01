@@ -136,7 +136,7 @@ for (const name of [
 "handleMapsPickupDestination", "classifyMutedText", "replyAiCustomerService",
 "replyAiOrWelcome", "sanitizeRideDetailsForDispatch", "dispatchFleetHeader",
 "dispatchSettings", "dispatchRateLine", "formatRideRequestTemplate",
-"compactDispatchDetails","formatDispatchOrderText", "formatDispatchGroupOrderText", "handleText"
+"compactDispatchDetails","formatDispatchOrderText", "formatDispatchGroupOrderText", "handleText", "continueVerifiedRoute"
 ]) loadFunction(context, name);
 return { context, replies, confirmations};
 }
@@ -146,7 +146,7 @@ for (const fleet of ["otz", "ntr", "syd"]) {
 const { context, replies} = formContext();
 await context.handleText(event("我要叫車", fleet));
 assert.equal(replies.length, 1, fleet);
-assert.ok(replies[0].text.startsWith("客人請提供您的上下車地點\n"), replies[0].text);
+assert.ok(replies[0].text.startsWith("請提供上下車地點\n"), replies[0].text);
 assert.ok(!replies[0].text.includes("輝"), replies[0].text);
 for (const field of ["時間（立即／預約）", "上車地點（必填）", "下車地點（必填）",
 "人數", "行李", "特殊需求"]) {
@@ -160,7 +160,7 @@ const { context, replies} = formContext();
 await context.replyAiOrWelcome(event("你好", "ntr"), "你好", {
 line_welcome_message: "輝”>Σ請提供您的上車地點\n時間：\n上車地點：\n特殊要求：\n備註："
 });
-assert.ok(replies[0].text.startsWith("客人請提供您的上下車地點\n"), replies[0].text);
+assert.ok(replies[0].text.startsWith("請提供上下車地點\n"), replies[0].text);
 assert.ok(replies[0].text.includes("下車地點（必填）"), replies[0].text);
 assert.ok(!replies[0].text.includes("輝"), replies[0].text);
 });

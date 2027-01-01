@@ -16,7 +16,7 @@ const NORMAL = ["Cebe9050e93e50d49a29f58cdc28a2fe2",
 test("v5.11.69 version and test group id", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.79");
+  assert.equal(pkg.version, "5.11.80");
   assert.equal(TEST_DISPATCH_GROUP_ID,
     "C0a3744b616c726b4dbea17e6378196ee");
   assert.equal(getTestDispatchGroupId(), TEST_DISPATCH_GROUP_ID);

@@ -92,7 +92,7 @@ function baseContext(extra = {}) {
     "replyEscalationByRule", "replyUnverifiedRideGuidance", "isReservationOnlyText",
     "replyAiCustomerService", "replyAiOrWelcome", "replyFareQuoteGuidance",
     "isFareQuoteKeyword", "isFareQuoteInlineRequest",
-    "noteFareQuoteFailure", "resetFareQuoteFailures", "handleText"
+    "noteFareQuoteFailure", "resetFareQuoteFailures", "handleText", "continueVerifiedRoute"
   ]) loadFunction(context, name);
   // replyFareQuoteGuidance 依賴的計數器 stub（本檔不測 fare 失敗次數）。
   context.fareQuoteFailureCounts = new Map();
@@ -170,7 +170,7 @@ test("pending: 24-hour question answered with reminder, pending kept", async () 
   await context.handleText(event("車隊是24小時的嗎"));
   assert.equal(replies.length, 1);
   assert.ok(replies[0].text.includes("24 小時服務"), replies[0].text);
-  assert.ok(replies[0].text.includes("要叫車請輸入\"1\""), replies[0].text);
+  assert.ok(replies[0].text.includes("要叫車輸入\"1\""), replies[0].text);
   assert.equal(calls.cleared, 0);
   assert.equal(calls.confirmations.length, 0);
 });
@@ -188,11 +188,11 @@ test("pending: unclassifiable message and AI question both get replies", async (
   assert.equal(replies.length, 2);
   // v5.4.11：寵物改由規則 FAQ 直接回（歷史學習），不再等 AI；pending 提醒保留。
   assert.ok(replies[1].text.includes("帶寵物請提前告知"), replies[1].text);
-  assert.ok(replies[1].text.includes("要叫車請輸入\"1\""), replies[1].text);
+  assert.ok(replies[1].text.includes("要叫車輸入\"1\""), replies[1].text);
 
   await context.handleText(event("請問附近有便利商店嗎"));
   assert.equal(replies.length, 3);
-  assert.ok(replies[2].text.includes("要叫車請輸入\"1\""), replies[2].text);
+  assert.ok(replies[2].text.includes("要叫車輸入\"1\""), replies[2].text);
   // AI 有收到 pending 上下文。
   assert.ok(calls.aiTexts[0].includes("待確認叫車"), calls.aiTexts[0]);
   assert.equal(calls.cleared, 0);
@@ -206,7 +206,7 @@ test("pending: new form that fails verification replies guidance and keeps old p
   await context.handleText(event("上車 葉巡府\n下車 東港鎮魚鮮生"));
   assert.equal(replies.length, 1);
   assert.ok(replies[0].text.includes("無法確認"), replies[0].text);
-  assert.ok(replies[0].text.includes("原來的待確認叫車還在"), replies[0].text);
+  assert.ok(replies[0].text.includes("原待確認叫車還在"), replies[0].text);
   assert.equal(calls.cleared, 0);
   assert.equal(calls.confirmations.length, 0);
 });
@@ -239,7 +239,7 @@ test("standalone bare clock time is remembered and asks for locations", async ()
   await context.handleText(event("2:30幫我到上車地點～"));
   assert.equal(replies.length, 1);
   assert.ok(/已記下預約時間：\d+月\d+日（週.）02:30/u.test(replies[0].text), replies[0].text);
-  assert.ok(replies[0].text.includes("請提供上下車地點"), replies[0].text);
+  assert.ok(replies[0].text.includes("請傳上下車地點"), replies[0].text);
 });
 
 test("general state: 24-hour question and round-trip question both answered", async () => {

@@ -97,7 +97,7 @@ function harness(options = {}) {
   }), [
     "isCustomerCancelIntent", "isFareQuoteKeyword", "isFareQuoteInlineRequest",
     "isGeneralQuestionText", "isPriceQuestion", "clearPendingRideFormState",
-    "replyEscalationByRule", "handleText"
+    "replyEscalationByRule", "handleText", "continueVerifiedRoute"
   ]);
   const event = text => ({
     type: "message", message: { type: "text", text },

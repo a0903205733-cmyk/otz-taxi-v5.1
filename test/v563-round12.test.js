@@ -211,7 +211,7 @@ test("handleText: fullwidth １ confirms pending, ２。 cancels", async () => {
     createLineRideOrder: async (_e, parsed) => created.push(parsed),
     replyEscalationByRule: async () => replies.push("escalate"),
     reply: async (_t, text) => replies.push(text)
-  }), ["isCustomerCancelIntent", "isFareQuoteKeyword", "isFareQuoteInlineRequest", "handleText"]);
+  }), ["isCustomerCancelIntent", "isFareQuoteKeyword", "isFareQuoteInlineRequest", "handleText", "continueVerifiedRoute"]);
   const event = text => ({ type: "message", message: { type: "text", text },
     source: { type: "user", userId: "u1" }, replyToken: "r" });
   await context.handleText(event("１"));

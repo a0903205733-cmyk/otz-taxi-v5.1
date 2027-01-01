@@ -25,9 +25,9 @@ const driverHtml = readFileSync(new URL("../public/driver/index.html", import.me
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
 test("version 5.7.5", () => {
-  assert.equal(pkg.version, "5.11.79");
-  assert.match(serverSource, /V5\.11\.79 is running/u);
-  assert.match(adminHtml, /V5\.11\.79/u);
+  assert.equal(pkg.version, "5.11.80");
+  assert.match(serverSource, /V5\.11\.80 is running/u);
+  assert.match(adminHtml, /V5\.11\.80/u);
   assert.ok(pkg.scripts.test.includes("test/v572-fleet-select.test.js"));
 });
 
@@ -244,7 +244,7 @@ test("共用司機池：派單/預約/接單/後台派單跨車隊不擋", () =>
 
 test("完成訂單依訂單車隊扣回金、應收套低消", () => {
   assert.match(serverSource, /rebateRuleForFleet\(fleet\)/u);
-  assert.match(serverSource, /Math\.max\(Number\(finalFare\) \|\| 0, rule\.min_fare\)/u);
+  assert.match(serverSource, /holidayAmount[\s\S]*?rule\.min_fare/u);
   assert.match(serverSource, /rebateForFare\(effectiveFare, multiplier, rule\.fixed_add\)/u);
   assert.match(serverSource, /meterRatesForFleet\(fleet\)\.min_fare/u);
 });

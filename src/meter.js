@@ -19,9 +19,12 @@ export function meterRatesForFleet(fleet) {
 
 // 從 ride_details 解析訂單既有車型加價（建立訂單時寫入）。
 export function parseOrderSurcharge(rideDetails) {
-  const match = String(rideDetails || "").match(/車型需求：[^\n]*（加價\s*(\d+)\s*元）/u);
-  if (!match) return 0;
-  const amount = Number(match[1]);
+  const text = String(rideDetails || "");
+  // 假日+50（v5.11.80）：跳錶/結算併入，與預估車資一致。
+  const holiday = /^假日\+50$/mu.test(text) ? 50 : 0;
+  const match = text.match(/車型需求：[^\n]*（加價\s*(\d+)\s*元）/u);
+  if (!match) return holiday;
+  const amount = Number(match[1]) + holiday;
   // 合法加價上限遠低於此（七人座350/休旅+五人200，設定自訂亦然）；
   // ride_details 被寫入天價時不採用，防跳錶結算暴增。
   return Number.isFinite(amount) && amount >= 0 && amount <= 10000 ? amount : 0;

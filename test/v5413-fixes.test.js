@@ -139,7 +139,7 @@ function formContext() {
     "isFareQuoteKeyword", "isFareQuoteInlineRequest", "isReservationOnlyText",
     "formatCustomerRideSummary", "getPendingMapsPickup", "clearPendingMapsPickup",
     "handleSingleAddressPickup", "handlePickupFormStep",
-    "handleMapsPickupDestination", "classifyMutedText", "handleText"
+    "handleMapsPickupDestination", "classifyMutedText", "handleText", "continueVerifiedRoute"
   ]) loadFunction(context, name);
   return { context, replies, confirmations };
 }

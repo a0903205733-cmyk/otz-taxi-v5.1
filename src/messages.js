@@ -108,6 +108,9 @@ export function quoteFlex(order, settings = null) {
           ...(Number(order.vehicle_surcharge) > 0
             ? [row("車型加價", `${order.vehicle_surcharge} 元`)]
             : []),
+          ...(Number(order.holiday_surcharge) > 0
+            ? [row("假日加成", `+${order.holiday_surcharge} 元`)]
+            : []),
           {
             type: "text",
             text: `預估車資：約 ${order.estimated_fare} 元`,
@@ -207,7 +210,7 @@ export function dispatchFlex(order, options = {}) {
         ...(options.estimatedFare != null ? [{ type: "text", wrap: true, size: "sm", color: muted,
           text: `預估車資 NT$${Number(options.estimatedFare).toLocaleString("zh-TW")}（實際以跳錶結算為準）` }] : []),
         { type: "text", wrap: true, size: "sm", color: muted,
-          text: "🧸 有需要修改資料，也可以直接傳訊息告訴客服喔。" }
+          text: "要改資料直接傳訊息給客服。" }
       ] },
       footer: { type: "box", layout: "vertical", spacing: "sm", contents: [
         { type: "box", layout: "horizontal", spacing: "sm", contents: [

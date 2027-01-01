@@ -326,7 +326,7 @@ test("round9: pending confirm settings failure keeps pending for retry", async (
     replyEscalationByRule: async () => replies.push("escalate"),
     reply: async (_t, text) => replies.push(text)
   }), ["isCustomerCancelIntent", "isFareQuoteKeyword",
-    "isFareQuoteInlineRequest", "handleText"]);
+    "isFareQuoteInlineRequest", "handleText", "continueVerifiedRoute"]);
   const event = text => ({ type: "message", message: { type: "text", text },
     source: { type: "user", userId: "u1" }, replyToken: "r" });
   await context.handleText(event("1"));
@@ -477,7 +477,7 @@ test("round9: DB timeout, narrow fleet retry, intake source guard", () => {
 });
 
 test("round10: version and test script include round910 suite", () => {
-  assert.equal(packageJson.version, "5.11.79");
+  assert.equal(packageJson.version, "5.11.80");
   assert.ok(packageJson.scripts.test.includes("test/v563-round910.test.js"));
   assert.ok(packageJson.scripts.test.includes("test/v563-round78.test.js"));
   // 條件更新守門：確認/取消/完成/收款皆不得回退無條件 update

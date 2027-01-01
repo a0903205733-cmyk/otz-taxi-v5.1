@@ -21,6 +21,11 @@ function cachedFailure(entry) {
   error.allowAreaRetry = entry.allowAreaRetry;
   error.diagnostics = { ...entry.diagnostics, cached: true };
   if (entry.confirmationMessage) error.confirmationMessage = entry.confirmationMessage;
+  // v5.11.80：失敗快取一併保留 Google 候選，客人重傳同地點時
+  // AI 候選判斷不用再打一次 Google（快取只在記憶體、5 分鐘）。
+  if (Array.isArray(entry.candidates)) {
+    error.candidates = structuredClone(entry.candidates);
+  }
   return error;
 }
 
@@ -31,7 +36,9 @@ function storeFailure(key, error) {
     message: error.message,
     allowAreaRetry: Boolean(error.allowAreaRetry),
     diagnostics: { ...(error.diagnostics || {}) },
-    confirmationMessage: error.confirmationMessage || null
+    confirmationMessage: error.confirmationMessage || null,
+    candidates: Array.isArray(error.candidates)
+      ? structuredClone(error.candidates) : []
   }, LOCATION_FAILURE_TTL_MS);
 }
 
@@ -408,6 +415,103 @@ function inServiceArea(components, address, location) {
       location.longitude < 120 || location.longitude > 122) return false;
   const text = [normalize(address), ...components.flatMap(componentNames)].join(" ");
   return !/澎湖|金門|連江|馬祖|琉球|綠島|蘭嶼/u.test(text);
+}
+
+// v5.11.80 AI 候選判斷（使用者核准）：驗證失敗/不明確時，把同一次
+// Google 查詢已拿到的候選附在 error 上，交 server 的 AI（Gemini）
+// 只能從清單挑編號、再傳客人確認。候選先過服務範圍把關（台灣本島、
+// 外島不進清單），去重、最多 5 筆；AI/客人都沒確認前不建單。
+function usableCandidates(list) {
+  const seen = new Set();
+  const usable = [];
+  for (const candidate of list || []) {
+    if (!candidate || !hasText(candidate.formattedAddress) ||
+        !candidate.location ||
+        !Number.isFinite(candidate.location.latitude) ||
+        !Number.isFinite(candidate.location.longitude)) continue;
+    if (!inServiceArea(candidate.components || [],
+        candidate.formattedAddress, candidate.location)) continue;
+    const key = candidate.placeId || candidate.formattedAddress;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const { components, ...rest } = candidate;
+    usable.push(rest);
+    if (usable.length >= 5) break;
+  }
+  return usable;
+}
+
+function candidateFromGeocode(result) {
+  return {
+    placeId: result.place_id || null,
+    name: "",
+    formattedAddress: result.formatted_address || "",
+    location: { latitude: result.geometry?.location?.lat,
+      longitude: result.geometry?.location?.lng },
+    types: result.types || [],
+    kind: "address",
+    components: result.address_components || []
+  };
+}
+
+function candidateFromPlace(place) {
+  return {
+    placeId: place.id || null,
+    name: place.displayName?.text || "",
+    formattedAddress: place.formattedAddress || "",
+    location: place.location || null,
+    types: [place.primaryType, ...(place.types || [])].filter(Boolean),
+    kind: "place",
+    components: place.addressComponents || []
+  };
+}
+
+function withCandidates(error, candidates) {
+  const usable = usableCandidates(candidates);
+  if (usable.length) error.candidates = usable;
+  return error;
+}
+
+// v5.11.80 location bias：搜尋偏向南高屏服務範圍（像真人查地圖先看
+// 附近），同名地點先落在合理區域。bias 是軟性偏好、不是限制，
+// 明寫外縣市的長途地點仍查得到。
+const SERVICE_AREA_BIAS = { latitude: 22.65, longitude: 120.4 };
+const SERVICE_AREA_BIAS_RADIUS_M = 50000;
+function locationBiasBody(biasLocation) {
+  const center = biasLocation &&
+      Number.isFinite(biasLocation.latitude) &&
+      Number.isFinite(biasLocation.longitude)
+    ? biasLocation : SERVICE_AREA_BIAS;
+  return { circle: { center: { latitude: center.latitude,
+    longitude: center.longitude }, radius: SERVICE_AREA_BIAS_RADIUS_M } };
+}
+
+// 補查（只在驗證失敗時由 server 呼叫，次數由 server 上限控制）：
+// Places Text Search 拿候選清單給 AI 判斷，bias 偏向路線另一端
+// 座標（有給時）或南高屏服務範圍。任何失敗回空陣列，server 退回
+// 原本流程，不卡客人、不重試燒額度。
+export async function searchLocationCandidates(value, apiKey, options = {}) {
+  const candidate = extractLocationCandidate(value);
+  if (!candidate || !apiKey) return [];
+  try {
+    const response = await fetch("https://places.googleapis.com/v1/places:searchText", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json", "X-Goog-Api-Key": apiKey,
+        "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location,places.types,places.primaryType,places.addressComponents"
+      },
+      body: JSON.stringify({ textQuery: candidate.query,
+        languageCode: "zh-TW", regionCode: "TW", pageSize: 5,
+        locationBias: locationBiasBody(options.biasLocation) }),
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+    if (!response.ok) return [];
+    const payload = await response.json();
+    if (payload.error || !Array.isArray(payload.places)) return [];
+    return usableCandidates(payload.places.map(candidateFromPlace));
+  } catch {
+    return [];
+  }
 }
 
 function isDistrict(component) {
@@ -961,7 +1065,10 @@ function exactOrFirstCandidate(query, results) {
 
 async function geocodeAddress(candidate, apiKey, relaxed = false) {
   const params = new URLSearchParams({
-    address: candidate.query, components: "country:TW", language: "zh-TW", key: apiKey
+    address: candidate.query, components: "country:TW", language: "zh-TW", key: apiKey,
+    // v5.11.80：bounds 軟性偏向南高屏服務範圍，同名路先落在合理區域；
+    // 明寫外縣市的地址仍查得到（bounds 不是限制）。
+    bounds: "21.9,120.0|23.5,121.2"
   });
   // 一次呼叫拿全部候選逐筆比對，不為挑候選增加 API 呼叫次數。
   const response = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?${params}`, {
@@ -990,9 +1097,10 @@ async function geocodeAddress(candidate, apiKey, relaxed = false) {
       [item.result.place_id, item])).values()];
     // 沒給鄉鎮市區且多筆完全符合：維持歧義拒絕；有給鄉鎮則取第一筆 exact。
     if (uniqueStrict.length > 1 && !addressQueryParts(candidate.query).district && !relaxed) {
-      throw unverified("address missing, inferred, partial or ambiguous", true,
+      throw withCandidates(unverified("address missing, inferred, partial or ambiguous", true,
         { ...providerAddressSummary(repaired),
-          provider_candidate_count: strict.length });
+          provider_candidate_count: strict.length }),
+        uniqueStrict.map(item => candidateFromGeocode(item.result)));
     }
     if (uniqueStrict.length >= 1) {
       const chosen = uniqueStrict[0];
@@ -1021,8 +1129,9 @@ async function geocodeAddress(candidate, apiKey, relaxed = false) {
       exactOrFirstCandidate(candidate.query, repaired);
     if (fallback) return fallback;
   }
-  throw unverified("first address does not match road and house number", true,
-    providerAddressSummary(repaired));
+  throw withCandidates(unverified("first address does not match road and house number", true,
+    providerAddressSummary(repaired)),
+    repaired.map(candidateFromGeocode));
 }
 
 function nameSimilarity(left, right) {
@@ -1332,6 +1441,7 @@ async function searchPlace(candidate, apiKey, relaxed = false) {
       },
       body: JSON.stringify({ textQuery,
         languageCode: "zh-TW", regionCode: "TW", pageSize: 20,
+        locationBias: locationBiasBody(null),
         ...(pageToken ? { pageToken } : {}) }),
       signal: AbortSignal.timeout(TIMEOUT_MS)
     });
@@ -1374,17 +1484,26 @@ async function searchPlace(candidate, apiKey, relaxed = false) {
     .map(item => [item.place.id || Symbol(), item])).values()];
   diagnostics.qualified_count = ranked.filter(item => item.score >= nameThreshold).length;
   diagnostics.best_score = ranked[0] ? Number(ranked[0].score.toFixed(3)) : 0;
+  // v5.11.80：失敗時附同一次查詢候選（依分數排序）給 AI 判斷＋客人確認。
+  const sortedCandidates = [...evaluated]
+    .sort((a, b) => b.score - a.score)
+    .map(item => candidateFromPlace(item.place));
 
   // 三頁後仍有下一頁：別名查詢已帶縣市鄉鎮消歧義且合格候選恰一筆時接受；
   // 其餘情況唯一性無法證明，拒絕並留下診斷供檢討。
   if (pageToken && !(alias && diagnostics.qualified_count === 1)) {
-    throw unverified("incomplete place candidates", true, diagnostics);
+    throw withCandidates(unverified("incomplete place candidates", true, diagnostics),
+      sortedCandidates);
   }
   const best = ranked[0];
-  if (!best || best.score < nameThreshold) throw unverified("place name mismatch", true, diagnostics);
+  if (!best || best.score < nameThreshold) {
+    throw withCandidates(unverified("place name mismatch", true, diagnostics),
+      sortedCandidates);
+  }
   if (ranked.some(item => item !== best &&
       best.score - item.score <= (alias ? 0.01 : relaxed ? 0.02 : NAME_TIE_MARGIN))) {
-    throw unverified("ambiguous place name", true, diagnostics);
+    throw withCandidates(unverified("ambiguous place name", true, diagnostics),
+      sortedCandidates);
   }
   const place = best.place;
   const relaxedTypes = new Set([...PLACE_TYPES, "point_of_interest",
@@ -1402,7 +1521,8 @@ async function searchPlace(candidate, apiKey, relaxed = false) {
         place.types?.some(type => PLACE_TYPES.has(type)));
   if (!hasText(place.id) || !hasText(place.formattedAddress) || !allowedType ||
       !inServiceArea(place.addressComponents || [], place.formattedAddress, place.location)) {
-    throw unverified("place metadata, type or service area rejected", false, diagnostics);
+    throw withCandidates(unverified("place metadata, type or service area rejected", false, diagnostics),
+      sortedCandidates);
   }
   if (!alias) {
     const district = (place.addressComponents || []).find(isDistrict);
@@ -1419,7 +1539,8 @@ async function searchPlace(candidate, apiKey, relaxed = false) {
         .flatMap(componentNames).includes(suppliedCity) ||
       (relaxed && formatted.includes(suppliedCity.replace(/[縣市]$/u, "")));
     if (!districtOk || !cityOk) {
-      throw unverified("place supplied area conflicts");
+      throw withCandidates(unverified("place supplied area conflicts"),
+        sortedCandidates);
     }
   }
   return {
@@ -1554,6 +1675,8 @@ export async function validateRideLocations(parsed, apiKey, options = {}) {
       if (!pickupError) {
         error.side = "destination";
         if (error.diagnostics) error.diagnostics.side = "destination";
+        // v5.11.80：附另一邊已確認地點，AI 候選判斷可用距離排除同名異地。
+        if (pickup) error.otherVerified = pickup;
         throw error;
       }
     }
@@ -1569,6 +1692,7 @@ export async function validateRideLocations(parsed, apiKey, options = {}) {
     if (pickupError) {
       pickupError.side = "pickup";
       if (pickupError.diagnostics) pickupError.diagnostics.side = "pickup";
+      if (destination) pickupError.otherVerified = destination;
       throw pickupError;
     }
   }
@@ -1603,6 +1727,7 @@ export async function validateRideLocations(parsed, apiKey, options = {}) {
           generic_side: pickupGeneric && destinationGeneric ? "both" : side
         });
         error.side = side;
+        error.otherVerified = side === "destination" ? pickup : destination;
         throw error;
       }
     }

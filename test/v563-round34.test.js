@@ -72,7 +72,7 @@ getPendingRideConfirmation: () => null,
 clearPendingRideConfirmation() {}, clearPendingMapsPickup() {},
 rememberPendingRideFormReply() {},
 reply: async (_t, text) => replies.push(text)
-}), ["rideRequestFormText", "isFareQuoteKeyword", "isFareQuoteInlineRequest", "handleText"]);
+}), ["rideRequestFormText", "isFareQuoteKeyword", "isFareQuoteInlineRequest", "handleText", "continueVerifiedRoute"]);
 // handleText 內部以全域 isRideRequestOnlyText 判定，補上真函式
 context.isRideRequestOnlyText = isRideRequestOnlyText;
 await context.handleText({ type: "message", message: { type: "text", text: "訂車"},

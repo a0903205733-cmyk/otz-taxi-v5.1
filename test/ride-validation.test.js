@@ -740,7 +740,7 @@ function harness(t, options = {}) {
       ? { rate: "50/20/2", group_rate: "50/20/2", return_bonus: 40 }
       : { rate: "60/20/2", group_rate: "50/20/2", return_bonus: 20 }
   });
-  for (const name of ["resolveIntakeOrder", "handleLineEvent", "handleLineEventInner", "handleText", "createLineRideOrder", "handleMutedText", "classifyMutedText", "getVerifiedRideInput",
+  for (const name of ["resolveIntakeOrder", "handleLineEvent", "handleLineEventInner", "handleText", "continueVerifiedRoute", "createLineRideOrder", "handleMutedText", "classifyMutedText", "getVerifiedRideInput",
     "isFareQuoteKeyword", "isFareQuoteInlineRequest", "getValidatedCapturedRoute", "extractCapturedRoute", "dispatchTestOrder", "dispatchFleetHeader", "dispatchSettings", "dispatchRateLine",
     "replyLocationClarificationOnce", "isDispatchTestCommand", "isPriceQuestion",
     "getDailyFareQuoteIntentKey", "getTaipeiDateKey", "noteFareQuoteFailure", "resetFareQuoteFailures",
@@ -1009,7 +1009,7 @@ test("fare intent parse failure replies guidance and keeps intent; third failure
   await context.handleText(event("你好"));
   await context.handleText(event("東港到左營高鐵多少錢"));
   assert.equal(calls.replies.length, 3);
-  assert.ok(calls.replies[1].includes("請提供上下車地點"), calls.replies[1]);
+  assert.ok(calls.replies[1].includes("請傳上下車地點"), calls.replies[1]);
   assert.ok(calls.replies[2].match(/無法確認(?:上車|下車|上下車)地點/u), calls.replies[2]);
   assert.equal(calls.orders.length, 0);
   // 第三次失敗：AI 未啟用（stub 回 null）→ 轉人工提示，不讓客人卡死。

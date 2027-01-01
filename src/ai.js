@@ -325,7 +325,7 @@ export function sanitizeAiResult(result, customerText, options = {}) {
 
   const normalizedReply = reply.normalize("NFKC");
   const rewriteToHuman = () => {
-    reply = "好的，我轉真人客服跟您確認，請稍等喔";
+    reply = "已轉真人客服確認，請稍等";
     escalate = true;
   };
 
@@ -396,7 +396,7 @@ export function sanitizeAiResult(result, customerText, options = {}) {
     .replace(/不保證|無法保證|不能保證|不一定|未必/gu, " ");
   if (/(?:保證|一定|絕對|肯定|包準|必定).{0,8}(?:有車|準時|抵達|派|七人座|休旅|到)|一定\s*有(?:車)?|(?:七人座|休旅車?|大車).{0,4}(?:沒問題|一定有|保證有)/u
       .test(guaranteeText)) {
-    reply = "預約不保證一定有車喔，我們會提早幫您媒合，有司機接單會馬上告知";
+    reply = "預約不保證一定有車，會提早媒合，接單馬上告知";
     escalate = true;
   }
 
@@ -463,6 +463,103 @@ export async function askAiCustomerService({ text, history = [], fleet = "otz", 
     });
   } catch (error) {
     console.error("Gemini API request error:", error?.name || "unknown");
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// v5.11.80 AI 候選判斷（使用者核准）：地址/地點驗證失敗時，Google
+// 候選清單交 Gemini 判斷哪一筆最合理。硬規則：AI 只能回候選編號
+// （0 起算）或 -1（都不像/沒把握），不能自己編地址；回傳清單外
+// 編號、非 JSON、逾時、無金鑰一律回 null，server 退回原本流程。
+// AI 選中後仍須客人確認才建單，AI 不直接決定派車地點。
+export function parseAiCandidatePick(rawText, candidateCount) {
+  const count = Number(candidateCount);
+  if (!Number.isInteger(count) || count <= 0) return null;
+  const text = String(rawText || "").trim()
+    .replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "");
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const index = parsed.index;
+  if (!Number.isInteger(index)) return null;
+  // v5.11.80：AI 可提出 1-2 個改寫查詢（補縣市/去錯字/拆店名），
+  // server 補查一次再挑；改寫字串嚴格清洗，不含網址/換行、長度上限。
+  const rewrites = (Array.isArray(parsed.rewrites) ? parsed.rewrites : [])
+    .map(value => String(value || "").trim())
+    .filter(value => value.length >= 2 && value.length <= 60 &&
+      !/https?:|\n|\r/u.test(value))
+    .slice(0, 2);
+  if (index === -1) return { index: -1, confident: false, rewrites };
+  if (index < 0 || index >= count) return null;
+  return { index, confident: parsed.confident === true, rewrites };
+}
+
+export async function askAiPickLocationCandidate(
+  { query, side = "", otherLocation = "", candidates = [] } = {}, deps = {}) {
+  const env = deps.env || process.env;
+  const apiKey = String(env.GEMINI_API_KEY || "").trim();
+  const list = Array.isArray(candidates) ? candidates.slice(0, 5) : [];
+  if (!apiKey || !list.length || !String(query || "").trim()) return null;
+  const model = String(env.GEMINI_MODEL || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
+  const fetchImpl = deps.fetch || globalThis.fetch;
+  if (typeof fetchImpl !== "function") return null;
+  const sideLabel = side === "destination" ? "下車地點"
+    : side === "pickup" ? "上車地點" : "地點";
+  const candidateLines = list.map((candidate, index) =>
+    `${index}. 名稱：${String(candidate.name || "（無名稱）").slice(0, 80)}` +
+    `｜地址：${String(candidate.formattedAddress || "").slice(0, 120)}` +
+    (candidate.area ? `｜地區：${String(candidate.area).slice(0, 30)}` : "") +
+    (Number.isFinite(candidate.distanceKm)
+      ? `｜與路線另一端距離約 ${candidate.distanceKm} 公里` : "") +
+    `｜類型：${(candidate.types || []).slice(0, 4).join(",")}`).join("\n");
+  const prompt =
+    "你是台灣計程車隊的地點判斷助手。客人提供的地點無法唯一確認，" +
+    "下面是 Google 地圖查到的候選清單，請判斷哪一筆最可能是客人指的地點。\n" +
+    "規則：只能從清單挑編號，不可自己編地址或地名；" +
+    "考慮客人寫法、縣市鄉鎮、路線另一端與服務範圍（台南、高雄、屏東為主）；" +
+    "用距離合理性排除同名異地（另一端在南高屏時，距離上百公里的同名地點通常不是）；" +
+    "候選都不像、或兩筆以上同樣合理無法區分時，index 回 -1、confident 回 false；" +
+    "有把握才 confident 回 true。" +
+    "若候選都不像但你能猜出客人寫法可能有錯字、缺縣市或店名黏在一起，" +
+    "可在 rewrites 提出 1-2 個改寫查詢字串讓系統補查；不需要就回空陣列。\n" +
+    `客人提供的${sideLabel}：${String(query).slice(0, 100)}\n` +
+    (otherLocation
+      ? `路線另一端：${String(otherLocation).slice(0, 100)}\n` : "") +
+    `候選清單：\n${candidateLines}\n` +
+    '只回 JSON：{"index":編號或-1,"confident":true或false,"rewrites":["改寫查詢"]}';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), deps.timeoutMs || 6000);
+  try {
+    const response = await fetchImpl(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0, maxOutputTokens: 60,
+            responseMimeType: "application/json"
+          }
+        }),
+        signal: controller.signal
+      });
+    if (!response?.ok) {
+      console.error(`Gemini candidate pick failed: HTTP ${response?.status || "unknown"}`);
+      return null;
+    }
+    const data = await response.json();
+    const rawText = (data?.candidates?.[0]?.content?.parts || [])
+      .map(part => part?.text || "").join("");
+    return parseAiCandidatePick(rawText, list.length);
+  } catch (error) {
+    console.error("Gemini candidate pick error:", error?.name || "unknown");
     return null;
   } finally {
     clearTimeout(timer);

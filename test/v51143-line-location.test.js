@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const serverSource = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
-assert.match(serverSource, /5\.11\.79/u);
+assert.match(serverSource, /5\.11\.80/u);
 
 function load(context, name) {
   const start = serverSource.search(new RegExp(`^(?:async\\s+)?function ${name}\\(`, "m"));
@@ -39,7 +39,7 @@ const ev = message => ({ type: "message", source: { type: "user", userId: "u" },
 test("LINE location: reverse address is pickup label, asks ride", async () => {
   const h = harness();
   await h.context.handleLocationMessage(ev({ title: "我的位置", address: "" }));
-  assert.match(h.replies[0].text, /收到上車地點：屏東縣東港鎮共和街12號。請問要叫車嗎？/u);
+  assert.match(h.replies[0].text, /收到上車地點：屏東縣東港鎮共和街12號。要叫車嗎？/u);
   assert.equal(h.pendingMapsPickups.get("k").source, "line-location");
   assert.equal(h.pendingMapsPickups.get("k").verified.location.latitude, 22.46);
   assert.equal(h.replies[0].opts.meta.diagnostics.reverse_address, true);

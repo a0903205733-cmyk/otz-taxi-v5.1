@@ -17,15 +17,15 @@ const server = readFileSync(new URL("../src/server.js", import.meta.url), "utf8"
 test("v5.11.50 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.79");
+  assert.equal(pkg.version, "5.11.80");
 });
 
 test("errand FAQ answers before service-area FAQ", () => {
-  const errandIdx = server.indexOf("有跑腿服務喔");
-  const areaIdx = server.indexOf("我們以東港、潮州、林邊、佳冬、枋寮及南高屏接送為主");
+  const errandIdx = server.indexOf("有跑腿：里程試算");
+  const areaIdx = server.indexOf("以東港、潮州、林邊、佳冬、枋寮及南高屏為主");
   assert.ok(errandIdx > 0 && areaIdx > 0);
   assert.ok(errandIdx < areaIdx, "跑腿 FAQ 必須先於服務範圍 FAQ");
-  assert.match(server, /跑腿費用 100 元/);
+  assert.match(server, /里程試算＋100 元/);
   // 裸「跑腿」也要進一般問題路由，不被當地點解析
   assert.match(server, /服務範圍\|跑腿\|有車/);
 });
