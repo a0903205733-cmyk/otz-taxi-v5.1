@@ -20,7 +20,7 @@ const server = readFileSync(new URL("../src/server.js", import.meta.url), "utf8"
 test("v5.11.64 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.78");
+  assert.equal(pkg.version, "5.11.79");
 });
 
 test("waiting phrases are progress, not locations", () => {

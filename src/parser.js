@@ -1,7 +1,49 @@
 const CHINESE_DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 
+// v5.11.79 不限時訓練模擬：客人簡繁混打（我要叫车/谢谢/联络客服/
+// 东港到左营高铁多少钱）舊版判定全漏網、被當上車地點。判定前先把
+// 常見簡體字轉繁體（只轉無歧義字；里/台/干/发等歧義字不轉），
+// 地點顯示亦為繁體，與既有顯示規則一致。
+const SIMPLIFIED_TO_TRADITIONAL = {
+  车: "車", 东: "東", 营: "營", 铁: "鐵", 场: "場", 码: "碼", 头: "頭",
+  湾: "灣", 县: "縣", 乡: "鄉", 镇: "鎮", 请: "請", 谢: "謝", 吗: "嗎",
+  钱: "錢", 个: "個", 这: "這", 达: "達", 运: "運", 输: "輸", 邮: "郵",
+  银: "銀", 医: "醫", 国: "國", 际: "際", 线: "線", 飞: "飛", 机: "機",
+  时: "時", 间: "間", 点: "點", 钟: "鐘", 预: "預", 约: "約", 联: "聯",
+  络: "絡", 务: "務", 业: "業", 开: "開", 关: "關", 门: "門", 楼: "樓",
+  号: "號", 义: "義", 凤: "鳳", 冈: "岡", 桥: "橋", 盐: "鹽", 庙: "廟",
+  宫: "宮", 观: "觀", 乐: "樂", 园: "園", 区: "區", 阳: "陽", 阴: "陰",
+  云: "雲", 龙: "龍", 马: "馬", 鸟: "鳥", 鱼: "魚", 饭: "飯", 馆: "館",
+  厅: "廳", 买: "買", 卖: "賣", 价: "價", 费: "費", 账: "賬", 户: "戶",
+  转: "轉", 汇: "匯", 现: "現", 话: "話", 给: "給", 听: "聽", 说: "說",
+  语: "語", 谁: "誰", 么: "麼", 为: "為", 还: "還", 没: "沒", 来: "來",
+  过: "過", 进: "進", 远: "遠", 迟: "遲", 赶: "趕", 紧: "緊", 劳: "勞",
+  动: "動", 认: "認", 识: "識", 觉: "覺", 愿: "願", 欢: "歡", 临: "臨",
+  兴: "興", 庆: "慶", 节: "節", 岁: "歲", 万: "萬", 亿: "億", 两: "兩",
+  辆: "輛", 弯: "彎", 峡: "峽", 岛: "島", 屿: "嶼", 渔: "漁", 厦: "廈",
+  滨: "濱", 滩: "灘", 湿: "濕", 灯: "燈", 迹: "跡", 纪: "紀", 态: "態",
+  农: "農", 庄: "莊", 产: "產", 厂: "廠", 库: "庫", 铺: "鋪", 摊: "攤",
+  贸: "貿", 员: "員", 职: "職", 导: "導", 游: "遊", 览: "覽", 订: "訂",
+  购: "購", 换: "換", 变: "變", 静: "靜", 势: "勢", 婴: "嬰", 儿: "兒",
+  轮: "輪", 宠: "寵", 带: "帶", 猫: "貓", 统: "統", 编: "編", 扫: "掃",
+  误: "誤", 办: "辦", 帮: "幫", 须: "須", 应: "應", 该: "該", 让: "讓",
+  从: "從", 载: "載", 刚: "剛", 经: "經", 问: "問", 样: "樣", 规: "規",
+  则: "則", 选: "選", 择: "擇", 类: "類", 详: "詳", 细: "細", 资: "資",
+  讯: "訊", 记: "記", 录: "錄", 历: "歷", 询: "詢", 题: "題", 复: "復",
+  备: "備", 讲: "講", 诉: "訴", 赔: "賠", 偿: "償", 损: "損", 遗: "遺",
+  轻: "輕", 贵: "貴", 优: "優", 赠: "贈", 礼: "禮", 货: "貨", 递: "遞",
+  镜: "鏡", 伞: "傘", 钥: "鑰", 锁: "鎖", 墙: "牆", 顶: "頂", 层: "層",
+  厨: "廚", 厕: "廁", 纸: "紙", 壶: "壺", 饮: "飲", 虾: "蝦", 鸡: "雞",
+  鸭: "鴨", 猪: "豬", 酱: "醬", 汤: "湯", 饼: "餅", 叶: "葉", 茎: "莖",
+  树: "樹", 边: "邊", 称: "稱", 电: "電", 袜: "襪"
+};
+export function normalizeSimplifiedText(value) {
+  return String(value || "").replace(/[\u4e00-\u9fff]/gu,
+    char => SIMPLIFIED_TO_TRADITIONAL[char] || char);
+}
+
 export function stripRouteFareQuestion(value) {
-  let text = String(value || "").trim();
+  let text = normalizeSimplifiedText(String(value || "")).trim();
   // 禮貌詞先剝除，避免「請問東港到左營高鐵多少錢」把「請問東港」當上車地點、
   // 「你好」被當成地點。只剝句首招呼/請問與句尾謝謝，不動地名中間的字。
   // 多行表單不剝禮貌詞：避免「下車地點：謝謝」被剝成空值而誤判為有效表單。
@@ -47,6 +89,38 @@ function matchBareWangRoute(routeText) {
   return match;
 }
 
+// v5.11.79 訓練模擬：X去Y 路線（東港去左營高鐵）。敘事句（我去左營、
+// 客人去左營了、朋友去機場）不拆，避免把敘事當訂單；下車邊以
+// 了/嗎/吧結尾或含敘事詞不認。
+function matchGoRoute(routeText) {
+  const match = String(routeText || "").match(/^(.{2,15}?)\s*去\s*(.{2,15})$/u);
+  if (!match) return null;
+  const pickup = match[1].trim();
+  const destination = match[2].trim();
+  if (/^(?:我|你|您|他|她|我們|客人|乘客|司機|朋友|大家)/u.test(pickup)) return null;
+  if (/[，。；;！!？?]/u.test(pickup) || /[，。；;！!？?]/u.test(destination)) return null;
+  if (/(?:了|嗎|吧|玩|看|買|吃|接人|送人)$/u.test(destination)) return null;
+  if (/(?:已經|剛剛|正在|等等|謝謝|請|哈哈)/u.test(pickup) ||
+      /(?:已經|剛剛|正在|謝謝|請|哈哈)/u.test(destination)) return null;
+  return match;
+}
+
+// v5.11.79 訓練模擬：雙地點分隔寫法（東港，左營高鐵／東港 左營高鐵／
+// 東港-左營高鐵／東港～左營高鐵／東港/左營高鐵）舊版整串當上車點
+// 驗證失敗。恰兩段、兩邊都是可信地點、無數字門牌才拆，避免誤拆地址。
+function matchTwoPlaceRoute(routeText) {
+  const text = String(routeText || "").trim();
+  if (!text || text.length > 40 || /\d/u.test(text)) return null;
+  const parts = text.split(/\s*[,、\-～~\/]\s*|\s+/u).filter(Boolean);
+  if (parts.length !== 2) return null;
+  const [pickup, destination] = parts.map(part => part.trim());
+  if (pickup.length < 2 || destination.length < 2 ||
+      pickup.length > 15 || destination.length > 15) return null;
+  if (isPlaceholderPlace(pickup) || isPlaceholderPlace(destination)) return null;
+  if (!isLikelyLocation(pickup) || !isLikelyLocation(destination)) return null;
+  return [text, pickup, destination];
+}
+
 export function parseRideRequest(text) {
   text = stripRouteFareQuestion(text);
   const formRoute = extractLabeledRideForm(text);
@@ -77,7 +151,8 @@ export function parseRideRequest(text) {
     .replace(/(?<=預約)\s*\d{4}(?!\d)/u, " ")
     .replace(/(?:要|需要|預約)?\s*[一二兩三四五六七八九十\d]{1,3}\s*(?:台|輛)(?:車)?(?=[\s，,、]|$)/gu, " ");
   // 「想預約明天早上4:30 東港到左營」：預約意圖詞不是地點，剝除避免黏上車地點。
-  routeText = routeText.replace(/(?:我想|我想要|想要|想|我要|要)?預約/gu, " ");
+  routeText = routeText.replace(/(?:我想|我想要|想要|想|我要|要)?預約/gu, " ")
+    .replace(/(?:^|[\s，,])左右(?=$|[\s，,])/gu, " ");
   // 車型詞不是地點也不是人數（七人座≠7位乘客），解析路線前先剝除，
   // 否則 removePassengerText 會把「七人座」剝成「座」黏在下車地點。
   // 8 人座以上同理剝除（該需求另由 escalate 規則轉真人，不在此承諾車型）；
@@ -110,14 +185,27 @@ export function parseRideRequest(text) {
   // （往前走/一直往前走/客人往左營去了）由 matchBareWangRoute
   // 的敘事/方向詞防呆擋下，不誤拆。
   const labeled = routeText.match(/(?:從|上車(?:地點|點)?)[：:\s]*(.+?)\s*(?:到|至|前往|往|回|下車(?:地點|點)?)[：:\s]*(.+)$/u);
-  const route = labeled || routeText.match(/^(.+?)\s*(?:到|至|前往)\s*(.+)$/u) ||
-    matchBareWangRoute(routeText);
+  // v5.11.79 訓練模擬：標籤反序（下車左營高鐵上車東港）舊版把整串
+  // 當下車點；我在X要去Y、X去Y（東港去左營高鐵）舊版整句當上車點。
+  const reversed = !labeled && routeText.match(
+    /^(?:下車(?:地點|點)?)[：:\s]*(.+?)\s*(?:上車(?:地點|點)?)[：:\s]*(.+)$/u);
+  const atWantGo = !labeled && !reversed && routeText.match(
+    /^我(?:現在)?在(.+?)[，,\s]*(?:要|想|想要)?(?:去|到|前往)\s*(.+)$/u);
+  const goRoute = !labeled && !reversed && !atWantGo &&
+    matchGoRoute(routeText);
+  const route = labeled ||
+    (reversed ? [reversed[0], reversed[2], reversed[1]] : null) ||
+    atWantGo || goRoute ||
+    routeText.match(/^(.+?)\s*(?:到|至|前往)\s*(.+)$/u) ||
+    matchBareWangRoute(routeText) ||
+    matchTwoPlaceRoute(routeText);
   if (route) {
     // v5.11.78 每日訓練模擬：「從東港出發到潮州火車站」上車點黏
     // 「出發」尾綴（東港出發）影響地點驗證。剝除出發尾綴，
     // 地名本身以出發結尾者極罕見且長度防呆保留短名。
-    pickup = cleanPlace(route[1]).replace(/(?<=.{2})出發$/u, "");
-    destination = cleanPlace(route[2]);
+    pickup = cleanPlace(route[1]).replace(/(?<=.{2})(?:出發|載)$/u, "");
+    // v5.11.79：「東港到小港機場接機」下車黏接機尾綴影響驗證，剝除。
+    destination = cleanPlace(route[2]).replace(/(?<=機場)(?:接機|送機)$/u, "");
   } else if (routeText) {
     // 「我要叫車＋單一地點」視為只有上車地點，仍可派單。
     pickup = cleanPlace(routeText.replace(/^(?:從|上車(?:地點)?)[：:\s]*/u, ""));
@@ -204,7 +292,7 @@ export function parseScheduledAt(rideTime, now = new Date()) {
   let { hour, minute } = clock;
   if (/(晚上|晚間|今晚)/.test(text) && hour === 12) hour = 24; // 晚上12點＝當日結束的午夜
   else if (/(下午|晚上|傍晚|晚間|今晚)/.test(text) && hour < 12) hour += 12;
-  if (/(凌晨|半夜)/.test(text) && hour === 12) hour = 0;
+  if (/(凌晨|半夜|午夜)/.test(text) && hour === 12) hour = 0;
   if (/中午/.test(text) && hour < 11) hour += 12;
 
   let scheduled = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), hour - 8, minute));
@@ -235,7 +323,7 @@ export function classifyRideSchedule(rideTime, now = new Date(), scheduledAtOver
 // 只說「想預約」沒給時間回 { rideTime: "", scheduledAt: null, intent: true }；
 // 完全無關回 null。Asia/Taipei 換算由 parseScheduledAt 處理。
 export function parseReservationText(text, now = new Date()) {
-  const input = String(text || "").trim();
+  const input = normalizeSimplifiedText(String(text || "")).trim();
   if (!input) return null;
   const rideTime = extractRideTime(input);
   if (rideTime) {
@@ -303,8 +391,8 @@ export function isLikelyLocation(value) {
 
 // v5.11.73 每日檢討：全形冒號時間（16：00）舊版不認，
 // 日期時間整串黏進上車/下車地點，測試派單與一般預約都失敗。
-const PERIOD_WORD = "(?:凌晨|半夜|清晨|早上|上午|中午|下午|傍晚|晚上|晚間)";
-const CLOCK_WORD = "(?:\\d{1,2}(?:[:.：]\\d{1,2}|點(?:半|\\d{1,2}分?)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分?)?)";
+const PERIOD_WORD = "(?:凌晨|半夜|午夜|清晨|早上|上午|中午|下午|傍晚|晚上|晚間)";
+const CLOCK_WORD = "(?:\\d{1,2}(?:[:.：]\\d{1,2}|點(?:半|\\d{1,2}分(?!鐘)|\\d{1,2}(?![\\d個人位])|整|鐘)?)|[零〇一二兩三四五六七八九十]{1,3}點(?:半|[零〇一二兩三四五六七八九十]{1,3}分(?!鐘)|[零〇一二兩三四五六七八九十]{1,3}(?![個人位])|整|鐘)?)";
 
 function extractRideTime(text) {
   // v5.11.64 每日檢討：「地址 1800預約一台」的四位數 HHMM 舊版
@@ -329,7 +417,13 @@ function extractRideTime(text) {
     new RegExp(`${PERIOD_WORD}\\s*${CLOCK_WORD}`),
     /\d{1,2}[:：]\d{2}(?!\d)/,
     // 裸時鐘（四點半、4點30分）：待確認時客人常只回時間。
-    /(?:\d{1,2}|[零〇一二兩三四五六七八九十]{1,3})點(?:半|\d{1,2}分|[零〇一二兩三四五六七八九十]{1,3}分)/
+    /(?:\d{1,2}|[零〇一二兩三四五六七八九十]{1,3})點(?:半|\d{1,2}分|[零〇一二兩三四五六七八九十]{1,3}分)/,
+    // v5.11.79 訓練模擬：整句裸時鐘（八點/3點/15點/19點/七點鐘/
+    // 八點整）與等一下八點/大概八點舊版不認時間、被當上車地點。
+    // 整句錨定才認裸點，避免路名/門牌誤判；24/25點由 parseClock
+    // 擋下回無法辨識時間，不建錯單。
+    /^\s*(?:等一下|等等|大概|大約)?\s*(?:\d{1,2}|[零〇一二兩三四五六七八九十]{1,3})點(?:半|整|鐘|\d{1,2}分?|[零〇一二兩三四五六七八九十]{1,3}分?)?\s*(?:左右)?\s*$/,
+    new RegExp(`(?:等一下|等等|大概|大約)\\s*${CLOCK_WORD}`)
   ];
   for (const pattern of patterns) {
     const match = String(text).match(pattern);
@@ -341,9 +435,9 @@ function extractRideTime(text) {
 function parseClock(text) {
   let match = String(text).match(/(\d{1,2})[:.：](\d{2})(?!\d)/);
   if (match) return validClock(Number(match[1]), Number(match[2]));
-  match = String(text).match(/(\d{1,2})點(?:\s*(半|\d{1,2})分?)?/);
+  match = String(text).match(/(\d{1,2})點(?:\s*(半|\d{1,2})(?:分(?!鐘))?)?(?!\s*[個人位])/);
   if (match) return validClock(Number(match[1]), match[2] === "半" ? 30 : Number(match[2] || 0));
-  match = String(text).match(/([零〇一二兩三四五六七八九十]{1,3})點(?:\s*(半|[零〇一二兩三四五六七八九十]{1,3})分?)?/);
+  match = String(text).match(/([零〇一二兩三四五六七八九十]{1,3})點(?:\s*(半|[零〇一二兩三四五六七八九十]{1,3})(?:分(?!鐘))?)?(?!\s*[個人位])/);
   if (match) return validClock(chineseNumber(match[1]), match[2] === "半" ? 30 : match[2] ? chineseNumber(match[2]) : 0);
   return null;
 }
@@ -565,6 +659,16 @@ function extractLabeledRideForm(value) {
     `(?:${PICKUP_LABEL}|時間|出發時間|搭車時間|人數|行李|特殊需求|特殊要求|備註)(?:（[^）]*）|\\([^)]*\\))?${LABEL_SEPARATOR}`, "u");
   pickup = cleanFormPlace(pickup, stopPickup);
   destination = cleanFormPlace(destination, stopDestination);
+  // v5.11.79 訓練模擬：標籤反序同行（下車左營高鐵上車東港）舊版把
+  // 整串當下車點。一邊黏著另一邊標籤時拆開補齊。
+  if (!pickup && destination) {
+    const split = String(destination).match(/^(.+?)上車(?:地點|點)?[：:\s]*(.+)$/u);
+    if (split) { destination = cleanPlace(split[1]); pickup = cleanPlace(split[2]); }
+  }
+  if (!destination && pickup) {
+    const split = String(pickup).match(/^(.+?)下車(?:地點|點)?[：:\s]*(.+)$/u);
+    if (split) { pickup = cleanPlace(split[1]); destination = cleanPlace(split[2]); }
+  }
 
   const nonEmptyLines = lines.filter(Boolean);
   // 無標籤多行表單（v5.8.4）：日期/時間/人數/行李/車型各一行、上下車
@@ -617,6 +721,13 @@ function extractPassengerCount(text) {
     const big = toCount(match[1]); const small = toCount(match[2]);
     return big === null || small === null ? null : big + small;
   }
+  // v5.11.79 訓練模擬：「大人兩個小孩一個」舊版人數解析不到、
+  // 整句被當上車地點。大人N個小孩M個合計。
+  match = source.match(/大人\s*([零〇一二兩三四五六七八九十\d]{1,3})\s*(?:個|位)?\s*小孩\s*([零〇一二兩三四五六七八九十\d]{1,3})\s*(?:個|位)?/u);
+  if (match) {
+    const big = toCount(match[1]); const small = toCount(match[2]);
+    return big === null || small === null ? null : big + small;
+  }
   match = source.match(/(?:人數|乘客)[：:\s]*([零〇一二兩三四五六七八九十\d]{1,4})(?![零〇一二兩三四五六七八九十\d])\s*(?:位|個人|人)?/u);
   if (match) return toCount(match[1]);
   match = source.match(/(?<![零〇一二兩三四五六七八九十\d])([零〇一二兩三四五六七八九十\d]{1,4})(?![零〇一二兩三四五六七八九十\d])\s*(?:位|個人|人)(?:乘客)?/u);
@@ -625,6 +736,9 @@ function extractPassengerCount(text) {
 
 function removePassengerText(text) {
   return String(text || "")
+    .replace(/大人\s*[零〇一二兩三四五六七八九十\d]{1,3}\s*(?:個|位)?\s*小孩\s*[零〇一二兩三四五六七八九十\d]{1,3}\s*(?:個|位)?/gu, " ")
+    .replace(/(?:我們有|總共有|總共|一共)(?=[零〇一二兩三四五六七八九十\d])/gu, " ")
+    .replace(/行李很多/gu, " ")
     .replace(/(?<![零〇一二兩三四五六七八九十\d])[零〇一二兩三四五六七八九十\d]{1,4}(?![零〇一二兩三四五六七八九十\d])\s*大\s*(?<![零〇一二兩三四五六七八九十\d])[零〇一二兩三四五六七八九十\d]{1,4}(?![零〇一二兩三四五六七八九十\d])\s*小/gu, " ")
     .replace(/(?:人數|乘客)[：:\s]*[零〇一二兩三四五六七八九十\d]{1,4}(?![零〇一二兩三四五六七八九十\d])\s*(?:位|個人|人)?/gu, " ")
     .replace(/(?<![零〇一二兩三四五六七八九十\d])[零〇一二兩三四五六七八九十\d]{1,4}(?![零〇一二兩三四五六七八九十\d])\s*(?:位|個人|人)(?:大人|成人|乘客)?/gu, " ");
@@ -644,7 +758,7 @@ function rideTimeError(code, message) {
 // 單一完整地址（縣市/鄉鎮＋路街＋門牌，含郵遞區號/里鄰）視為上車地點。
 // 地址前後綴「上車」剝除；含下車標籤或路線分隔時不是單一地址。
 export function extractSingleAddressPickup(value) {
-  const lines = String(value || "").split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
+  const lines = normalizeSimplifiedText(String(value || "")).split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
     .filter(line => !/^(?:上車地點|上車地址|上車)[：:]?$/u.test(line));
   if (!lines.length || lines.length > 2) return null;
   // v5.11.41 每日檢討：客人傳「完整地址\n店名」（或店名在前）時，
@@ -673,7 +787,8 @@ export function extractSingleAddressPickup(value) {
 // 只表達叫車意圖、尚未提供任何地點：規則層直接回表單範本，
 // 不要交給 AI 自由發揮（AI 無法建單，更不可宣稱已安排尋車）。
 export function isRideRequestOnlyText(value) {
-  const text = String(value || "").trim();
+  const text = normalizeSimplifiedText(String(value || "")).trim()
+    .replace(/[\s\p{Extended_Pictographic}\uFE0F]+$/u, "");
   return /^(?:哈嘍|哈囉|你好|您好|早安|午安|晚安)?[，,\s]*(?:請問|請|麻煩(?:你|您)?)?\s*(?:幫我|替我)?\s*(?:我想|我想要|想要|想|我要|要|需要|我需要|我想要)?\s*(?:叫車|預約叫車|訂車|約車|派車|用車)(?:喔|哦|啊|呀|啦|了|謝謝(?:你|您)?|麻煩了)?[。!！~～\s]*$/u.test(text) ||
     /^(?:請問)?(?:可以|能)叫車嗎[?？。!！~～\s]*$/u.test(text) ||
     // v5.11.78 每日訓練模擬：叫車意圖變體（我要搭車/幫我叫一台車/
@@ -682,7 +797,20 @@ export function isRideRequestOnlyText(value) {
     // 2027-01-01 檢討亦觀察「你好我需要叫車」未觸發。整句錨定歸叫車
     // 意圖；「有空車嗎/現在有車嗎」可用性詢問維持交 AI（未定案）。
     /^(?:哈嘍|哈囉|你好|您好|早安|午安|晚安)?[，,\s]*(?:請問|請|麻煩(?:你|您)?)?\s*(?:幫我|替我)?\s*(?:我想|我想要|想要|想|我要|要|需要|我需要)?\s*(?:搭車|坐車|搭計程車|坐計程車|叫一台車|叫台車|派一台車來|派台車來|一台車)(?:喔|哦|啊|呀|啦|了|謝謝(?:你|您)?|麻煩了)?[。!！~～\s]*$/u.test(text) ||
-    /^(?:請問)?(?:現在)?(?:叫得到車嗎|有車可以載嗎|可以載我嗎|能載我嗎)[?？。!！~～\s]*$/u.test(text);
+    /^(?:請問)?(?:現在)?(?:叫得到車嗎|有車可以載嗎|可以載我嗎|能載我嗎)[?？。!！~～\s]*$/u.test(text) ||
+    // v5.11.79 訓練模擬：叫一輛車/訂一台車/約一台車/來一台車/叫計程車/
+    // 派車來/車來接我/來載我/接我一下/我需要車/現在可以叫車嗎/還能叫車嗎/
+    // 我要預約/可以預約嗎/安安叫車/偶要叫車/好叫車/英文 taxi 舊版不觸發
+    // 叫車 Flex，部分在表單狀態被當上車地點。整句錨定歸叫車意圖；
+    // 帶地點句（我要去左營/東港到左營）不命中。
+    /^(?:安安|哈嘍|哈囉|你好|您好|早安|午安|晚安|歹勢|不好意思|好|嗯|OK|ok|hello|hi)?[，,\s]*(?:請問|請|麻煩(?:你|您)?|拜託)?\s*(?:幫我|替我)?\s*(?:偶|我)?(?:想|想要|要|需要)?\s*(?:叫|訂|約|派)(?:一台|一輛|台|輛)?(?:計程車|車)(?:來|喔|哦|啊|呀|啦|了|謝謝(?:你|您)?|麻煩了|拜託)?[。!！~～\s]*$/iu.test(text) ||
+    /^(?:請問)?(?:現在)?(?:還)?(?:可以|能)叫車嗎[?？。!！~～\s]*$/u.test(text) ||
+    // 裸「預約/我要預約/可以預約嗎」走既有預約流程問時間（v5.4.9
+    // 定案），不進叫車表單，故不在此列。
+    /^(?:來一台車|來一輛車|車來接我|來載我|來接我|接我一下|載我一下|緊來載我)(?:喔|哦|啊|啦|謝謝)?[。!！~～\s]*$/u.test(text) ||
+    /^(?:請問)?(?:可以|能)來(?:接|載)我嗎[?？。!！~～\s]*$/u.test(text) ||
+    /^(?:我)?需要車(?:喔|哦|啊|啦|謝謝)?[。!！~～\s]*$/u.test(text) ||
+    /^(?:taxi(?:\s*please)?|i\s*need\s*a\s*taxi)[.!！~～\s]*$/iu.test(text);
 }
 
 // 單一上車地點候選：表單狀態下客人只回一個地點（地標/地址/鄉鎮）時，
@@ -690,7 +818,7 @@ export function isRideRequestOnlyText(value) {
 // 閒聊名詞誤當上車地點。explicit 供 server 判斷一般狀態是否攔截，
 // 已知別名（裸鄉鎮、常用地標）由 locations.isKnownSinglePickupLocation 補判。
 export function extractSinglePickupCandidate(value, options = {}) {
-  const input = String(value || "").trim();
+  const input = normalizeSimplifiedText(String(value || "")).trim();
   if (!input || input.length > 80 || isRideRequestOnlyText(input)) return null;
   // v5.11.3：抱怨短語（我已經提供完整的了）不是地點，表單進行中
   // 也不得當上車地點解析；由 server 轉真人處理。
@@ -728,6 +856,27 @@ export function extractSinglePickupCandidate(value, options = {}) {
   // 地點，擋下候選交 FAQ/AI（改單是否轉真人仍待使用者定案，不在此
   // 改政策）；真地點不含這些詞組。
   if (/^(?:這樣|營業時間)$/u.test(pickup)) return null;
+  // v5.11.79 訓練模擬：取消/反悔（不要了/不用了/先不用/不用來了/
+  // 車不用了/不用派車了/朋友來載我了/我自己過去就好）、改單
+  // （改明天/時間改一下/地點改一下/人數變多了）、FAQ 主題
+  // （服務範圍/左營高鐵哪裡上車/機場哪裡等/需要嬰兒座椅/老人家
+  // 行動不便/飛機晚到/大概多少錢）、時間-only（八點/明天早上/下週）、
+  // emoji-only、英文 taxi 舊版在表單狀態被當上車地點。整句/主題
+  // 錨定擋下候選，交取消/FAQ/AI/真人流程（改單轉真人仍待定案）。
+  if (!/[\p{Script=Han}A-Za-z0-9]/u.test(pickup)) return null;
+  if (/^(?:先)?(?:不用|不要)(?:了|啦|喔|哦)?$|^(?:不用來了|車不用了|不用派車了|不用車了|不要車了)$/u.test(pickup)) return null;
+  if (/^(?:朋友來載我了|我自己過去就好|自己過去就好|我自己去就好)$/u.test(pickup)) return null;
+  if (/^改(?:明天|後天|時間|地點|成|一下)|(?:改一下|變多了|變少了)$/u.test(pickup)) return null;
+  if (/^(?:服務範圍|大概|這樣|很多|我們有|總共)$/u.test(pickup)) return null;
+  if (/(?:哪裡上車|哪邊上車|哪裡等|哪邊等|嬰兒座椅|行動不便|航班|飛機|接機|送機|統編)/u.test(pickup) || /(?:哪裡|哪邊)$/u.test(pickup)) return null;
+  if (/^(?:今天|明天|後天|大後天)?(?:早上|上午|中午|下午|傍晚|晚上|凌晨|半夜)?$|^(?:下週|這週|本週|上週)$/u.test(pickup)) return null;
+  if (/^(?:\d{1,2}|[零〇一二兩三四五六七八九十]{1,3})點(?:半|整|鐘)?(?:左右|前|後)?$/u.test(pickup)) return null;
+  if (/^(?:taxi|airport)(?:\s*please)?$/iu.test(pickup)) return null;
+  // v5.11.79：去向句（我要去左營/回東港）是下車候選不是上車候選；
+  // 改單（改東港碼頭）、找真人（聯絡客服）也不是上車地點。
+  if (extractDestinationOnlyText(input)) return null;
+  if (/^改/u.test(pickup) || /(?:客服|真人|人工)/u.test(pickup)) return null;
+  if (/^(?:回家|回我家|我家|公司|學校)$/u.test(pickup)) return null;
   if (/(?:叫車|有車|多少|幾錢|車資|費用|價格|價錢|收費|怎麼|如何|可以|請問|嗎|呢|謝謝|預約|取消|付款|支付|行李|寵物|輪椅|兒童座椅|特殊需求|營業|改時間|延後|提早|人數改|換上車|換下車|打電話|回電)/u.test(pickup)) return null;
   if (/[。；;]/u.test(pickup)) return null;
 
@@ -746,7 +895,9 @@ export function extractSinglePickupCandidate(value, options = {}) {
 // 短確認詞單獨出現（好/謝謝/收到/OK…）：多半是回真人客服的話，
 // 機器人不插話（待確認 1/2 等明確叫車上下文由呼叫端例外處理）。
 export function isShortAckText(value) {
-  const text = String(value || "").normalize("NFKC").trim()
+  // v5.11.79：👍/🙏 單獨傳送是確認/致謝（下方句尾 emoji 剝除會剝空）。
+  if (/^[👍🙏]+$/u.test(String(value || "").trim())) return true;
+  const text = normalizeSimplifiedText(String(value || "")).normalize("NFKC").trim()
     // v5.11.77 每日檢討：句尾 emoji（謝謝😊）也要剝除，否則複合
     // 致謝漏網被當下車地點驗證失敗還轉真人。
     .replace(/[。!！~～、,，\s\p{Extended_Pictographic}\uFE0F]+$/u, "");
@@ -769,7 +920,16 @@ export function isShortAckText(value) {
     // 整句錨定歸 ack；「沒事」開頭帶真地點/真路線的句子不整句
     // 吞掉（錨定到句尾，後面接任何地點字都不命中）。
     /^(?:沒事|沒關係|不要緊)[，,、!！\s]*(?:好|好的|好喔|好哦)?[，,、!！\s]*(?:謝謝|感謝)(?:你|您)?$/u.test(text) ||
-    /^(?:沒事|沒關係|不要緊)[，,、!！\s]*(?:好|好的|好喔|好哦|收到|了解|知道了|沒問題)$/u.test(text);
+    /^(?:沒事|沒關係|不要緊)[，,、!！\s]*(?:好|好的|好喔|好哦|收到|了解|知道了|沒問題)$/u.test(text) ||
+    // v5.11.79 訓練模擬：太感謝了/非常感謝/謝啦/多謝/3Q/thank you/
+    // 嗯好/好的收到/確認/確定/就這樣/沒錯/對的/是的/👍 舊版漏網，
+    // 表單狀態被當上車地點。整句錨定歸 ack 靜默。
+    /^(?:太|非常|真|好)?(?:謝謝|感謝|感恩)(?:你|您)?(?:了|啦|喔|哦|幫忙)?$/u.test(text) ||
+    /^(?:謝啦|多謝|3Q|thank\s*you|thanks|👍|🙏)$/iu.test(text) ||
+    /^(?:嗯|嗯嗯)[，,、!！\s]*(?:好|好的|謝謝|收到|了解)?$/u.test(text) ||
+    /^(?:好的|好)[，,、!！\s]*(?:收到|了解|知道了)$/u.test(text) ||
+    /^(?:收到|了解)[，,、!！\s]*(?:了解|收到|謝謝)$/u.test(text) ||
+    /^(?:確認|確定|就這樣|照這樣|沒錯|對的|是的|好了解)$/u.test(text);
 }
 
 // v5.11.74 真實案例：客人分次給預約時間與上車地址後補「到南洲
@@ -778,11 +938,15 @@ export function isShortAckText(value) {
 // 整句「到/去/前往＋地點」擷取下車候選；到時候/到期/到家了等
 // 非地點與含問句/價格者不認，路線句（東港到左營）不以到開頭不誤傷。
 export function extractDestinationOnlyText(value) {
-  const text = String(value || "").normalize("NFKC").trim()
+  const text = normalizeSimplifiedText(String(value || "")).normalize("NFKC").trim()
     .replace(/[。!！~～\s]+$/u, "");
   if (!text || text.length > 40 || /[?？嗎呢]/u.test(text)) return null;
   if (/^(?:到時候|到期|到家|到了|到站了)/u.test(text)) return null;
-  const match = text.match(/^(?:到|去|前往)\s*[：:,，]?\s*(.+)$/u);
+  // v5.11.79 訓練模擬：我要去左營高鐵/想去機場/送我去左營/載我去左營/
+  // 回東港舊版整句被當上車地點。整句錨定的去向句擷取下車候選；
+  // 回家/去我家等佔位地點不認（下方 placeholder 防呆）。
+  const match = text.match(
+    /^(?:(?:我要|我想|想要|想|要)?(?:到|去|前往|回)|(?:送我|載我|帶我)(?:去|到))\s*[：:,，]?\s*(.+)$/u);
   if (!match) return null;
   const destination = match[1].trim()
     .replace(/[，,、\s]*(?:多少錢|多少元|幾多錢|幾錢|謝謝(?:你|您)?)$/u, "")
@@ -790,13 +954,14 @@ export function extractDestinationOnlyText(value) {
   if (!destination || destination.length < 2 || destination.length > 30) return null;
   if (/(?:叫車|預約|取消|付款|支付|多少|幾錢|車資|費用|價格)/u.test(destination)) return null;
   if (classifyNonLocationPhrase(destination)) return null;
+  if (isPlaceholderPlace(destination) || /^(?:家|公司|學校)$/u.test(destination)) return null;
   return destination;
 }
 
 // 裸日期/時間（12/21 12:00、明天4:30）：無預約/叫車字眼，
 // 在已轉真人或已有對話上下文時多半是講給真人聽，不觸發預約引導。
 export function isBareReservationTimeText(value) {
-  const text = String(value || "").normalize("NFKC").trim();
+  const text = normalizeSimplifiedText(String(value || "")).normalize("NFKC").trim();
   if (!text || text.length > 30) return false;
   if (/預約|叫車|幫我|我要|我想|需要|到|去|上車|下車/u.test(text)) return false;
   return /^(?:\d{1,2}[\/\-]\d{1,2}\s*)?(?:\d{1,2}[:：]\d{2})?\s*$|^(?:今天|明天|後天|大後天)?\s*(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜裡)?\s*\d{1,2}(?:[:：]\d{2}|點(?:半|\d{1,2}分?)?)\s*$/u.test(text) &&
@@ -804,17 +969,17 @@ export function isBareReservationTimeText(value) {
 }
 
 export function isPaymentNoticeText(value) {
-  const text = String(value || "").normalize("NFKC").trim();
+  const text = normalizeSimplifiedText(String(value || "")).normalize("NFKC").trim();
   if (!text) return false;
   if (/(?:後五碼|末五碼|帳號後|帳戶後)/u.test(text)) return true;
   if (/(?:已|已經|剛剛?|完成)(?:轉帳|匯款|付款|付清|付好|付了|支付|付)/u.test(text)) return true;
-  if (/(?:轉帳|匯款|付款|付錢|支付)(?:完成|好了|成功|了|囉|喔)/u.test(text)) return true;
+  if (/(?:轉帳|匯款|付款|付錢|支付|付)(?:完成|好了|成功|了|囉|喔)/u.test(text)) return true;
   if (/(?:街口|line\s*pay)\s*(?:付|支付)(?:好了|完成|了|囉)/iu.test(text)) return true;
   if (/(?:轉帳|匯款|款項|錢)(?:已|已經)?(?:轉|匯|付)(?:過去|過去了|好了|完成|出去了?)/u.test(text)) return true;
   if (/(?:街口|line\s*pay|銀行|郵局)?\s*(?:帳戶|帳號).{0,12}(?:收到|入帳|確認)/iu.test(text)) return true;
   // 「請確認收到（預約）」不是付款通知；須帶收款/入帳/轉帳等金錢語境。
   if (/(?:請|麻煩).{0,8}(?:確認|查看|看看|查).{0,8}(?:收款|入帳|轉帳|匯款|收到.{0,4}(?:錢|款))/u.test(text)) return true;
-  if (/(?:有沒有|是否|確認).{0,6}(?:收到|入帳)/u.test(text) &&
+  if (/(?:有沒有|是否|確認|有).{0,6}(?:收到|入帳)/u.test(text) &&
       /(?:轉帳|匯款|付款|街口|line\s*pay|帳戶|帳號|\$\s*\d|\d+\s*元)/iu.test(text)) return true;
   return false;
 }
@@ -823,7 +988,7 @@ export function isPaymentNoticeText(value) {
 // 付款、致謝等）不得進地點驗證，更不得回「無法確認上車地點」。
 // options: { formPending, fareIntent, labeledForm, knownPickup }
 export function hasExplicitRideSignal(value, parsed, options = {}) {
-  const text = String(value || "").normalize("NFKC").trim();
+  const text = normalizeSimplifiedText(String(value || "")).normalize("NFKC").trim();
   if (!text) return false;
   if (isPaymentNoticeText(text)) return false;
   // v5.11.3：抱怨短語即使在表單進行中也不是叫車地點訊號。
@@ -867,7 +1032,8 @@ export function hasExplicitRideSignal(value, parsed, options = {}) {
 // 多半在跟真人客服對話，絕不可解析為上下車地點或報「無法確認地點」。
 // 回傳 {kind: ack|progress|notice|dispatch|complaint|confusion} 或 null（可能是地點）。
 export function classifyNonLocationPhrase(value) {
-  const text = String(value || "").normalize("NFKC").trim()
+  if (/^[👍🙏]+$/u.test(String(value || "").trim())) return { kind: "ack" };
+  const text = normalizeSimplifiedText(String(value || "")).normalize("NFKC").trim()
     // v5.11.50 每日檢討：句尾 emoji（有嗎有嗎🥹）也要剝除，否則短語漏網。
     .replace(/[。!！?？~～、,，\s\p{Extended_Pictographic}\uFE0F]+$/u, "");
   // v5.11.3 抱怨短語：客人已給完整地址卻被反覆要求重傳時的回應
@@ -885,7 +1051,15 @@ export function classifyNonLocationPhrase(value) {
     // v5.11.41 每日檢討：「叫車系統無法處理喔」被當上車地點報錯。
     // 系統/網頁/連結故障抱怨整句錨定，歸 complaint 轉真人，不當地點。
     /^(?:叫車)?(?:系統|網頁|頁面|連結|表單|按鈕)(?:無法處理|無法|不能用|沒辦法|有問題|壞了|打不開|進不去|點不了|沒反應|怪怪的)(?:喔|哦|啊|啦|欸|了)?$/u.test(text) ||
-    /^(?:無法|不能|沒辦法)(?:叫車|下單|填寫|送出|操作)(?:喔|哦|啊|啦|欸|了)?$/u.test(text)
+    /^(?:無法|不能|沒辦法)(?:叫車|下單|填寫|送出|操作)(?:喔|哦|啊|啦|欸|了)?$/u.test(text) ||
+    // v5.11.79 訓練模擬：催促（快一點/趕時間/很急/我要遲到了）與
+    // 司機抱怨（開太快/車子很髒/司機抽菸/被放鴿子/司機沒來）、
+    // 已讀不回舊版漏網，表單狀態被當地點、「我要遲到了」甚至被拆
+    // 成路線。整句錨定歸 complaint 轉真人，不靜默吞掉。
+    /^(?:拜託)?快一點(?:喔|哦|啊|啦)?$|^(?:趕時間|很急|超急|我要遲到了|快遲到了|飛機要起飛了)$/u.test(text) ||
+    /^(?:已讀不回|都不回訊息|沒人回訊息|怎麼都不回)$/u.test(text) ||
+    /^司機(?:開太快|開太慢|抽菸|抽煙|講電話|沒來|取消了|態度很差|繞路)$/u.test(text) ||
+    /^(?:車子很髒|車很髒|被放鴿子|放我鴿子)$/u.test(text)
   )) {
     return { kind: "complaint" };
   }
@@ -909,6 +1083,13 @@ export function classifyNonLocationPhrase(value) {
   // （沒收→訊息）。整句錨定歸 confusion 轉真人；「怎麼用/按哪裡」
   // 可能只是詢問操作，維持交 AI/FAQ 不在此轉真人。
   if (/^(?:蛤|啥|你說什麼|說什麼|點不進去|按不進去|進不去|沒收到訊息|沒收到回覆|沒收到通知)$/u.test(text)) {
+    return { kind: "confusion" };
+  }
+  // v5.11.79 訓練模擬：表單送不出去/填不進去/沒看到/看不到/打不開/
+  // 不會填/我不會用等操作失敗舊版漏網被當地點。整句錨定歸 confusion
+  // 轉真人；「怎麼用/怎麼填」維持交 AI/FAQ（既有定案）。
+  if (/^(?:表單|連結|網頁|頁面)?(?:送不出去|填不進去|填不了|打不開|點不了|按不了)$/u.test(text) ||
+      /^(?:沒看到|看不到|沒看見|看不見|不會填|我不會用|不會用|不會操作|我不會操作|要填什麼|填什麼)$/u.test(text)) {
     return { kind: "confusion" };
   }
   // v5.11.75 每日檢討：客人「麻煩幫我跟司機說等一下喔」是請真人
@@ -983,6 +1164,14 @@ export function classifyNonLocationPhrase(value) {
   // 車到了嗎一致）；我在路口了/我穿紅色衣服/我拿兩個行李箱是
   // 給真人/司機的現場回報，舊版表單狀態被當地點候選。整句錨定
   // 歸 progress 單則靜默，真地點不誤殺。
+  // v5.11.79 訓練模擬：車在哪/還沒到/還沒來/司機出發了嗎/在路上了嗎/
+  // 來了嗎/還要等多久/大概多久/幾點到/我在路邊等/我拿紅色行李箱
+  // 舊版漏網被當地點候選。整句錨定歸 progress 單則靜默。
+  if (/^(?:請問)?(?:車在哪|車在哪裡|還沒到|還沒來|司機出發了嗎|出發了沒|司機在路上了嗎|車在路上了嗎|在路上了嗎|快來了嗎|來了嗎|還要等多久|要等多久|大概多久|多久會到|幾點到|什麼時候會到)$/u.test(text) ||
+      /^(?:我|我們)(?:在路邊等|在門口等|在路口等|在樓下等)$/u.test(text) ||
+      /^我(?:拿|帶|有).{1,6}行李箱$/u.test(text)) {
+    return { kind: "progress" };
+  }
   if (/^(?:請問)?(?:車來了嗎|司機來了嗎|車來了沒|司機來了沒)$/u.test(text) ||
       /^(?:我|我們)(?:在路口了|到路口了|在門口等|在樓下了|下樓了)$/u.test(text) ||
       /^我穿.{1,8}衣服$/u.test(text) ||

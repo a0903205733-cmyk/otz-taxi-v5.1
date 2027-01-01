@@ -18,7 +18,7 @@ import {
 test("v5.11.76 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.78");
+  assert.equal(pkg.version, "5.11.79");
 });
 
 test("ride verb alone after time is not a pickup place", () => {

@@ -19,7 +19,7 @@ import {
 test("v5.11.77 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.78");
+  assert.equal(pkg.version, "5.11.79");
 });
 
 test("compound thanks with emoji is ack, not a destination", () => {

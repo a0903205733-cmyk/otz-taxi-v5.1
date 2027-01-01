@@ -11,7 +11,7 @@ import {
   extractSinglePickupCandidate, isRideRequestOnlyText,
   isPaymentNoticeText, hasExplicitRideSignal, isShortAckText, isBareReservationTimeText,
   classifyNonLocationPhrase, extractDestinationOnlyText,
-  resolvePendingPickupRoute
+  resolvePendingPickupRoute, normalizeSimplifiedText
 } from "./parser.js";
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
@@ -1591,7 +1591,8 @@ function isOrderOwnedByEvent(order, event) {
 
 // B2：文字取消意圖（明確取消動作，非取消費/政策詢問、非否定句）。
 function isCustomerCancelIntent(text) {
-  const input = String(text || "").normalize("NFKC").trim();
+  const input = (typeof normalizeSimplifiedText === "function"
+    ? normalizeSimplifiedText(String(text || "")) : String(text || "")).normalize("NFKC").trim();
   if (!input) return false;
   if (/不要取消|別取消|不用取消|先不要取消/u.test(input)) return false;
   if (/取消費|取消政策|怎麼取消|如何取消|可以取消嗎|取消要收/u.test(input) &&
@@ -1602,6 +1603,9 @@ function isCustomerCancelIntent(text) {
   // 整句錨定，避免誤傷「不用找零」等非取消句。
   if (/^(?:先)?(?:不用|不要)(?:了|啦|喔|哦)?(?:[，,、\s]*謝謝(?:你|您)?)?[。!！~～\s]*$/u.test(input)) return true;
   if (/^取消\s*(?:OTZ|SYD|NTR)-\d+[。!！~～\s]*$/iu.test(input)) return true;
+  // v5.11.79 訓練模擬：不用派車了/朋友來載我了/我自己過去就好是
+  // 明確反悔取消，整句錨定歸取消意圖，不當地點也不靜默吞掉。
+  if (/^(?:不用派車了|不用來了|車不用了|朋友來載我了|我自己過去就好|自己過去就好)[。!！~～\s]*$/u.test(input)) return true;
   return /(?:取消叫車|我要取消|取消訂單|取消這筆|取消行程|取消預約|幫我取消|先不用了|不用車了|不要車了|不需要車了)/u.test(input);
 }
 
@@ -1893,7 +1897,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.78 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.79 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1954,7 +1958,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.78",
+    version: "5.11.79",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1979,7 +1983,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.78",
+      backendVersion: "5.11.79",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -3823,7 +3827,8 @@ async function replyAiOrWelcome(event, incomingText, settings) {
 
 // 明確的一般問題（營業時間、付款、取消、特殊需求等），不是地點也不是路線。
 function isGeneralQuestionText(text) {
-  const input = String(text || "").trim();
+  const input = (typeof normalizeSimplifiedText === "function"
+    ? normalizeSimplifiedText(String(text || "")) : String(text || "")).trim();
   if (!input || input.length > 60) return false;
   return /[?？]|嗎|請問|怎麼|如何|可以|有沒有|是不是|營業|24\s*小時|付款|支付|取消|保證|寵物|輪椅|兒童座椅|抽煙|抽菸|禁菸|服務範圍|跑腿|有車|多久|出口|集合|行李|司機電話|改時間|等待|等候|取消費|小琉球|船班|接機|哪裡等|哪邊等|哪裡上車|哪邊上車/u
     .test(input);
@@ -3834,7 +3839,8 @@ function isGeneralQuestionText(text) {
 // 來回/包車/客訴/遺失物/收據等轉真人情境由 shouldEscalateByRule 先攔，
 // 不在這裡回答；金額一律不寫死（加價規則除外，皆使用者已確認）。
 function generalFaqReplyText(text) {
-  const input = String(text || "");
+  const input = typeof normalizeSimplifiedText === "function"
+    ? normalizeSimplifiedText(String(text || "")) : String(text || "");
   if (/24\s*小時|營業|半夜|凌晨.*(?:有車|叫車)|幾點.*(?:開始|營業)/u.test(input)) {
     return "有喔，我們是 24 小時服務，半夜也可以叫車或預約。";
   }
@@ -3893,7 +3899,7 @@ function generalFaqReplyText(text) {
   if (/寵物|帶狗|帶貓|毛孩/u.test(input)) {
     return "帶寵物請提前告知喔（種類、大小、是否有籠子），我們幫您確認願意載的司機。";
   }
-  if (/兒童座椅|安全座椅|嬰兒座椅/u.test(input)) {
+  if (/兒童座椅|安全座椅|嬰兒座椅|寶寶座椅/u.test(input)) {
     return "兒童座椅需求先幫您記下喔，請告訴我們小朋友年齡，我們確認有座椅的司機後回覆您，不敢先跟您保證。";
   }
   if (/輪椅/u.test(input)) {
@@ -9793,7 +9799,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.78",
+    version: "5.11.79",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

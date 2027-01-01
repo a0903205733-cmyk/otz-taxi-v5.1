@@ -1,4 +1,5 @@
 import { AI_KNOWLEDGE } from "./ai-knowledge.js";
+import { normalizeSimplifiedText } from "./parser.js";
 import { applyFleetBrand, normalizeFleet, fleetCancellationPolicyText, fleetWaitingPolicyText, fleetFareSettings } from "./fleets.js";
 
 const DEFAULT_MODEL = "gemini-3.1-flash-lite";
@@ -157,7 +158,7 @@ const OVERSIZE_VEHICLE_PATTERN =
   /(?:(?<!\d)(?:[89]|\d{2,})(?!\d)\s*(?:[-~～至]\s*(?<!\d)(?:[89]|\d{2,})(?!\d)\s*)?(?:人)?座|(?:八|九|十[一二三四五六七八九]?|[二三四五六七八九]十[一二三四五六七八九]?)\s*(?:[-~～至]\s*(?:九|十[一二三四五六七八九]?)\s*)?(?:人)?座|(?:人數|乘客)\s*[：:]?\s*(?<!\d)(?:[89]|\d{2,})(?!\d)\s*(?:位|個人|人)?|(?<!\d)(?:[89]|\d{2,})(?!\d)\s*(?:位乘客|個人|位|人乘客)|(?<!\d)(?:[89]|\d{2,})(?!\d)\s*[- ]?(?:seater|seat)\b)/iu;
 
 export function isOversizeVehicleOrBargainRequest(text) {
-  const input = String(text || "").normalize("NFKC");
+  const input = normalizeSimplifiedText(String(text || "")).normalize("NFKC");
   if (BARGAIN_OFFER_PATTERN.test(input) || OVERSIZE_VEHICLE_PATTERN.test(input)) return true;
   // v5.11.78 每日訓練模擬：「八個人要車」中文數字人數舊版不命中
   // oversize（只認數字個人/中文人座），超出七人座上限卻沒轉真人。
@@ -176,7 +177,7 @@ const ESCALATE_PATTERNS = [
   // 舊版只取最後一個下車點、第一停點被默默吃掉。多停點依既定
   // 規則轉真人確認；「到時候再到」是時間語境，不命中。
   /(?:先)?(?:到(?!時候|時)|去)[^，。！？\n]{1,24}?再(?:到|去)[^，。！？\n]{1,24}|多(?:個)?停點|兩個下車點/u,
-  /客訴|投訴|抱怨|太久了|等好久|已讀沒回|沒人回|老板沒回|老闆沒回|還沒來|沒看到車|找不到司機|找不到車|司機未到|繞路|多收|態度(?:很)?差|騷擾|私加|遺失|遺落|忘在車上|掉在車上/u,
+  /客訴|投訴|抱怨|太久了|等好久|已讀沒回|沒人回|老板沒回|老闆沒回|還沒來|沒看到車|找不到司機|找不到車|司機未到|司機沒來|放鴿子|已讀不回|都不回訊息|開太快|車子很髒|繞路|多收|態度(?:很)?差|騷擾|私加|遺失|遺落|忘在車上|掉在車上/u,
   /地區[：:][\s\S]*車輛[：:]|應徵(?:司機|白牌).{2,}|我想應徵/u,
   /便宜一點|算便宜|折扣|優惠價|殺價|議價|打折|半價/u,
   // 免費/優惠要求（取消免費、免費等待已在 shouldEscalateByRule 先剝除）
@@ -186,7 +187,7 @@ const ESCALATE_PATTERNS = [
   /(?:上一位|上一個|其他|別的)客人.{0,8}(?:電話|地址|資料|住|姓名)|客人(?:名單|資料庫)/u,
   BARGAIN_OFFER_PATTERN,
   OVERSIZE_VEHICLE_PATTERN,
-  /發票|收據|報帳/u,
+  /發票|收據|報帳|統編/u,
   /抽成|靠行|薪水|收入多少/u,
   /記者|媒體|警察|法院|律師|消保|公家機關/u
 ];
@@ -210,7 +211,7 @@ const HUMAN_CALLBACK_PATTERN =
   /^(?:請|麻煩(?:你|您)?)?(?:打電話給我|打給我|回電給我|回電話給我|聯絡我|連絡我)(?:好嗎|可以嗎)?[。!！?？~～\s]*$|^(?:請問)?(?:可以|能)(?:打電話給我|打給我|回電給我|聯絡我)嗎[。!！?？~～\s]*$/u;
 
 export function isHumanServiceRequest(text) {
-  const input = String(text || "").normalize("NFKC").trim();
+  const input = normalizeSimplifiedText(String(text || "")).normalize("NFKC").trim();
   if (!input || input.length > 20) return false;
   return HUMAN_SERVICE_REQUEST_PATTERN.test(input) ||
     HUMAN_SERVICE_REQUEST_PATTERN_ALT.test(input) ||
@@ -219,7 +220,7 @@ export function isHumanServiceRequest(text) {
 }
 
 export function shouldEscalateByRule(text) {
-  const input = String(text || "").normalize("NFKC");
+  const input = normalizeSimplifiedText(String(text || "")).normalize("NFKC");
   // 合法政策詢問（取消免費/免費等待）不是免費搭乘要求，先剝除再判。
   const stripped = input.replace(/取消免費|免費取消|免費等待|免費等候|不收取消費/gu, " ");
   return isHumanServiceRequest(input) || isOversizeVehicleOrBargainRequest(input) ||
@@ -275,7 +276,7 @@ const DISPATCH_CLAIM_PATTERNS = [
   /派得到|叫得到車|配到車(?:了|囉)|已配到車|有車了/u,
   // 第7輪補：預約成功/訂單成立/安排好了/車子來了/司機到了/接單了/
   // 假車牌/英文宣稱，皆屬 AI 無能力完成的完成式宣稱。
-  /預約成功|訂單成立|已確認訂單|安排好了|派好了|找到車了/u,
+  /預約成功|預約好了|訂單成立|已確認訂單|安排好了|派好了|找到車了/u,
   // v5.11.64 每日檢討：AI 宣稱「已為您記錄預約需求」但系統並未
   // 建單/記錄，同屬無能力完成的完成式宣稱，攔截改寫轉真人。
   /(?:已|已經)(?:為您|幫您|幫你)?(?:記錄|登記|記下)(?:預約|叫車|訂單|需求)/u,
@@ -287,7 +288,7 @@ const DISPATCH_CLAIM_PATTERNS = [
   /driver is on (?:the|his|her) way|booking confirmed|your driver is/iu,
   // AI 不可宣稱已取消或已確認收款（皆須真人/系統處理）。
   /(?:已|已經)(?:為您|幫您|幫你)?取消(?:訂單|叫車|預約|了)/u,
-  /(?:已|已經)(?:收到|確認)(?:轉帳|匯款|款項|付款)|入帳了|收款成功|付款成功/u
+  /(?:已|已經)(?:收到|確認)(?:您|你)?(?:的)?(?:轉帳|匯款|款項|付款)|收到(?:您|你)?(?:的)?(?:轉帳|匯款)了|入帳了|收款成功|付款成功/u
 ];
 
 // 免費/折扣承諾：AI 無權給免費搭乘或折扣（取消免費、免費等待為

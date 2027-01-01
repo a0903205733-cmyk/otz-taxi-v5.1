@@ -26,7 +26,7 @@ const serverSource = readFileSync(
 test("v5.11.75 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.78");
+  assert.equal(pkg.version, "5.11.79");
 });
 
 test("onboard report with tail particle and wait phrase stay silent", () => {
