@@ -20,7 +20,7 @@ function loadFunction(context, name) {
 test("v5.11.69 version", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.76");
+  assert.equal(pkg.version, "5.11.77");
 });
 
 test("silence duration 5min, cap unchanged, manual flag aligned in v5.11.69", () => {

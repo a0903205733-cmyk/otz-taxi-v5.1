@@ -10,17 +10,41 @@ export function stripRouteFareQuestion(value) {
     do {
       previous = text;
       text = text
+        // v5.11.77：「沒事，東港到左營高鐵」沒事是口頭禪不是地名，
+        // 只在帶分隔符且後面是路線時剝除，不吞真地點。
+        .replace(/^(?:沒事|沒關係)[，,、:：\s]+(?=.+(?:到|至|前往|往))/u, "")
         .replace(/^(?:你好|您好|哈囉|哈嘍|早安|午安|晚安|請問|不好意思|麻煩(?:你|您)?)[，,、:：\s]*/u, "")
         .replace(/[，,\s]*(?:謝謝(?:你|您)?|感謝(?:你|您)?|拜託了?)[。!！~～\s]*$/u, "")
         .trim();
     } while (text !== previous);
   }
-  if (!/(?:到|至|前往|→|➡|->|下車地點)/u.test(text)) return text;
+  if (!/(?:到|至|前往|往|→|➡|->|下車地點)/u.test(text)) return text;
   // 價格詢問詞尾：多少錢/幾多錢/車資/費用/價格/價錢/收費/怎麼算等，
   // 只剝句尾，避免誤傷「多少錢餐廳」這類地名。
   return text
     .replace(/[，,\s]*(?:(?:車資|費用|價格|價錢|收費)(?:大約|大概)?(?:是|要|會)?(?:多少(?:錢|元)?|幾多錢|幾錢|怎麼算|如何算|怎麼計費|如何計費)?|(?:大約|大概)?(?:要|收)?(?:多少錢|多少元|幾多錢|幾錢|要多少|收多少|怎麼算|如何算|怎麼計費|如何計費|多少))[呢嗎啊]?\s*[?？。!！]*$/u, "")
     .trim();
+}
+
+// 裸 X往Y 路線（無「從」）：只認兩邊都是短地點名、無敘事/方向詞
+// 者（義大世界往油廠國小、東港往左營高鐵）。往前走（無上車邊）、
+// 一直往前走、客人往左營去了、車子往左營開、方向往左都不拆。
+function matchBareWangRoute(routeText) {
+  const match = String(routeText || "").match(/^(.{2,15}?)\s*往\s*(.{2,15})$/u);
+  if (!match) return null;
+  const pickup = match[1].trim();
+  const destination = match[2].trim();
+  if (/[，。；;！!？?]/u.test(pickup) || /[，。；;！!？?]/u.test(destination)) {
+    return null;
+  }
+  const narrative = /(?:我們|客人|乘客|司機|一直|繼續|正在|已經|剛剛|現在|等等|稍等|請|謝謝|沒事|哈哈|車子|方向|前面|後面)/u;
+  if (narrative.test(pickup) || narrative.test(destination)) return null;
+  if (/^(?:我|你|您|他|她)/u.test(pickup)) return null;
+  if (/^(?:前|後|左|右|上|下)(?:走|轉|開|去|邊|面|方)/u.test(destination)) {
+    return null;
+  }
+  if (/(?:走|去了|去|了|開|轉)$/u.test(destination)) return null;
+  return match;
 }
 
 export function parseRideRequest(text) {
@@ -76,8 +100,13 @@ export function parseRideRequest(text) {
 
   let pickup = "";
   let destination = "";
-  const labeled = routeText.match(/(?:從|上車(?:地點|點)?)[：:\s]*(.+?)\s*(?:到|至|前往|回|下車(?:地點|點)?)[：:\s]*(.+)$/u);
-  const route = labeled || routeText.match(/^(.+?)\s*(?:到|至|前往)\s*(.+)$/u);
+  // v5.11.77 每日檢討：「從義大世界往油廠國小」舊版只抓成單一
+  // 上車點。從X往Y 與安全的 X往Y 都拆上下車；一般句子含「往」
+  // （往前走/一直往前走/客人往左營去了）由 matchBareWangRoute
+  // 的敘事/方向詞防呆擋下，不誤拆。
+  const labeled = routeText.match(/(?:從|上車(?:地點|點)?)[：:\s]*(.+?)\s*(?:到|至|前往|往|回|下車(?:地點|點)?)[：:\s]*(.+)$/u);
+  const route = labeled || routeText.match(/^(.+?)\s*(?:到|至|前往)\s*(.+)$/u) ||
+    matchBareWangRoute(routeText);
   if (route) {
     pickup = cleanPlace(route[1]);
     destination = cleanPlace(route[2]);
@@ -226,7 +255,7 @@ export function isGroupRideRequest(text, parsed) {
   if (!parsed.destination) {
     return !containsUnsupportedArea(parsed.pickup) && isLikelyLocation(parsed.pickup);
   }
-  if (!/(?:到|至|前往|→|➡|->)/.test(compact)) return false;
+  if (!/(?:到|至|前往|往|→|➡|->)/.test(compact)) return false;
   if (isPlaceholderPlace(parsed.pickup) || isPlaceholderPlace(parsed.destination)) return false;
   if (containsUnsupportedArea(`${parsed.pickup} ${parsed.destination}`)) return false;
   return explicitIntent || isLikelyLocation(parsed.pickup) || isLikelyLocation(parsed.destination);
@@ -697,7 +726,9 @@ export function extractSinglePickupCandidate(value, options = {}) {
 // 機器人不插話（待確認 1/2 等明確叫車上下文由呼叫端例外處理）。
 export function isShortAckText(value) {
   const text = String(value || "").normalize("NFKC").trim()
-    .replace(/[。!！~～、,，\s]+$/u, "");
+    // v5.11.77 每日檢討：句尾 emoji（謝謝😊）也要剝除，否則複合
+    // 致謝漏網被當下車地點驗證失敗還轉真人。
+    .replace(/[。!！~～、,，\s\p{Extended_Pictographic}\uFE0F]+$/u, "");
   // v5.11.74 真實案例（2026-12-31 03:43）：客人回「好的 謝謝」
   // 是跟真人講的話，舊版只認單一短確認詞，複合致謝漏網被當
   // 上車地點回錯誤訊息插話。確認詞＋致謝（或反序）整句錨定歸 ack。
@@ -706,7 +737,13 @@ export function isShortAckText(value) {
     // 上車地點候選。整句錨定歸 ack 靜默，真地點（辛苦路）不誤殺。
     /^(?:辛苦了|辛苦你了|辛苦您了|麻煩你了|麻煩您了|麻煩了|拜託了)$/u.test(text) ||
     /^(?:好|好的|好喔|好哦|收到|了解|知道了|沒問題|可以)[，,、!！\s]*(?:謝謝|感謝)(?:你|您)?$/u.test(text) ||
-    /^(?:謝謝|感謝)(?:你|您)?[，,、!！\s]*(?:好|好的|收到|了解|知道了|沒問題)$/u.test(text);
+    /^(?:謝謝|感謝)(?:你|您)?[，,、!！\s]*(?:好|好的|收到|了解|知道了|沒問題)$/u.test(text) ||
+    // v5.11.77 每日檢討：「沒事 好 謝謝😊」在等下車點狀態被當
+    // 下車地點驗證失敗並轉真人。沒事/沒關係＋好/謝謝等複合致謝
+    // 整句錨定歸 ack；「沒事」開頭帶真地點/真路線的句子不整句
+    // 吞掉（錨定到句尾，後面接任何地點字都不命中）。
+    /^(?:沒事|沒關係|不要緊)[，,、!！\s]*(?:好|好的|好喔|好哦)?[，,、!！\s]*(?:謝謝|感謝)(?:你|您)?$/u.test(text) ||
+    /^(?:沒事|沒關係|不要緊)[，,、!！\s]*(?:好|好的|好喔|好哦|收到|了解|知道了|沒問題)$/u.test(text);
 }
 
 // v5.11.74 真實案例：客人分次給預約時間與上車地址後補「到南洲
@@ -895,6 +932,14 @@ export function classifyNonLocationPhrase(value) {
   if (/^(?:等等|等一下下|等我一下下)(?:喔|哦|啦|囉)?$/u.test(text)) {
     return { kind: "progress" };
   }
+  // v5.11.77 每日檢討：「稍等我一下喔/等我一下喔/掃等我一下喔」
+  // （掃為稍的語音誤字）舊版漏網走 AI＋轉真人。整句錨定＋尾詞/
+  // emoji（emoji 已在上方剝除）歸 progress 單則靜默，與稍等/
+  // 等一下的靜默設計一致；真地點不誤殺（錨定整句）。
+  if (/^(?:稍等|掃等|等)(?:我)?一下(?:下)?(?:喔|哦|啊|啦|囉|好嗎)?$/u.test(text) ||
+      /^(?:稍等|掃等)(?:喔|哦|啊|啦|囉)$/u.test(text)) {
+    return { kind: "progress" };
+  }
   // v5.11.76 每日訓練模擬：等很久了/司機在哪/我到了舊版漏網，
   // 「我到了」被拆成路線（我→了）進地點驗證。整句錨定歸 progress
   // 單則靜默，與既有進度短語一致；真地點不誤殺。
@@ -905,4 +950,53 @@ export function classifyNonLocationPhrase(value) {
     return { kind: "dispatch" };
   }
   return null;
+}
+
+// v5.11.77 每日檢討：已有 pending 單一上車點（Maps 連結）等補
+// 下車點時，客人傳明確新路線（上車地點X／下車Y、從X到Y）舊版
+// 只取 destination 當下車點、忽略新上車點，上下車顛倒/驗證失敗；
+// 「請問從X到這裡」舊版把「這裡」當下車地點驗證。明確雙邊路線
+// 以新路線為準不沿用舊 pending；一邊是「這裡/那裡」等指示詞時，
+// pending 地點補該邊、另一邊用客人明寫的地點。非雙邊、疑問詞
+// 下車點、佔位地點（我家）、非地點短語、敘事句都不算新路線，
+// 回 null 維持原 pending 流程。options.labeledForm 表示標籤式
+// 表單（上車地點/下車標籤齊全），小店名也視為明確路線。
+export function resolvePendingPickupRoute(parsed, pendingLabel, options = {}) {
+  const clean = value => String(value || "").trim()
+    .replace(/[。!！~～\s\p{Extended_Pictographic}\uFE0F]+$/u, "").trim();
+  const pickup = clean(parsed?.pickup);
+  const destination = clean(parsed?.destination);
+  const pending = clean(pendingLabel);
+  if (!pickup || !destination || !pending) return null;
+  const deictic = /^(?:這裡|那裡|這邊|那邊|這兒|那兒|此處)$/u;
+  const question = /^(?:哪|哪裡|哪邊|幾點|什麼時候|何時|多久)$/u;
+  if (question.test(pickup) || question.test(destination)) return null;
+  if (/^(?:服務範圍|營業時間|營業)$/u.test(pickup)) return null;
+  if (classifyNonLocationPhrase(pickup) ||
+      classifyNonLocationPhrase(destination)) return null;
+  const pickupIsPending = deictic.test(pickup);
+  const destinationIsPending = deictic.test(destination);
+  if (pickupIsPending && destinationIsPending) return null;
+  const explicitSide = value =>
+    value.length >= 2 && !isPlaceholderPlace(value);
+  if (!pickupIsPending && !explicitSide(pickup)) return null;
+  if (!destinationIsPending && !explicitSide(destination)) return null;
+  const resolvedPickup = pickupIsPending ? pending : pickup;
+  const resolvedDestination = destinationIsPending ? pending : destination;
+  if (resolvedPickup === resolvedDestination) return null;
+  const narrative =
+    /(?:已經|剛剛|請|看看|收到|謝謝|不好意思|哈哈|沒事|轉帳|匯款|帳戶|付款|嗎|呢)/u;
+  const credible = Boolean(options.labeledForm) ||
+    isLikelyLocation(pickup) || isLikelyLocation(destination) ||
+    (pickup.length <= 15 && destination.length <= 15 &&
+     !/[，。；;！!？?]/u.test(`${pickup}${destination}`) &&
+     !narrative.test(pickup) && !narrative.test(destination));
+  if (!credible) return null;
+  return {
+    pickup: resolvedPickup,
+    destination: resolvedDestination,
+    pickupIsPending,
+    destinationIsPending,
+    explicitRoute: !pickupIsPending && !destinationIsPending
+  };
 }

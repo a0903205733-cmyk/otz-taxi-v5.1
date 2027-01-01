@@ -10,7 +10,7 @@ const admin = readFileSync(
 test("v5.11.69 test dispatch authorization via settings list", () => {
   const pkg = JSON.parse(readFileSync(
     new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "5.11.76");
+  assert.equal(pkg.version, "5.11.77");
   assert.match(server, /TEST_DISPATCH_USERS_SETTING = "test_dispatch_users"/u);
   assert.match(server, /isTestDispatchListed\(cachedSettings/u);
   assert.match(server, /customers\/:id\/test-dispatch/u);

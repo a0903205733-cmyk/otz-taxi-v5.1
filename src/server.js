@@ -10,7 +10,8 @@ import {
   parseReservationText, formatTaipeiScheduleLabel, extractSingleAddressPickup,
   extractSinglePickupCandidate, isRideRequestOnlyText,
   isPaymentNoticeText, hasExplicitRideSignal, isShortAckText, isBareReservationTimeText,
-  classifyNonLocationPhrase, extractDestinationOnlyText
+  classifyNonLocationPhrase, extractDestinationOnlyText,
+  resolvePendingPickupRoute
 } from "./parser.js";
 import { getRoute, getRouteBetweenLocations, getPickupEtaMinutes } from "./maps.js";
 import { extractMapsLink, resolveMapsLink } from "./maps-link.js";
@@ -1892,7 +1893,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.76 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.77 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1953,7 +1954,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.76",
+    version: "5.11.77",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1978,7 +1979,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.76",
+      backendVersion: "5.11.77",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -2982,13 +2983,20 @@ async function handleText(event) {
     ? extractSingleAddressPickup(incomingText) : null;
   if (singleAddress) return handleSingleAddressPickup(event, singleAddress);
   const pickupFormPending = getPendingMapsPickup(event);
+  // v5.11.77：「從X到這裡」下車邊是 pending 地點本身，不可清掉
+  // pending 當一般路線（「這裡」會變下車地點驗證失敗）。
+  const deicticDestination = Boolean(pickupFormPending) &&
+    typeof parseRideRequest === "function" &&
+    /^(?:這裡|那裡|這邊|那邊|這兒|那兒|此處)[。!！~～\s]*$/u
+      .test(parseRideRequest(incomingText).destination || "");
   if (pickupFormPending?.step &&
-      !(parseRideRequest(incomingText).pickup && parseRideRequest(incomingText).destination)) {
+      (!(parseRideRequest(incomingText).pickup && parseRideRequest(incomingText).destination) ||
+       deicticDestination)) {
     return handleMapsPickupDestination(event, incomingText);
   }
   if (pickupFormPending?.step) clearPendingMapsPickup(event);
   if (pickupFormPending && isFareQuoteInlineRequest(incomingText) &&
-      parseRideRequest(incomingText).destination) {
+      parseRideRequest(incomingText).destination && !deicticDestination) {
     clearPendingMapsPickup(event);
   }
   const earlyForm = parseRideFormSubmission(incomingText);
@@ -3688,7 +3696,7 @@ function isFareQuoteInlineRequest(text) {
   // 一般狀態直接傳「A到B多少錢」也要報價：路線＋句尾價格詢問詞。
   // 只認句尾，避免「西勢車站到多少錢餐廳」這類地名被誤判成問價；
   // 禮貌詞剝除（請問/謝謝）本身不構成問價。
-  if (!/(?:到|至|前往|→|➡|->)/u.test(input)) return false;
+  if (!/(?:到|至|前往|往|→|➡|->)/u.test(input)) return false;
   return /(?:多少錢|多少元|幾多錢|幾錢|車資|費用|價格|價錢|收費|怎麼算|如何算|怎麼計費|如何計費|要多少|收多少|多少)[呢嗎啊]?\s*[?？。!！]*[，,\s]*(?:謝謝(?:你|您)?)?[。!！~～\s]*$/u.test(input);
 }
 
@@ -4624,13 +4632,39 @@ async function handleMapsPickupDestination(event, incomingText) {
   const pending = getPendingMapsPickup(event);
   if (!pending) return;
   pending.createdAt = Date.now();
-  if (pending.step === "location-side") {
+  // v5.11.77 每日檢討：等下車點時客人回複合致謝（沒事 好 謝謝😊）
+  // 或等待短語（稍等我一下喔）不是下車地點，單則靜默、pending
+  // 保留，不計驗證失敗、不轉真人。「好/好的」肯定回覆例外照常
+  // 進叫車確認（isPickupAffirmationText）。
+  const pendingPhrase = typeof classifyNonLocationPhrase === "function"
+    ? classifyNonLocationPhrase(incomingText) : null;
+  if (pendingPhrase &&
+      ["ack", "progress"].includes(pendingPhrase.kind) &&
+      !(typeof isPickupAffirmationText === "function" &&
+        isPickupAffirmationText(incomingText))) {
+    return;
+  }
+  // v5.11.77：明確新雙邊路線以新路線為準、不沿用舊 pending 上車
+  // 點；「從X到這裡」pending 地點作下車點、X 作上車點。
+  const parsedTextEarly = typeof parseRideRequest === "function"
+    ? parseRideRequest(incomingText)
+    : { pickup: "", destination: "", passengers: null, rideTime: "" };
+  const formTextEarly = typeof parseRideFormSubmission === "function"
+    ? parseRideFormSubmission(incomingText) : { pickup: "", destination: "" };
+  const pendingRoute = typeof resolvePendingPickupRoute === "function" &&
+      typeof validateRideLocations === "function"
+    ? resolvePendingPickupRoute(parsedTextEarly, pending.label, {
+        labeledForm: Boolean(formTextEarly.pickup && formTextEarly.destination)
+      })
+    : null;
+  if (pending.step === "location-side" && !pendingRoute?.destinationIsPending) {
     return handleReservationLocationSide(event, pending, incomingText);
   }
-  if (pending.step === "await-pickup") {
+  if (pending.step === "await-pickup" && !pendingRoute?.destinationIsPending) {
     return handleReservationAwaitPickup(event, pending, incomingText);
   }
-  if (pending.step === "time" || pending.step === "passengers") {
+  if ((pending.step === "time" || pending.step === "passengers") &&
+      !pendingRoute?.destinationIsPending) {
     return handlePickupFormStep(event, pending, incomingText);
   }
   if (typeof isPickupAffirmationText === "function"
@@ -4687,7 +4721,7 @@ async function handleMapsPickupDestination(event, incomingText) {
       `已記下預約時間：${formatTaipeiScheduleLabel(checked.scheduledAt)}。\n` +
       `上車地點是「${pending.label}」，請提供下車地點，我幫您試算車資。`);
   }
-  const parsedText = parseRideRequest(incomingText);
+  const parsedText = parsedTextEarly;
   // 剝除句首目的地 前綴：「下東港」→東港、「下東港鎮海宮」→東港鎮海宮、
   // 「到/去/前往/目的地：X」→X。「下」只在後面還剩至少 2 字時剝，
   // 避免誤傷「下營」這類本身以「下」開頭的地名。
@@ -4703,18 +4737,47 @@ async function handleMapsPickupDestination(event, incomingText) {
     } while (text !== previous);
     return text;
   };
-  const destinationCandidate = stripDestinationPrefix(stripRouteFareQuestion(
-    parsedText.destination || parsedText.pickup || incomingText
-  )).replace(/^(?:試算車資|我(?:想|想要|要)試算車資)[，,、:：\s]*/u, "").trim();
-  if (!destinationCandidate || destinationCandidate === pending.label) {
+  // v5.11.77：pendingRoute 存在時上下車以新路線（或指示詞補邊）
+  // 為準雙邊驗證；不存在時維持舊流程只驗下車候選。
+  let pickupCandidate = pending.label;
+  let pickupVerified = pending.verified;
+  let destinationCandidate = pendingRoute
+    ? pendingRoute.destination
+    : stripDestinationPrefix(stripRouteFareQuestion(
+        parsedText.destination || parsedText.pickup || incomingText
+      )).replace(/^(?:試算車資|我(?:想|想要|要)試算車資)[，,、:：\s]*/u, "").trim();
+  if (pendingRoute) pickupCandidate = pendingRoute.pickup;
+  if (!pendingRoute &&
+      (!destinationCandidate || destinationCandidate === pending.label)) {
     return reply(event.replyToken,
       `上車地點是「${pending.label}」。\n請提供下車地點，例如「左營高鐵站」，我幫您試算車資。`);
   }
   let destinationVerified;
   try {
-    destinationVerified = await validateLocationWithAreaFallback(destinationCandidate, pending.verified, process.env.GOOGLE_MAPS_API_KEY);
+    if (pendingRoute) {
+      const validatedRoute = await validateRideLocations({
+        pickup: pendingRoute.pickup,
+        destination: pendingRoute.destination,
+        verifiedLocations: {
+          ...(pendingRoute.pickupIsPending
+            ? { pickup: pending.verified } : {}),
+          ...(pendingRoute.destinationIsPending
+            ? { destination: pending.verified } : {})
+        }
+      }, process.env.GOOGLE_MAPS_API_KEY);
+      pickupCandidate = validatedRoute.pickup;
+      destinationCandidate = validatedRoute.destination;
+      pickupVerified = validatedRoute.verifiedLocations.pickup;
+      destinationVerified = validatedRoute.verifiedLocations.destination;
+    } else {
+      destinationVerified = await validateLocationWithAreaFallback(destinationCandidate, pending.verified, process.env.GOOGLE_MAPS_API_KEY);
+    }
   } catch (error) {
-    const diagnostics = { ...(error.diagnostics || {}), side: "destination" };
+    const failedSide = error.side === "pickup" ? "pickup" : "destination";
+    const failedCandidate = failedSide === "pickup"
+      ? pickupCandidate : destinationCandidate;
+    const failedLabel = failedSide === "pickup" ? "上車地點" : "下車地點";
+    const diagnostics = { ...(error.diagnostics || {}), side: failedSide };
     locationDiagnosticsByEvent.set(event, diagnostics);
     // v5.11.3：補下車地點連續驗證失敗第 2 次起轉真人，不無限迴圈。
     const failures = typeof noteLocationValidationFailure === "function"
@@ -4732,13 +4795,17 @@ async function handleMapsPickupDestination(event, incomingText) {
         console.error("Location validation human handoff failed:", handoffError);
       }
       return reply(event.replyToken,
-        `上車地點「${pending.label}」已收到，下車地點我還是無法確認，已轉真人客服協助，請稍等喔，不用再重傳地址了。`,
+        pendingRoute
+          ? `${failedLabel}我還是無法確認，已轉真人客服協助，請稍等喔，不用再重傳地址了。`
+          : `上車地點「${pending.label}」已收到，下車地點我還是無法確認，已轉真人客服協助，請稍等喔，不用再重傳地址了。`,
         { event, meta: { diagnostics: { ...diagnostics,
           reason: "location_validation_escalated", failures } } });
     }
     return reply(
       event.replyToken,
-      `上車地點「${pending.label}」已收到，但我無法確認下車地點「${destinationCandidate}」。\n請提供更完整的下車地點（鄉鎮市區＋完整名稱或地址）。`,
+      pendingRoute
+        ? `我無法確認${failedLabel}「${failedCandidate}」。\n請提供更完整的${failedLabel}（鄉鎮市區＋完整名稱或地址）。`
+        : `上車地點「${pending.label}」已收到，但我無法確認下車地點「${destinationCandidate}」。\n請提供更完整的下車地點（鄉鎮市區＋完整名稱或地址）。`,
       { event, meta: { diagnostics } }
     );
   }
@@ -4752,16 +4819,22 @@ async function handleMapsPickupDestination(event, incomingText) {
     return reply(event.replyToken, "此帳號目前無法使用自動叫車，請聯絡 OTZ 車隊客服。");
   }
   const parsed = {
-    pickup: pending.label,
+    pickup: pickupCandidate,
     destination: destinationVerified.query,
     passengers: parsedText.passengers || pending.seed?.passengers || null,
     rideTime: parsedText.rideTime || pending.seed?.rideTime || "",
     rideDetails: [pending.seed?.rideDetails,
-      pending.source === "address" || pending.source === "single-pickup" ? ""
+      // v5.11.77：新路線不用舊 pending 時不宣稱上車點來自連結；
+      // 指示詞補邊時依實際補的那邊註記來源。
+      pendingRoute?.explicitRoute ? ""
+      : pending.source === "address" || pending.source === "single-pickup" ? ""
       : pending.source === "reservation-single-location" ? "預約地點由客人補齊確認"
+      : pendingRoute?.destinationIsPending
+        ? (pending.source === "line-location"
+          ? "下車地點由 LINE 定位提供" : "下車地點由 Google Maps 連結提供")
       : pending.source === "line-location" ? "上車地點由 LINE 定位提供"
       : "上車地點由 Google Maps 連結提供"].filter(Boolean).join("\n"),
-    verifiedLocations: { pickup: pending.verified, destination: destinationVerified }
+    verifiedLocations: { pickup: pickupVerified, destination: destinationVerified }
   };
   if ((pending.source === "address" || pending.source === "single-pickup") &&
       !isFareQuoteInlineRequest(incomingText) &&
@@ -9709,7 +9782,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.76",
+    version: "5.11.77",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
