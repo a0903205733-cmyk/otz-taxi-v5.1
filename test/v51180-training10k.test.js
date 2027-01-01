@@ -1,4 +1,4 @@
-// v5.11.80 萬則隨機測試抓到的回錯回歸測試。
+// v5.11.81 萬則隨機測試抓到的回錯回歸測試。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseRideRequest, isRideRequestOnlyText, isPaymentNoticeText }

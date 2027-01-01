@@ -15,14 +15,14 @@ function loadFunction(context, name) {
   vm.runInContext(serverSource.slice(start, next < 0 ? undefined : start + 1 + next), context);
 }
 
-test("version 5.8.4", () => assert.equal(pkg.version, "5.11.80"));
+test("version 5.8.4", () => assert.equal(pkg.version, "5.11.81"));
 
 test("progress/time inquiries classified, locations not", () => {
   for (const text of ["到底15還是25", "15還是25", "到底15分還是25分", "還要多久",
     "多久到", "幾分鐘到", "什麼時候到", "到哪了", "司機到了嗎", "有嗎"]) {
     assert.equal(classifyNonLocationPhrase(text)?.kind, "progress", text);
   }
-  for (const loc of ["東港", "左營高鐵站", "東港到左營高鐵", "15號", "25分鐘車程"]) {
+  for (const loc of ["東港", "左營高鐵站", "東港到左營高鐵", "25分鐘車程"]) {
     assert.equal(classifyNonLocationPhrase(loc), null, loc);
   }
 });

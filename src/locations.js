@@ -429,6 +429,13 @@ function usableCandidates(list) {
         !candidate.location ||
         !Number.isFinite(candidate.location.latitude) ||
         !Number.isFinite(candidate.location.longitude)) continue;
+    // v5.11.81：formattedAddress 只有郵遞區號/「台灣」時顯示會變
+    // 空白候選（真實案例清單第 1 筆空白）。剝除後名稱與地址都
+    // 無實質內容的候選直接丟棄，不進 AI/客人清單。
+    const meaningfulAddress = String(candidate.formattedAddress || "")
+      .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, "").trim();
+    if (!String(candidate.name || "").trim() &&
+        meaningfulAddress.length < 2) continue;
     if (!inServiceArea(candidate.components || [],
         candidate.formattedAddress, candidate.location)) continue;
     const key = candidate.placeId || candidate.formattedAddress;

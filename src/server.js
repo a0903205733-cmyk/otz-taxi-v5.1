@@ -353,6 +353,12 @@ const humanHandoffReasons = new Map();
 // 繼續傳訊代表對話還在進行，可延長靜音，但總長不超過
 // HUMAN_HANDOFF_MAX_SILENCE_MS，避免客人一直傳訊就整天靜音。
 const humanHandoffStartedAt = new Map();
+// v5.11.81：最近一次轉真人時間（靜音到期不清除）。真人訊息不經
+// webhook、系統感知不到真人還在聊；轉真人後 30 分鐘內客人短回覆
+// （3號/國內/好的等）多半在回答真人，重新靜音 5 分鐘（滑動、
+// 不改 5 分鐘定案），避免靜音剛到期機器人就插話。明確叫車仍可解除。
+const recentHumanHandoffAt = new Map();
+const RECENT_HANDOFF_SHORT_REPLY_MS = 30 * 60 * 1000;
 // 目前靜音到期時間（滑動延長節流：延長不足 5 分鐘不寫 settings）。
 const humanHandoffExpiryAt = new Map();
 // 主題式靜音（v5.4.12）：真人接手期間叫車/FAQ 照常處理，只有需真人主題
@@ -1942,7 +1948,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.80 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.81 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -2003,7 +2009,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.80",
+    version: "5.11.81",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -2829,8 +2835,26 @@ async function handleText(event) {
       getPendingRideFormReply(event) || getPendingRideConfirmation(event) ||
       getPendingQuoteOrder(event));
     const quotedReply = Boolean(event.message?.quotedMessageId);
+    // v5.11.81：近期轉真人（30 分鐘內）後客人短回覆多半在回答
+    // 真人（真人訊息不經 webhook），重新靜音 5 分鐘滑動，不插話。
+    const reSilenceRecentHandoff = async () => {
+      try {
+        const key = typeof getLineSourceKey === "function"
+          ? getLineSourceKey(event) : "";
+        const lastAt = typeof recentHumanHandoffAt !== "undefined"
+          ? recentHumanHandoffAt.get(key) : null;
+        if (key && Number.isFinite(lastAt) &&
+            Date.now() - lastAt <= RECENT_HANDOFF_SHORT_REPLY_MS &&
+            typeof startHumanHandoff === "function") {
+          await startHumanHandoff(key, "recent-handoff-short-reply");
+        }
+      } catch (error) {
+        console.error("Recent handoff re-silence failed:", error);
+      }
+    };
     if (phrase?.kind === "ride-info" && !inFormState) {
       // 人數/行李資訊且不在機器人表單中：多半回答真人提問，靜默。
+      await reSilenceRecentHandoff();
       return;
     }
     const awaitingDestination = typeof getPendingMapsPickup === "function"
@@ -2842,6 +2866,10 @@ async function handleText(event) {
         (inFormState || phrase.kind !== "dispatch")) {
       // 進度/時間詢問（有嗎/到底15還是25/還要多久）一律靜默，
       // 不回尋車中、不解析地點；不累計、不自動暫停。
+      // v5.11.81：近期轉真人後短回覆（3號/國內/好的）重新靜音。
+      if (["ack", "progress", "notice"].includes(phrase.kind)) {
+        await reSilenceRecentHandoff();
+      }
       return;
     }
     if (quotedReply && !phrase && !pickupAffirmation && incomingText.length <= 16 &&
@@ -4330,6 +4358,20 @@ function candidateFullAddress(candidate) {
     .replace(/^\d{3,6}\s*/u, "").replace(/^台灣\s*/u, ""));
 }
 
+// v5.11.81：顯示名稱與地址都空白的候選不進清單（真實案例
+// 清單第 1 筆空白）；在交 AI 挑選前就過濾，編號才對得上。
+function displayableCandidates(candidates) {
+  return (candidates || []).filter(candidate =>
+    candidateDisplayLabel(candidate).trim() &&
+    candidateFullAddress(candidate).trim());
+}
+
+function candidateListLines(listed) {
+  return listed.map((candidate, index) =>
+    `${index + 1}. ${candidateDisplayLabel(candidate)}` +
+    `｜${candidateFullAddress(candidate)}`).join("\n");
+}
+
 function enrichCandidates(candidates, otherVerified) {
   const otherLocation = otherVerified?.location || null;
   return (candidates || []).map(candidate => {
@@ -4379,7 +4421,8 @@ async function tryOfferLocationCandidates(event, offer) {
       { biasLocation: otherVerified?.location || null }).catch(() => []);
   }
   if (!candidates.length) return false;
-  candidates = enrichCandidates(candidates.slice(0, 5), otherVerified);
+  candidates = enrichCandidates(displayableCandidates(candidates).slice(0, 5), otherVerified);
+  if (!candidates.length) return false;
   let pick = await askAiPickLocationCandidate(
     { query, side, otherLocation, candidates }).catch(() => null);
   if (!pick) return false;
@@ -4396,7 +4439,7 @@ async function tryOfferLocationCandidates(event, offer) {
         rewrite, process.env.GOOGLE_MAPS_API_KEY,
         { biasLocation: otherVerified?.location || null }).catch(() => []);
       const before = candidates.length;
-      candidates = enrichCandidates(mergeCandidates(candidates, extra),
+      candidates = enrichCandidates(displayableCandidates(mergeCandidates(candidates, extra)),
         otherVerified);
       if (candidates.length > before) added = true;
     }
@@ -4424,9 +4467,8 @@ async function tryOfferLocationCandidates(event, offer) {
       candidates, suggestedIndex: pick.index, resume
     });
     await reply(event.replyToken,
-      `${sideLabel}「${query}」是這裡嗎？\n` +
-      `「${candidateDisplayLabel(candidate)}」\n` +
-      `地址：${candidateFullAddress(candidate)}\n` +
+      `${sideLabel}是「${candidateDisplayLabel(candidate)}」嗎？\n` +
+      `${candidateFullAddress(candidate)}\n` +
       "是回「是」，不是回「不是」。",
       { event, meta: { diagnostics } });
     return true;
@@ -4436,13 +4478,10 @@ async function tryOfferLocationCandidates(event, offer) {
     createdAt: Date.now(), mode: "choose-list", query, side,
     candidates: listed, suggestedIndex: -1, resume
   });
-  const lines = listed.map((candidate, index) =>
-    `${index + 1}. ${candidateDisplayLabel(candidate)}\n` +
-    `   地址：${candidateFullAddress(candidate)}`).join("\n");
   await reply(event.replyToken,
-    `我查了一下地圖，${sideLabel}「${query}」可能是下面幾個地點，` +
-    "請回編號選一個：\n" + lines +
-    "\n都不對回「都不對」，或傳更完整地點。",
+    `${sideLabel}「${query}」是哪個？回編號：\n` +
+    candidateListLines(listed) +
+    "\n都不對回「都不對」。",
     { event, meta: { diagnostics } });
   return true;
 }
@@ -4486,12 +4525,9 @@ async function handleLocationCandidateAnswer(event, pending, incomingText) {
     pending.mode = "choose-list";
     pending.candidates = rest;
     pending.suggestedIndex = -1;
-    const lines = rest.map((candidate, index) =>
-      `${index + 1}. ${candidateDisplayLabel(candidate)}\n` +
-      `   地址：${candidateFullAddress(candidate)}`).join("\n");
     await reply(event.replyToken,
-      "那是哪個？回編號：\n" + lines +
-      "\n都不對回「都不對」，或傳更完整地點。",
+      "那是哪個？回編號：\n" + candidateListLines(rest) +
+      "\n都不對回「都不對」。",
       { event, meta: { diagnostics: {
         reason: "location_candidate_rejected_one", side: pending.side } } });
     return true;
@@ -10425,7 +10461,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.80",
+    version: "5.11.81",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {
@@ -12369,6 +12405,9 @@ async function isLineSourceMuted(sourceKey) {
 
 async function startHumanHandoff(sourceKey, reason) {
   if (!sourceKey) return;
+  if (typeof recentHumanHandoffAt !== "undefined") {
+    recentHumanHandoffAt.set(sourceKey, Date.now());
+  }
   if (typeof humanHandoffReasons !== "undefined") humanHandoffReasons.set(sourceKey, String(reason || ""));
   // 到期 = 現在+5 分鐘（v5.11.69），但同一靜音期總長不超過
   // 2 小時上限（重複觸發 standby/再次轉真人不重置上限錨點）。
@@ -12477,6 +12516,8 @@ async function stopHumanHandoff(sourceKey) {
   if (typeof humanHandoffReasons !== "undefined") humanHandoffReasons.delete(sourceKey);
   if (typeof humanHandoffStartedAt !== "undefined") humanHandoffStartedAt.delete(sourceKey);
   if (typeof humanHandoffExpiryAt !== "undefined") humanHandoffExpiryAt.delete(sourceKey);
+  // 明確恢復/叫車解除：近期轉真人追蹤一併清除，不再自動重新靜音。
+  if (typeof recentHumanHandoffAt !== "undefined") recentHumanHandoffAt.delete(sourceKey);
   await setLineSourceMuted(sourceKey, false);
 }
 

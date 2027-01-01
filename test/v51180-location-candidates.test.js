@@ -6,7 +6,7 @@ import { askAiPickLocationCandidate, parseAiCandidatePick } from "../src/ai.js";
 
 process.env.OTZ_API_CACHE = "off";
 
-// v5.11.80 AI 候選判斷＋回覆精簡（使用者核准）：地點驗證失敗時
+// v5.11.81 AI 候選判斷＋回覆精簡（使用者核准）：地點驗證失敗時
 // Google 候選交 Gemini 只能挑編號、客人確認才建單；AI 沒把握列
 // 候選、AI 掛掉退回原流程。server 端確認/否認/都不對接續流程以
 // 原始碼斷言覆蓋（handleText 需 LINE/DB 環境，沿用既有測試模式）。
@@ -168,7 +168,7 @@ test("server candidate flow wiring (confirm/deny/list/reject-all/learn)", () => 
   assert.match(server, /tryOfferLocationCandidates/);
   assert.match(server, /LOCATION_CANDIDATE_MAX_SUPPLEMENT_SEARCHES = 2/);
   // 客人確認問句精簡＋區別資訊（鄉鎮/路名在 label、完整地址另行）
-  assert.match(server, /是這裡嗎？/);
+  assert.match(server, /是哪個？回編號/);
   assert.match(server, /是回「是」，不是回「不是」/);
   assert.match(server, /candidateDisplayLabel/);
   assert.match(server, /都不對回「都不對」/);
