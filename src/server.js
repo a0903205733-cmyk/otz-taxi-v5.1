@@ -1893,7 +1893,7 @@ setInterval(() => {
     console.error("Dispatch sweep failed:", error?.message || error));
 }, 5000).unref?.();
 
-app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.77 is running"));
+app.get("/", (_req, res) => res.send("OTZ/NTR/SYD V5.11.78 is running"));
 // v5.7.6 監控機器人：健康檢查擴充（DB 連線實測、三車隊 webhook、
 // AI/Maps key、派單群組、錢包/派單異常摘要）。?deep=1 才實測 DB
 // （避免 Railway healthcheck 每幾秒打 DB）；異常同步進後台即時處置。
@@ -1954,7 +1954,7 @@ app.get("/health", async (req, res) => {
   res.status(summary.status === "ok" ? 200 : 503).json({
     status: summary.status,
     app: "ok",
-    version: "5.11.77",
+    version: "5.11.78",
     line: Boolean(getFleetChannelConfig("otz").configured),
     fleets,
     google_maps: checks.google_maps.ok,
@@ -1979,7 +1979,7 @@ app.get("/api/version", (req, res) => {
   res.json({
     ok: true,
     ...buildVersionInfo({
-      backendVersion: "5.11.77",
+      backendVersion: "5.11.78",
       latestAppVersion: process.env.LATEST_DRIVER_APP_VERSION || "0.6.5",
       latestAppVersionCode:
         process.env.LATEST_DRIVER_APP_VERSION_CODE || 12,
@@ -3845,10 +3845,12 @@ function generalFaqReplyText(text) {
       ? `東港鎮內 00:00–06:00 單趟 ${fareCfg.donggang_night_fare} 元，其他地區夜間不另外加價，依里程試算喔。`
       : "夜間不另外加價，依里程試算喔。";
   }
-  if (/付款|支付|刷卡|line\s*pay|街口|轉帳/iu.test(input)) {
+  if (/付款|支付|刷卡|付現|現金|找零|line\s*pay|街口|轉帳/iu.test(input)) {
     return "付款收現金、轉帳、LINE Pay、街口支付喔。";
   }
-  if (/收費方式|怎麼收費|價格|價錢|費用怎麼算/u.test(input)) {
+  // v5.11.78 每日訓練模擬：車資怎麼算/起跳多少/有低消嗎舊版 FAQ
+  // 不命中（只認費用怎麼算），掉進 AI 或地點解析。金額仍讀設定。
+  if (/收費方式|怎麼收費|價格|價錢|費用怎麼算|車資怎麼算|怎麼算錢|起跳|低消/u.test(input)) {
     return `起跳 ${fareCfg.base_fare} 元、每公里 ${fareCfg.per_km} 元、每分鐘 ${fareCfg.per_minute} 元，低消 ${fareCfg.min_fare} 元${fareCfg.donggang_night_fare_enabled ? `；東港鎮內 00:00–06:00 單趟 ${fareCfg.donggang_night_fare} 元` : ""}。提供上下車地點我直接幫您試算喔。`;
   }
   // 等待政策（SYD：免費5分鐘/逾時2元每分/逾15分鐘離開收200；OTZ 無此規則回 null 交 AI）
@@ -3912,13 +3914,22 @@ function generalFaqReplyText(text) {
   if (/抽煙|抽菸|禁菸/u.test(input)) {
     return "有抽煙需求請先告知喔；如果要禁菸車也跟我們說，我們會幫您排除抽菸的司機。";
   }
+  // v5.11.78 每日訓練模擬：有七人座嗎/五個人坐得下嗎舊版交 AI
+  // 自由回答，加價金額可能答錯。只攔整句詢問，表單含七人座需求
+  // 不在此攔；金額讀設定（七人座/五人以上為使用者已確認規則）。
+  if (/^(?:請問)?有?七人座嗎[?？。!！~～\s]*$/u.test(input.trim()) ||
+      /坐得下嗎/u.test(input)) {
+    return `有七人座喔（+${fareCfg.seven_seater_surcharge ?? 350} 元），五人以上 +${fareCfg.extra_passengers_surcharge ?? 100} 元；您告訴我們人數和行李，我幫您確認合適車型。`;
+  }
   // 跑腿（2026-12-26 每日檢討）：「有跑腿服務嗎」曾被下方 /跑.*嗎/
   // 服務範圍規則攔走、答非所問。跑腿費用 +100 為使用者 2026-12-23
   // 確認規則（叫車頁 errand 同額），先於服務範圍回答。
   if (/跑腿/u.test(input)) {
     return "有跑腿服務喔，車資依取件與送達地點里程試算，再加跑腿費用 100 元。您提供取件和送達地點，我幫您試算喔。";
   }
-  if (/服務範圍|有到|跑.*嗎/u.test(input)) {
+  // v5.11.78 每日訓練模擬：最遠到哪裡被拆成路線、可以去台南嗎/
+  // 可以跨縣市嗎 FAQ 不命中。服務範圍問題直接回答不進地點驗證。
+  if (/服務範圍|有到|跑.*嗎|最遠|跨縣市|(?:可以|能)去(?:台南|高雄|屏東|台中|台北|嘉義|台東|墾丁|左營|機場)/u.test(input)) {
     return "我們以東港、潮州、林邊、佳冬、枋寮及南高屏接送為主，您提供上下車地點我幫您確認。";
   }
   return null;
@@ -9782,7 +9793,7 @@ app.get("/api/admin/monitor", adminAuth, async (_req, res) => {
   const health = summarizeHealth(checks);
   res.json({
     ok: true,
-    version: "5.11.77",
+    version: "5.11.78",
     health,
     thresholds: MONITOR_THRESHOLDS,
     last_scan: lastMonitorResult ? {

@@ -159,6 +159,10 @@ const OVERSIZE_VEHICLE_PATTERN =
 export function isOversizeVehicleOrBargainRequest(text) {
   const input = String(text || "").normalize("NFKC");
   if (BARGAIN_OFFER_PATTERN.test(input) || OVERSIZE_VEHICLE_PATTERN.test(input)) return true;
+  // v5.11.78 每日訓練模擬：「八個人要車」中文數字人數舊版不命中
+  // oversize（只認數字個人/中文人座），超出七人座上限卻沒轉真人。
+  // 八/九/十以上中文數字＋個人/位乘客同理轉真人；七個人不觸發。
+  if (/(?:八|九|十[一二三四五六七八九]?|[二三四五六七八九]十[一二三四五六七八九]?)(?:個人|位乘客)/u.test(input)) return true;
   // 大+小合計 8 人以上同樣超出七人座上限。
   const bigSmall = input.match(/(?<!\d)(\d{1,3})(?!\d)\s*大\s*(?<!\d)(\d{1,3})(?!\d)\s*小/u);
   return Boolean(bigSmall && Number(bigSmall[1]) + Number(bigSmall[2]) >= 8);
@@ -172,7 +176,7 @@ const ESCALATE_PATTERNS = [
   // 舊版只取最後一個下車點、第一停點被默默吃掉。多停點依既定
   // 規則轉真人確認；「到時候再到」是時間語境，不命中。
   /(?:先)?(?:到(?!時候|時)|去)[^，。！？\n]{1,24}?再(?:到|去)[^，。！？\n]{1,24}|多(?:個)?停點|兩個下車點/u,
-  /客訴|投訴|抱怨|太久了|等好久|已讀沒回|沒人回|老板沒回|老闆沒回|還沒來|沒看到車|司機未到|繞路|多收|態度(?:很)?差|騷擾|私加|遺失|遺落|忘在車上|掉在車上/u,
+  /客訴|投訴|抱怨|太久了|等好久|已讀沒回|沒人回|老板沒回|老闆沒回|還沒來|沒看到車|找不到司機|找不到車|司機未到|繞路|多收|態度(?:很)?差|騷擾|私加|遺失|遺落|忘在車上|掉在車上/u,
   /地區[：:][\s\S]*車輛[：:]|應徵(?:司機|白牌).{2,}|我想應徵/u,
   /便宜一點|算便宜|折扣|優惠價|殺價|議價|打折|半價/u,
   // 免費/優惠要求（取消免費、免費等待已在 shouldEscalateByRule 先剝除）
@@ -199,13 +203,19 @@ const HUMAN_SERVICE_REQUEST_PATTERN_ALT =
 // 走 AI 泛用回覆再轉真人；整句錨定直接轉真人，不問已給過的地點。
 const HUMAN_PRESENCE_PATTERN =
   /^(?:請問)?(?:有人(?:在嗎|嗎)|有(?:真人|人工)?客服(?:在嗎|嗎)?)[。!！?？~～\s]*$/u;
+// v5.11.78 每日訓練模擬：「打電話給我/可以打給我嗎/請回電」是要求
+// 真人聯絡，舊版不轉真人、表單狀態甚至被當地點候選。整句錨定歸
+// 真人請求（與聯絡客服同政策）；「司機到了打給我」等備註句不命中。
+const HUMAN_CALLBACK_PATTERN =
+  /^(?:請|麻煩(?:你|您)?)?(?:打電話給我|打給我|回電給我|回電話給我|聯絡我|連絡我)(?:好嗎|可以嗎)?[。!！?？~～\s]*$|^(?:請問)?(?:可以|能)(?:打電話給我|打給我|回電給我|聯絡我)嗎[。!！?？~～\s]*$/u;
 
 export function isHumanServiceRequest(text) {
   const input = String(text || "").normalize("NFKC").trim();
   if (!input || input.length > 20) return false;
   return HUMAN_SERVICE_REQUEST_PATTERN.test(input) ||
     HUMAN_SERVICE_REQUEST_PATTERN_ALT.test(input) ||
-    HUMAN_PRESENCE_PATTERN.test(input);
+    HUMAN_PRESENCE_PATTERN.test(input) ||
+    HUMAN_CALLBACK_PATTERN.test(input);
 }
 
 export function shouldEscalateByRule(text) {
